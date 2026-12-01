@@ -92,10 +92,10 @@ jobs:
       # and the index at different versions (PUBLISHING.md rules 1 and 7).
       - name: The Marketplace index token must be present
         env:
-          CHARTS_PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         run: |
-          if [ -z "${CHARTS_PUBLISH_TOKEN}" ]; then
-            echo "::error::secret CHARTS_PUBLISH_TOKEN is not set, so this release could not reach the"
+          if [ -z "${PACKAGES_TOKEN}" ]; then
+            echo "::error::secret PACKAGES_TOKEN is not set, so this release could not reach the"
             echo "::error::Marketplace index and the Marketplace would keep installing an old version."
             exit 1
           fi
@@ -103,10 +103,10 @@ jobs:
           # into `gh secret set`) passes the API, which trims it, and then breaks git in the
           # publisher, after GHCR already holds this version (PUBLISHING.md rule 7). Refuse it
           # here. The token itself is never printed.
-          case "${CHARTS_PUBLISH_TOKEN}" in
+          case "${PACKAGES_TOKEN}" in
             *[[:space:]]*|*[[:cntrl:]]*)
-              echo "::error::secret CHARTS_PUBLISH_TOKEN contains whitespace or a control character, usually a trailing newline."
-              echo "::error::Re-save it by pasting the token at the prompt of 'gh secret set CHARTS_PUBLISH_TOKEN --org krateo-blueprints --visibility all' (not piped from echo)."
+              echo "::error::secret PACKAGES_TOKEN contains whitespace or a control character, usually a trailing newline."
+              echo "::error::Re-save it by pasting the token at the prompt of 'gh secret set PACKAGES_TOKEN --org krateo-blueprints --visibility all' (not piped from echo)."
               exit 1 ;;
           esac
 
@@ -356,4 +356,4 @@ jobs:
       git_tag: ${{ github.ref_name }}
       channel: blueprints
     secrets:
-      PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+      PUBLISH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
