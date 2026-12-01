@@ -11,6 +11,13 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-01 — retracted-versions.yaml: empty list, no known harmful keycloak-config-kog version
+
+**retracted-versions.yaml** at the repo root lists published chart versions that must not be pinned. A tag cannot be
+withdrawn, so this is how a release is marked bad where a pinning session will see it: installer's CI refuses a pin on a
+listed version once this repo is declared in installer's `.github/retraction-sources.yaml`. The list is empty on purpose: no
+published `keycloak-config-kog` version is known to be actively harmful, and an absent file would say nothing at all.
+
 ## 2026-11-25 — a policy whose `config` is all `[]` converges on oasgen-provider 0.93.0
 
 oasgen-provider 0.93.0 (#926) fixes #912: an observed object that is present but empty no longer reads as "not there" when
