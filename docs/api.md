@@ -15,7 +15,9 @@ generate.
 
 ## The CompositionDefinition CRD
 
-`compositiondefinition.yaml` is this blueprint's own registration. It is a
+`helm/keycloak-config-kog/compositiondefinition.yaml` is this blueprint's own registration. It sits beside
+`Chart.yaml` because the shared release workflow ships the file from there inside the chart archive, and
+attaches the same file, stamped, to each GitHub release. It is a
 `CompositionDefinition` (`core.krateo.io/v1alpha1`) — the Krateo core-provider CRD that
 tells Krateo to fetch a chart, generate a typed CRD from its `values.schema.json`, and
 reconcile Composition instances against it.
@@ -34,7 +36,7 @@ spec:
 
 | field | type | meaning |
 |---|---|---|
-| `spec.chart.url` | string | OCI reference of the published chart. `release-tag.yaml` pushes to `oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog` and stamps this to the tag. |
+| `spec.chart.url` | string | OCI reference of the published chart. `release.yaml` (the shared `release-oci`) pushes to `oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog` and stamps this to the tag. |
 | `spec.chart.version` | string | the published chart version this definition installs. Bump it to the released chart version on `main` after publishing. |
 
 Applying this `CompositionDefinition` makes core-provider derive, from the chart's

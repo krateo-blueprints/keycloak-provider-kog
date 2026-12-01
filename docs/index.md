@@ -20,7 +20,7 @@ itself) is the sibling
 [`krateo-keycloak-blueprint`](https://github.com/krateo-blueprints/krateo-keycloak-blueprint).
 
 The repo carries one Helm chart (`chart/`) plus the sibling
-`CompositionDefinition` (`compositiondefinition.yaml`) that registers it with Krateo.
+`CompositionDefinition` (`helm/keycloak-config-kog/compositiondefinition.yaml`) that registers it with Krateo.
 
 ## The bundle (start here)
 
@@ -45,7 +45,7 @@ The repo carries one Helm chart (`chart/`) plus the sibling
   `templates/restactions-authenticationexecution.yaml` (the delegated exec surface),
   `assets/*.yaml` (the hand-curated OAS subsets), `values.yaml`,
   `values.schema.json`.
-- `compositiondefinition.yaml` — this blueprint's own registration.
+- `helm/keycloak-config-kog/compositiondefinition.yaml` — this blueprint's own registration.
 - `samples/` — ready-to-edit CRs (`00-configurations.yaml`, `10-sso-realm.yaml`,
   `20-authentication-mfa.yaml`).
 - `examples/` — a runnable Composition manifest (`composition.yaml`).

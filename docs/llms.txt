@@ -22,7 +22,7 @@ helm/keycloak-config-kog/templates/rd-client.yaml: an example RestDefinition (fi
 helm/keycloak-config-kog/templates/rd-realm.yaml: an example RestDefinition (direct natural-key resource)
 helm/keycloak-config-kog/templates/rd-authenticationexecution.yaml: the delegated execution RestDefinition (Snowplow RESTActions)
 helm/keycloak-config-kog/templates/externalsecret.yaml: the ESO Webhook + ExternalSecret admin-token wiring
-compositiondefinition.yaml: this blueprint's own registration (spec.chart.version = the published chart)
+helm/keycloak-config-kog/compositiondefinition.yaml: this blueprint's own registration (spec.chart.version = the published chart)
 samples/00-configurations.yaml: the per-Kind <Kind>Configuration CRs pointing at the token Secret
 samples/10-sso-realm.yaml: the end-to-end SSO realm sample
 samples/20-authentication-mfa.yaml: the OTP/WebAuthn realm + step-up execution ladder + acr.loa.map client

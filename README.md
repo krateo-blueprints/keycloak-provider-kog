@@ -56,7 +56,7 @@ kubectl apply -f samples/10-sso-realm.yaml
 kubectl -n krateo-system get keycloakclients.keycloak.ogen.krateo.io -w
 ```
 
-Or install as a Krateo Composition (`compositiondefinition.yaml` +
+Or install as a Krateo Composition (the `compositiondefinition.yaml` attached to the GitHub release +
 `examples/composition.yaml`). Full steps and prerequisites are in
 [docs/usage.md](docs/usage.md).
 
@@ -115,7 +115,7 @@ CI ([`lint.yaml`](.github/workflows/lint.yaml)) runs on every PR and every push 
   `values.schema.json` gate (`hack/check-schema-required.py`).
 - **`lint-docs`** — the shared Krateo docs-standard linter.
 
-Release by pushing a SemVer git tag on a `main` commit whose lint run passed. `release-tag.yaml`
-stamps the version, publishes the chart to
+Release by pushing a SemVer git tag on a `main` commit whose lint run passed. `release.yaml`
+calls the org's shared `release-oci` workflow, which stamps the version, publishes the chart to
 `oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog` and to the Marketplace blueprints
 index. Details in [docs/release.md](docs/release.md).
