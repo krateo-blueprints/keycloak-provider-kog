@@ -61,13 +61,13 @@ $ helm install keycloak-config-kog \
 
 ## Install as a Krateo Composition
 
-The blueprint registers itself with Krateo through `compositiondefinition.yaml`. Once
+The blueprint registers itself with Krateo through its `compositiondefinition.yaml` (attached, stamped, to each GitHub release, and shipped inside the chart archive). Once
 the `CompositionDefinition` is applied (its Kind is `KeycloakConfigKog`, derived from
 the chart name), install a Composition instance — the runnable manifest is
 `examples/composition.yaml` ([examples](./examples.md)):
 
 ```console
-$ kubectl apply -f compositiondefinition.yaml
+$ kubectl apply -f compositiondefinition.yaml   # the asset of the release you install
 $ kubectl apply -f examples/composition.yaml
 ```
 
