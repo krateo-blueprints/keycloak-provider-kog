@@ -21,6 +21,6 @@ timestamp: 2026-08-11T00:00:00Z
   separately once the CRDs exist.
 
 Ready-to-edit resource manifests live at the repo root under `samples/`
-(`00-configurations.yaml`, `10-sso-realm.yaml`, `20-authentication-mfa.yaml`), and
+(`00-configurations.yaml`, `10-sso-realm.yaml`, `20-authentication-mfa.yaml`, `30-client-enablement.yaml`), and
 longer end-to-end walkthroughs (GitHub SSO, MFA step-up, Horizon SSO) live under
 `demo/`.

@@ -1,0 +1,35 @@
+# Approve a client that registered itself DISABLED (dynamic client registration with the realm's `client-disabled` policy).
+# KeycloakClientEnablement adopts an EXISTING client by clientId and writes `enabled`, nothing else: it never creates a
+# client, deleting the CR never deletes or disables it, and it never reads or echoes a secret.
+#
+# Namespace assumed: krateo-system (adjust to your install namespace).
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientEnablementConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: krateo-system
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientEnablement
+metadata:
+  name: openclaw-approve
+  namespace: krateo-system
+  annotations:
+    # Deleting the CR never touches the client, whatever this says; it is stated so the intent reads on the CR.
+    krateo.io/deletion-policy: orphan
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  # The clientId Keycloak generated for the registration (not the UUID, not the display name).
+  clientId: 3f1c6a52-0d5e-4a43-9c0e-2b1f8f6d7a10
+  enabled: true
