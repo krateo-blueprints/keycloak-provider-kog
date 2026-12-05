@@ -11,7 +11,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## 2026-12-05 — KeycloakClientEnablement, adopt-only (unreleased)
+## 2026-12-05 — KeycloakClientEnablement, adopt-only (0.17.0)
 
 **Why.** identity-lifecycle#63: a decider approves each anonymously self-registered MCP client, which the realm chart's
 `agentRegistration` policies create **disabled**. The approval must flip `enabled` on that existing client without handing
