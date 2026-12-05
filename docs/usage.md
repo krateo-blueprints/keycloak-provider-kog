@@ -517,6 +517,7 @@ spec:
 - **Status mirrors, read-only:** `name`, `redirectUris`, `defaultClientScopes`, `optionalClientScopes` (and `id`,
   `clientId`), for a decider page to show. There is no `secret` field in the asset, so no status field can carry one, and
   the findby sends `?clientId=<clientId>`, so Keycloak answers with that one client rather than listing the realm's.
+- `status.name` is absent when the client has no name (Keycloak omits an unset `name`), e.g. a registration without `client_name`.
 - `enabled: false` disables a client the same way. Do not also declare `enabled` on a `KeycloakClient` CR of the same
   client: the two CRs would undo each other.
 

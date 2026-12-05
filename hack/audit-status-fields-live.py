@@ -197,7 +197,7 @@ def live():
             raise RuntimeError(f"fixture realm: HTTP {st}")
         p = {"realm": REALM}
         params = {"KeycloakRealm": dict(p), "KeycloakUserProfile": dict(p)}
-        st, _, loc = raw("POST", f"{R}/clients", {"clientId": "audit-client", "publicClient": True})
+        st, _, loc = raw("POST", f"{R}/clients", {"clientId": "audit-client", "name": "audit-client", "publicClient": True})
         cid = created(st, loc, "client"); params["KeycloakClient"] = dict(p, id=cid)
         params["KeycloakClientEnablement"] = dict(p, id=cid)  # the same client: the kind adopts one, never creates
         st, _, loc = raw("POST", f"{R}/client-scopes", {"name": "audit-scope", "protocol": "openid-connect"})
