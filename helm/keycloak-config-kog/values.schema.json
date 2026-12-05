@@ -500,6 +500,25 @@
               "default": "KeycloakDefaultClientRegistrationPolicy"
             }
           }
+        },
+        "clientenablement": {
+          "type": "object",
+          "title": "Client enablement",
+          "description": "KeycloakClientEnablement RestDefinition: whether one existing client is enabled. Adopted by clientId, writes `enabled` only, never created and never deleted.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enabled",
+              "description": "Emit the KeycloakClientEnablement RestDefinition.",
+              "default": true
+            },
+            "kind": {
+              "type": "string",
+              "title": "Kind",
+              "description": "Kubernetes kind for the generated CRD.",
+              "default": "KeycloakClientEnablement"
+            }
+          }
         }
       }
     },

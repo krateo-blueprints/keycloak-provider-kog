@@ -150,6 +150,11 @@ restDefinitions:
   clientoptionalclientscope:
     enabled: true
     kind: KeycloakClientOptionalClientScope
+  # Whether ONE EXISTING client is enabled: adopted by clientId, writes `enabled` only, never created, never deleted.
+  # Lets a caller approve a client that registered itself disabled without any client-management role.
+  clientenablement:
+    enabled: true
+    kind: KeycloakClientEnablement
 
 # ---------------------------------------------------------------------------
 # Snowplow delegation (used by restDefinitions.authenticationexecution and serviceaccountrolemapping)

@@ -11,6 +11,24 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-05 — KeycloakClientEnablement, adopt-only (unreleased)
+
+**Why.** identity-lifecycle#63: a decider approves each anonymously self-registered MCP client, which the realm chart's
+`agentRegistration` policies create **disabled**. The approval must flip `enabled` on that existing client without handing
+identity-lifecycle `view-clients` or `manage-clients`, both of which expose every confidential client's secret (measured on
+26.6.3). This KOG already holds the realm admin credential, so the flip is a CR.
+
+**What.** `KeycloakClientEnablement`: findby, get and update on `/admin/realms/{realm}/clients`, **no create and no delete**.
+Spec: `realm`, `clientId`, `enabled`. The update body is a two-field schema (`clientId`, `enabled`), not the client
+representation, so Keycloak keeps every other field (it ignores an absent field of a client update). Status mirrors `name`,
+`redirectUris`, `defaultClientScopes`, `optionalClientScopes` from the client representation (Keycloak returns the scopes on
+it, so no second call). The asset declares no `secret`, and the findby sends `?clientId=`, so it never lists other clients.
+Name: `Keycloak` + the noun the CR owns, like `KeycloakClientOptionalClientScope` (the client's optional-scope assignment).
+`partialFields` is not used: it merges an object-typed field, and this body has none.
+
+**Validated live on kind** (Keycloak 26.6.3, oasgen-provider and rest-dynamic-controller 0.91.1, the realm chart rendered
+with `agentRegistration.enabled`): see the pull request for the numbers.
+
 ## 2026-12-01 — retracted-versions.yaml: empty list, no known harmful keycloak-config-kog version
 
 **retracted-versions.yaml** at the repo root lists published chart versions that must not be pinned. A tag cannot be

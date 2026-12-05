@@ -59,3 +59,6 @@ serviceaccountrolemapping:
 clientoptionalclientscope:
   enabled: true
   kind: KeycloakClientOptionalClientScope
+clientenablement:
+  enabled: true
+  kind: KeycloakClientEnablement

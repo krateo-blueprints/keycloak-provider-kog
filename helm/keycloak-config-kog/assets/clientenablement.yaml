@@ -1,0 +1,155 @@
+openapi: 3.0.3
+info:
+  title: Keycloak Admin API - Client Enablement (KOG subset)
+  version: v1
+  description: |
+    Hand-curated OpenAPI 3.0 subset of the Keycloak Admin REST API for ONE thing about an EXISTING client: whether it
+    is enabled. The kind adopts a client by `clientId` and writes `enabled`, nothing else: it never creates a client
+    and never deletes or disables one on removal.
+
+    The update body (`ClientEnablement`) is a SEPARATE, two-field schema, not the client representation, so the PUT
+    carries only `clientId` and `enabled` and Keycloak leaves every other attribute of the client as it is (it treats
+    an absent field of a client update as "unchanged", measured on 26.6.3). The read schema (`ClientRepresentation`)
+    is the subset that is safe to mirror into status: `name`, `redirectUris`, `defaultClientScopes` and
+    `optionalClientScopes`. It declares NO `secret`, so no status field can carry one. The findby sends
+    `?clientId=<clientId>`, so Keycloak answers with that one client and never lists the realm's other clients
+    (and their secrets).
+    Declares the http/bearer security scheme that the upstream Keycloak OAS omits.
+servers:
+- url: '{{ .Values.keycloak.baseUrl }}'
+  description: Keycloak base URL (no trailing slash).
+security:
+- bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Keycloak admin access token (OAuth2 Bearer).
+  schemas:
+    ClientEnablement:
+      type: object
+      description: Whether one existing client is enabled. This is the whole of what the CR can write.
+      required:
+      - clientId
+      - enabled
+      properties:
+        clientId:
+          type: string
+          minLength: 1
+          description: Public client identifier of an EXISTING client (not the UUID). Natural key (findby); the
+            kind never creates one.
+        enabled:
+          type: boolean
+          description: Whether the client is enabled. Keycloak refuses logins and token requests of a disabled
+            client.
+    ClientRepresentation:
+      type: object
+      description: The read-only view of the client that the status mirrors. Deliberately NOT the whole
+        representation, so no `secret`, no attributes and no protocol mappers.
+      properties:
+        id:
+          type: string
+          description: Server-generated identifier (read-only).
+          readOnly: true
+        clientId:
+          type: string
+        enabled:
+          type: boolean
+        name:
+          type: string
+          readOnly: true
+        redirectUris:
+          type: array
+          readOnly: true
+          uniqueItems: true
+          items:
+            type: string
+        defaultClientScopes:
+          type: array
+          readOnly: true
+          uniqueItems: true
+          items:
+            type: string
+        optionalClientScopes:
+          type: array
+          readOnly: true
+          uniqueItems: true
+          items:
+            type: string
+paths:
+  /admin/realms/{realm}/clients:
+    get:
+      operationId: findClientenablement
+      summary: Find the client by clientId
+      tags:
+      - clientenablement
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: clientId
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClientRepresentation'
+  /admin/realms/{realm}/clients/{id}:
+    get:
+      operationId: getClientenablement
+      summary: Get the client
+      tags:
+      - clientenablement
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientRepresentation'
+    put:
+      operationId: updateClientenablement
+      summary: Enable or disable the client
+      tags:
+      - clientenablement
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientEnablement'
+      responses:
+        '204':
+          description: Updated.

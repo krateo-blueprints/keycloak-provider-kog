@@ -482,6 +482,45 @@ until Keycloak no longer lists it: the delete re-reads the list, and only a 404 
 done. A lookup that fails in any other way never reads as "absent". Delegated to Snowplow RESTActions, so it needs what
 `KeycloakServiceAccountRoleMapping` needs.
 
+## Approve a client that registered itself disabled (unreleased)
+
+A realm that lets agents register themselves (dynamic client registration with the `client-disabled` anonymous policy)
+creates each client **disabled**, and somebody has to approve it. `KeycloakClientEnablement` is the narrow kind for that:
+it adopts **one existing client** by `clientId` and writes `enabled`, nothing else. The caller needs no client-management
+role: this KOG already holds the realm admin credential, and `view-clients` and `manage-clients` both expose every
+confidential client's secret (measured on Keycloak 26.6.3).
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientEnablement
+metadata:
+  name: openclaw-approve
+  annotations:
+    krateo.io/deletion-policy: orphan
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  clientId: 3f1c6a52-0d5e-4a43-9c0e-2b1f8f6d7a10   # the clientId Keycloak generated for the registration
+  enabled: true
+```
+
+- **Adopt-only.** The kind has no create verb. A `clientId` that does not exist creates nothing: the CR reports
+  `Ready=False` and adopts the client as soon as it exists.
+- **Never deletes.** The kind has no delete verb, so deleting the CR (with any `krateo.io/deletion-policy`) releases the
+  finalizer and leaves the client exactly as it is, enabled or not.
+- **Writes `enabled` only.** The update body is `clientId` and `enabled`; Keycloak keeps every other field of a client
+  update that is absent from the body, so the client's redirect URIs, scopes, attributes and mappers round-trip unchanged
+  (a live before/after diff of the whole representation shows only `enabled` changed). The kind is level-based like the
+  others: a client disabled by hand is enabled again on the next resync.
+- **Status mirrors, read-only:** `name`, `redirectUris`, `defaultClientScopes`, `optionalClientScopes` (and `id`,
+  `clientId`), for a decider page to show. There is no `secret` field in the asset, so no status field can carry one, and
+  the findby sends `?clientId=<clientId>`, so Keycloak answers with that one client rather than listing the realm's.
+- `status.name` is absent when the client has no name (Keycloak omits an unset `name`), e.g. a registration without `client_name`.
+- `enabled: false` disables a client the same way. Do not also declare `enabled` on a `KeycloakClient` CR of the same
+  client: the two CRs would undo each other.
+
 ## Verify the admin-token path
 
 ESO mints a fresh admin bearer token from Keycloak's token endpoint into

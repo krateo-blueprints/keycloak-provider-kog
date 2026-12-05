@@ -1,0 +1,54 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.clientenablement.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-clientenablement
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientenablement/clientenablement.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.clientenablement.kind }}
+    # Whether ONE EXISTING client is enabled, adopted by `clientId` and updated, never created and never deleted. The
+    # lifecycle of the client is somebody else's (a self-registered MCP client, a KeycloakClient CR, a person); this
+    # kind only flips `enabled`, so a caller that may do that (identity-lifecycle approving a client that registered
+    # itself DISABLED) needs no client-management role, and so never gets to read any client's secret.
+    # With no create verb a missing client cannot be created: the CR reports Ready=False/NoCreateVerbDeclared and
+    # adopts the client once it exists. With no delete verb deleting the CR leaves the client exactly as it is,
+    # whatever krateo.io/deletion-policy says.
+    # `id` (the UUID the update path needs) is resolved by findby into status and is not a spec field. `name`,
+    # `redirectUris` and the two scope lists are mirrored into status; they are not in the update body, so they are not
+    # spec fields either. `secret` is in neither: the OAS asset does not declare it.
+    identifiers:
+      - clientId
+    additionalStatusFields:
+      - id
+      - name
+      - redirectUris
+      - defaultClientScopes
+      - optionalClientScopes
+    excludedSpecFields:
+      - id
+    verbsDescription:
+      # Resolves {id} the first time. It lists with ?clientId=<clientId>, so Keycloak returns this one client, not the
+      # realm's clients (and their secrets).
+      - action: findby
+        method: GET
+        path: /admin/realms/{realm}/clients
+      - action: get
+        method: GET
+        path: /admin/realms/{realm}/clients/{id}
+        requestFieldMapping:
+          - inPath: id
+            inCustomResource: status.id
+      # Body: clientId + enabled only (the asset's ClientEnablement schema). Keycloak keeps every other field of a
+      # client update that is absent from the body.
+      - action: update
+        method: PUT
+        path: /admin/realms/{realm}/clients/{id}
+        requestFieldMapping:
+          - inPath: id
+            inCustomResource: status.id
+{{- end }}

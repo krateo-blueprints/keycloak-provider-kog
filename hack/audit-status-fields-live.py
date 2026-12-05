@@ -184,7 +184,8 @@ def live():
     fixtures = {"KeycloakRealm", "KeycloakClient", "KeycloakClientScope", "KeycloakGroup", "KeycloakUser",
                 "KeycloakIdentityProvider", "KeycloakIdentityProviderMapper", "KeycloakProtocolMapper",
                 "KeycloakAuthenticationFlow", "KeycloakUserProfile", "KeycloakClientRegistrationPolicy",
-                "KeycloakClientScopeProtocolMapper", "KeycloakDefaultClientRegistrationPolicy"}
+                "KeycloakClientScopeProtocolMapper", "KeycloakDefaultClientRegistrationPolicy",
+                "KeycloakClientEnablement"}
     # Reconciled BEFORE creating anything: a new or renamed kind is reported, not a mid-run crash.
     missing = audited - fixtures
     R = f"/admin/realms/{REALM}"
@@ -196,8 +197,9 @@ def live():
             raise RuntimeError(f"fixture realm: HTTP {st}")
         p = {"realm": REALM}
         params = {"KeycloakRealm": dict(p), "KeycloakUserProfile": dict(p)}
-        st, _, loc = raw("POST", f"{R}/clients", {"clientId": "audit-client", "publicClient": True})
+        st, _, loc = raw("POST", f"{R}/clients", {"clientId": "audit-client", "name": "audit-client", "publicClient": True})
         cid = created(st, loc, "client"); params["KeycloakClient"] = dict(p, id=cid)
+        params["KeycloakClientEnablement"] = dict(p, id=cid)  # the same client: the kind adopts one, never creates
         st, _, loc = raw("POST", f"{R}/client-scopes", {"name": "audit-scope", "protocol": "openid-connect"})
         params["KeycloakClientScope"] = dict(p, id=created(st, loc, "client scope"))
         sid = params["KeycloakClientScope"]["id"]
