@@ -482,7 +482,7 @@ until Keycloak no longer lists it: the delete re-reads the list, and only a 404 
 done. A lookup that fails in any other way never reads as "absent". Delegated to Snowplow RESTActions, so it needs what
 `KeycloakServiceAccountRoleMapping` needs.
 
-## Approve a client that registered itself disabled (unreleased)
+## Approve a client that registered itself disabled (0.17.0)
 
 A realm that lets agents register themselves (dynamic client registration with the `client-disabled` anonymous policy)
 creates each client **disabled**, and somebody has to approve it. `KeycloakClientEnablement` is the narrow kind for that:
