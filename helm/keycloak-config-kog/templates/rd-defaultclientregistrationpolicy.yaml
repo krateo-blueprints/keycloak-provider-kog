@@ -58,6 +58,12 @@ spec:
         # (measured on kc-roll057: rdc logged "findby adopted an external resource on a SUBSET of the declared
         # identifiers ... notConsulted [subType]"). AND requires name AND subType to agree.
         identifiersMatchPolicy: AND
+        # oasgen-provider 1.9.0 no longer fills a findby query parameter from the spec field of the same name, and
+        # sends the request without the filter when nothing maps it. This maps `name` from its OWN field: sourcing
+        # it from a different field would drop the parameter's property from the generated CRD.
+        requestFieldMapping:
+          - inQuery: name
+            inCustomResource: spec.name
       - action: get
         method: GET
         path: /admin/realms/{realm}/components/{id}

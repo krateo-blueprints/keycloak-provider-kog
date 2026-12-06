@@ -11,6 +11,20 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-06 — explicit `inQuery` mappings on four findby verbs (oasgen-provider 1.9.0 readiness)
+
+**Why.** oasgen-provider / rest-dynamic-controller 1.9.0 stops filling a findby verb's query parameters from the spec
+field of the same name, and does so silently: the request is sent without the filter. An audit of this chart found four
+unmapped parameters, each the kind's identifier filter: `KeycloakClientEnablement` (`clientId`),
+`KeycloakClientRegistrationPolicy` and `KeycloakDefaultClientRegistrationPolicy` (`name`) and `KeycloakUser` (`username`).
+
+**What.** Each findby verb now carries a self-sourced `requestFieldMapping` (`inQuery: <p>`, `inCustomResource: spec.<p>`).
+The source must be the parameter's own field: any other source removes the property from the generated CRD and the
+apiserver prunes it from CRs. These mappings look redundant and must not be simplified away; they exist because 1.9.0
+removed the auto-fill. `hack/check-findby-query-mapped.py` (lint workflow) fails when a findby query parameter is
+uncovered or an `inQuery` mapping is not self-sourced. Not a coupled upgrade: the mappings work on the oasgen-provider
+pinned today, so this lands first and 1.9.0 becomes safe only after it is pinned.
+
 ## 2026-12-05 — KeycloakClientEnablement, adopt-only (0.17.0)
 
 **Why.** identity-lifecycle#63: a decider approves each anonymously self-registered MCP client, which the realm chart's

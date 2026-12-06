@@ -37,6 +37,12 @@ spec:
       - action: findby
         method: GET
         path: /admin/realms/{realm}/clients
+        # oasgen-provider 1.9.0 no longer fills a findby query parameter from the spec field of the same name, and
+        # sends the request without the filter when nothing maps it. This maps `clientId` from its OWN field: sourcing
+        # it from a different field would drop the parameter's property from the generated CRD.
+        requestFieldMapping:
+          - inQuery: clientId
+            inCustomResource: spec.clientId
       - action: get
         method: GET
         path: /admin/realms/{realm}/clients/{id}

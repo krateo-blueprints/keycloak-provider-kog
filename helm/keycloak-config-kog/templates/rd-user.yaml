@@ -37,6 +37,12 @@ spec:
       - action: findby
         method: GET
         path: /admin/realms/{realm}/users
+        # oasgen-provider 1.9.0 no longer fills a findby query parameter from the spec field of the same name, and
+        # sends the request without the filter when nothing maps it. This maps `username` from its OWN field: sourcing
+        # it from a different field would drop the parameter's property from the generated CRD.
+        requestFieldMapping:
+          - inQuery: username
+            inCustomResource: spec.username
       - action: create
         method: POST
         path: /admin/realms/{realm}/users
