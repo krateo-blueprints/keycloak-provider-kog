@@ -152,6 +152,16 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-configuration-fields.py
 
+      # Gating. oasgen-provider / rest-dynamic-controller 1.9.0 stops filling a findby query parameter from the
+      # same-named spec field and sends the request without the filter, silently. Every findby query parameter
+      # must be covered by excludedSpecFields, an inQuery mapping, static queries or configurationFields, and an
+      # inQuery mapping must read its own spec field. The script self-tests with a removed mapping (must reject).
+      - name: Gate findby query parameters (each is mapped explicitly; oasgen 1.9.0 no longer name-matches them)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-findby-query-mapped.py
+
       - name: Gate the ESO token endpoint (follows keycloak.baseUrl unless set)
         run: |
           set -euo pipefail
