@@ -22,6 +22,16 @@ spec:
     # status (populated by findby); not a user-set spec field.
     excludedSpecFields:
       - id
+    # A declared profile field MISSING from Keycloak's object is drift (oasgen-provider `requirePresentFields`; the default
+    # skips a spec key the observed object lacks). Keycloak omits `firstName`, `lastName` and `email` from
+    # GET /users/{id} while they are unset and echoes each once it is set (measured on 26.6.3), so without this a
+    # KeycloakUser that adopted an existing user lacking one of them read Ready/Synced while the value was never sent
+    # (krateo-blueprints/keycloak-provider-kog#102). A spec that leaves the field out is not affected: only a path the
+    # CR declares is compared. Per path only; credentials are write-only and are never listed here.
+    requirePresentFields:
+      - firstName
+      - lastName
+      - email
     # `exact` is sent on the findby as a constant from the Configuration CR (spec.configuration.query.findby.exact),
     # never a CR field, so a user cannot turn the exact match off. Without it the findby read only Keycloak's
     # default first page of 100 users. Added to an RD that had no configurationFields: admission accepts the
