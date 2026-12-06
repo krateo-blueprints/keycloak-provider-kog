@@ -11,6 +11,18 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-06 — `KeycloakUser` adopting a user that lacks firstName, lastName or email (#102)
+
+**Why.** Keycloak omits `firstName`, `lastName` and `email` from `GET /users/{id}` while they are unset.
+rest-dynamic-controller skips a spec key the observed object does not carry, so a `KeycloakUser` that adopted such a user
+(`spec.firstName: Adopted`) read Ready/Synced, sent no PUT, and Keycloak kept no `firstName`.
+
+**What.** The `KeycloakUser` RestDefinition declares `requirePresentFields: [firstName, lastName, email]`: for those paths
+an absent observed key is drift, so the adoption sends one PUT. Each path was declared only after measuring on Keycloak
+26.6.3 that the key is absent while unset and echoed once set; a path Keycloak never echoes would PUT on every resync.
+A spec that does not set the field is unaffected (only declared spec paths are compared). Credentials are write-only and
+are deliberately not listed. The generated CRD is unchanged: this is resource configuration.
+
 ## 2026-12-06 — explicit `inQuery` mappings on four findby verbs (oasgen-provider 1.9.0 readiness)
 
 **Why.** oasgen-provider / rest-dynamic-controller 1.9.0 stops filling a findby verb's query parameters from the spec
