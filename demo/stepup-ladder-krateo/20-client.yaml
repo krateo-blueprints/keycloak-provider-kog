@@ -27,6 +27,8 @@ spec:
     key: secret
   redirectUris:
     - https://stepup-demo.invalid/callback
+  attributes:
+    pkce.code.challenge.method: S256
   authenticationFlowBindingOverrides:
     browser: FLOW_ID_PLACEHOLDER
   protocolMappers:

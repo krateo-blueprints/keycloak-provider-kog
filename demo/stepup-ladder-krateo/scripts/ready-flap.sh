@@ -11,12 +11,12 @@ set -euo pipefail
 NS="${NS:-krateo-system}"
 DURATION="${1:-180}"
 INTERVAL="${2:-2}"
-KINDS=keycloakauthenticationflow,keycloakauthenticationexecution,keycloakrequiredaction,keycloakrealm,keycloakuser,keycloakclient
+KINDS=keycloakauthenticationflow.keycloak.ogen.krateo.io,keycloakauthenticationexecution.keycloak.ogen.krateo.io,keycloakrequiredaction.keycloak.ogen.krateo.io,keycloakuser.keycloak.ogen.krateo.io,keycloakclient.keycloak.ogen.krateo.io
 SEL=app.kubernetes.io/part-of=stepup-ladder-krateo
 STATE=$(mktemp); trap 'rm -f "$STATE"' EXIT
 edit() {
   echo "$(date -u +%FT%TZ) EDIT keycloakclient/stepup-test spec.description=$1"
-  kubectl -n "$NS" patch keycloakclient stepup-test --type merge -p "{\"spec\":{\"description\":\"$1\"}}" >/dev/null
+  kubectl -n "$NS" patch keycloakclient.keycloak.ogen.krateo.io stepup-test --type merge -p "{\"spec\":{\"description\":\"$1\"}}" >/dev/null
 }
 START=$(date +%s); E1=0; E2=0; TRANSITIONS=0
 echo "$(date -u +%FT%TZ) START duration=${DURATION}s interval=${INTERVAL}s"

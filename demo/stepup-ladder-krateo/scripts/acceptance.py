@@ -13,6 +13,7 @@ Checks (each prints PASS or FAIL; the exit code is non-zero if any FAIL):
      whose groups include krateo:loa:2, and authn wrote <user>-clientconfig-stepup
 """
 import base64
+import hashlib
 import html
 import http.cookiejar
 import json
@@ -178,13 +179,16 @@ def form_action(body):
 
 
 def login(acr_values):
-    """Browser login with a cookie jar: password, then OTP if Keycloak asks. Returns (code, otp_asked)."""
+    """Browser login with a cookie jar: password, then OTP if Keycloak asks. Returns (code, otp_asked, pkce_verifier)."""
     # Keycloak marks its cookies Secure when its public URL is https, and this pod calls it over the in-cluster http
     # Service: let the jar send them back over http.
     jar = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https")))
     op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect)
+    # PKCE (S256): authn 0.61.0 refuses a login without a verifier, confidential client or not.
+    verifier = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     q = {"client_id": CLIENT_ID, "response_type": "code", "scope": "openid", "redirect_uri": REDIRECT,
-         "state": "st", "nonce": "no"}
+         "state": "st", "nonce": "no", "code_challenge": challenge, "code_challenge_method": "S256"}
     if acr_values:
         q["acr_values"] = acr_values
     s, _, b = call(op, "GET", "%s/realms/%s/protocol/openid-connect/auth?%s" % (KC, REALM, urllib.parse.urlencode(q)))
@@ -203,14 +207,14 @@ def login(acr_values):
     code = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query).get("code", [None])[0]
     if not code:
         raise RuntimeError("no authorization code after the form (HTTP %d, otp_asked=%s)" % (s, otp_asked))
-    return code, otp_asked
+    return code, otp_asked, verifier
 
 
-def exchange(code):
+def exchange(code, verifier):
     s, _, b = call(urllib.request.build_opener(), "POST",
                    "%s/realms/%s/protocol/openid-connect/token" % (KC, REALM),
                    urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT,
-                                           "client_id": CLIENT_ID,
+                                           "client_id": CLIENT_ID, "code_verifier": verifier,
                                            "client_secret": read("/secrets/client/secret")}).encode(),
                    {"Content-Type": "application/x-www-form-urlencoded"})
     j = json.loads(b) if b.startswith("{") else {}
@@ -232,16 +236,16 @@ def run():
     check_binding()
 
     try:
-        code, otp = login(None)
-        c = exchange(code)
+        code, otp, ver = login(None)
+        c = exchange(code, ver)
         show(c)
         verdict(3, c.get("acr") == "silver", "plain login: acr=%s (OTP asked: %s, want silver / False)" % (c.get("acr"), otp))
     except Exception as e:
         verdict(3, False, "plain login: %s" % e)
 
     try:
-        code, otp = login("gold")
-        c = exchange(code)
+        code, otp, ver = login("gold")
+        c = exchange(code, ver)
         show(c)
         verdict("4a", c.get("acr") == "gold" and otp, "acr_values=gold: acr=%s (OTP asked: %s, want gold / True)" % (c.get("acr"), otp))
     except Exception as e:
@@ -249,9 +253,9 @@ def run():
 
     # authn's step-up: a fresh login (a code is single-use) whose code authn itself exchanges.
     try:
-        code, _ = login("gold")
+        code, _, ver = login("gold")
         s, _, b = call(urllib.request.build_opener(), "POST", "%s/oidc/stepup?name=%s" % (AUTHN, OIDC_CONFIG),
-                       b"", {"X-Auth-Code": code})
+                       b"", {"X-Auth-Code": code, "X-Code-Verifier": ver})
         j = json.loads(b) if b.startswith("{") else {}
         if s != 200:
             raise RuntimeError("authn /oidc/stepup HTTP %d cause=%s message=%s" % (s, j.get("cause") or j.get("reason"), j.get("message")))

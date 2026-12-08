@@ -19,7 +19,7 @@ NS="${NS:-krateo-system}"
 AUTHN_URL="${AUTHN_URL:-http://authn.${NS}.svc.cluster.local:8082}"
 WAIT="${WAIT:-5m}"
 K=(kubectl -n "$NS")
-CRS=(keycloakauthenticationflow keycloakauthenticationexecution keycloakrequiredaction keycloakuser keycloakclient)
+CRS=(keycloakauthenticationflow.keycloak.ogen.krateo.io keycloakauthenticationexecution.keycloak.ogen.krateo.io keycloakrequiredaction.keycloak.ogen.krateo.io keycloakuser.keycloak.ogen.krateo.io keycloakclient.keycloak.ogen.krateo.io)
 LABEL=app.kubernetes.io/part-of=stepup-ladder-krateo
 
 need_url() {
@@ -47,18 +47,18 @@ apply() {
   "${K[@]}" logs job/stepup-seed
   echo "== required action, flow, user"
   "${K[@]}" apply -f 11-required-action.yaml -f 12-flow.yaml -f 14-user.yaml
-  ready keycloakauthenticationflow stepup-browser
+  ready keycloakauthenticationflow.keycloak.ogen.krateo.io stepup-browser
   echo "== the ladder"
   "${K[@]}" apply -f 13-executions.yaml
-  ready keycloakauthenticationexecution stepup-cookie stepup-forms stepup-loa1 stepup-loa1-condition \
+  ready keycloakauthenticationexecution.keycloak.ogen.krateo.io stepup-cookie stepup-forms stepup-loa1 stepup-loa1-condition \
     stepup-loa1-password stepup-loa2 stepup-loa2-condition stepup-loa2-otp
   echo "== the test client, bound to the flow (the flow's UUID is its status.id)"
-  local fid; fid=$("${K[@]}" get keycloakauthenticationflow stepup-browser -o jsonpath='{.status.id}')
+  local fid; fid=$("${K[@]}" get keycloakauthenticationflow.keycloak.ogen.krateo.io stepup-browser -o jsonpath='{.status.id}')
   [ -n "$fid" ] || { echo "the flow has no status.id yet" >&2; exit 1; }
   sed "s|FLOW_ID_PLACEHOLDER|$fid|" 20-client.yaml | "${K[@]}" apply -f -
-  ready keycloakclient stepup-test
-  ready keycloakuser stepup-demo
-  ready keycloakrequiredaction stepup-configure-totp
+  ready keycloakclient.keycloak.ogen.krateo.io stepup-test
+  ready keycloakuser.keycloak.ogen.krateo.io stepup-demo
+  ready keycloakrequiredaction.keycloak.ogen.krateo.io stepup-configure-totp
   echo "== CRs"
   "${K[@]}" get "$(IFS=,; echo "${CRS[*]}")" -l "$LABEL"
 }
@@ -88,12 +88,12 @@ cleanup() {
   # The client first: Keycloak refuses to delete a flow that a client still binds.
   "${K[@]}" delete job stepup-acceptance stepup-seed --ignore-not-found --wait=true
   "${K[@]}" delete oidcconfig.oidc.authn.krateo.io stepup-demo --ignore-not-found
-  "${K[@]}" delete keycloakclient stepup-test --ignore-not-found --wait=true --timeout="$WAIT"
+  "${K[@]}" delete keycloakclient.keycloak.ogen.krateo.io stepup-test --ignore-not-found --wait=true --timeout="$WAIT"
   "${K[@]}" delete -f 13-executions.yaml --ignore-not-found --wait=true --timeout="$WAIT"
-  "${K[@]}" delete keycloakauthenticationflow stepup-browser --ignore-not-found --wait=true --timeout="$WAIT"
-  "${K[@]}" delete keycloakuser stepup-demo --ignore-not-found --wait=true --timeout="$WAIT"
+  "${K[@]}" delete keycloakauthenticationflow.keycloak.ogen.krateo.io stepup-browser --ignore-not-found --wait=true --timeout="$WAIT"
+  "${K[@]}" delete keycloakuser.keycloak.ogen.krateo.io stepup-demo --ignore-not-found --wait=true --timeout="$WAIT"
   # orphan-annotated: the Kubernetes object goes, the built-in action stays in Keycloak.
-  "${K[@]}" delete keycloakrequiredaction stepup-configure-totp --ignore-not-found --wait=true --timeout="$WAIT"
+  "${K[@]}" delete keycloakrequiredaction.keycloak.ogen.krateo.io stepup-configure-totp --ignore-not-found --wait=true --timeout="$WAIT"
   # The Configurations last: the CRs above delete their Keycloak objects through them.
   "${K[@]}" delete -f 01-configurations.yaml --ignore-not-found
   # Secrets by name only: the seed's two, and authn's two for the test user (the second exists only after a
