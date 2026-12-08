@@ -43,7 +43,8 @@ Two things are NOT in these manifests:
   is missing.
 * **Binding the flow to the client by alias.** `authenticationFlowBindingOverrides` takes the flow's
   Keycloak-generated UUID, and a CR cannot reference another CR's status. `run.sh apply` therefore reads the flow
-  CR's `status.id` (not a secret) and substitutes it into `20-client.yaml`: a two-step apply. This is a known gap
+  CR's `status.id` and substitutes it into `20-client.yaml`: a two-step apply. The id comes from
+  `kubectl get keycloakauthenticationflow stepup-browser -o jsonpath='{.status.id}'`; it is never read from a Secret. This is a known gap
   of keycloak-config-kog (binding by flow alias: krateo-blueprints/keycloak-provider-kog#110).
 
 ## Versions
@@ -52,6 +53,10 @@ keycloak-config-kog 0.16.0 (`oci://ghcr.io/krateo-blueprints/charts/keycloak-con
 0.7.5 (the first with `realm.attributes`), oasgen-provider and rest-dynamic-controller 0.98.0, snowplow 1.12.90, authn 0.61.0. A second pass runs
 keycloak-config-kog 0.17.2 on oasgen-provider 1.11.0. Never keycloak-config-kog 0.16.0 on oasgen-provider >= 1.9.0
 (findby query parameters are not filled below 0.17.1).
+
+Keycloak: 26.6.3, the default image of the keycloak-operator chart 0.4.2. Demo overrides neither the image nor the
+version (not in componentValues, the operator values or the Keycloak CR), and the rehearsal ran on the same
+version, so its result holds for demo.
 
 ## Prerequisites
 
