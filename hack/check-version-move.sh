@@ -12,6 +12,10 @@
 #   2  REFUSED: the instrument could not read what it needed (or a precondition such as the cluster identity failed)
 #   3  NOT-EXERCISED: an arm's precondition did not hold and nothing failed
 # Required: --context and --kubeconfig. The script never uses the current context.
+#
+# Privacy: the custom resources' .spec is never printed or stored (it can hold private email addresses). Only the
+# status identifier fields the get verb addresses an object by are recorded (server UUIDs, in the snapshot FILE only;
+# the output names kind and namespace/name, never a value). Configuration CRs are listed by namespace/name only.
 set -uo pipefail
 
 usage() {
@@ -27,7 +31,12 @@ usage: check-version-move.sh --context CTX --kubeconfig FILE --snapshot FILE [--
   --verify FILE              after the edit, compare with a snapshot: cluster identity must match (kube-system
                              namespace UID), no snapshot custom resource may be missing, none that was Ready with
                              its identifier may be not Ready on the second read, no RestDefinition may be gone
-                             unless the expected chart's render drops it. Without it that arm is NOT-EXERCISED
+                             unless the expected chart's render drops it. Also FAILs (IDCHANGED) when a custom
+                             resource's identifier VALUE differs from the snapshot's, and (MISSING) when a
+                             Configuration CR of the snapshot is gone. Without it that arm is NOT-EXERCISED
+  --require ns/name[,ns/name]
+                             custom resource keys that MUST be in the snapshot; one absent REFUSES (exit 2) so a typo
+                             cannot pass silently. With --verify their verdicts are printed first
   --helm-release             helm release name (default keycloak-config-kog)
   --helm-namespace           helm release namespace (default krateo-system)
   --namespace                namespace of the KOG custom resources (default: all namespaces)
@@ -43,7 +52,7 @@ EOF
 }
 
 CTX="" KCFG="" EXPECT="" REL="keycloak-config-kog" HNS="krateo-system" NS="all" SINCE="" SETTLE=60
-CHART="" VALS="" OGNS="krateo-system" OGDEP="oasgen-provider" EXPECT_TAG="" SNAP="" VERIFY="" FORCE=0
+CHART="" VALS="" OGNS="krateo-system" OGDEP="oasgen-provider" EXPECT_TAG="" SNAP="" VERIFY="" FORCE=0 REQ=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --context) CTX="${2:-}"; shift 2 ;;
@@ -62,6 +71,7 @@ while [ $# -gt 0 ]; do
     --snapshot) SNAP="${2:-}"; shift 2 ;;
     --verify) VERIFY="${2:-}"; shift 2 ;;
     --force) FORCE=1; shift ;;
+    --require) REQ="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown flag: $1" >&2; usage >&2; echo "RESULT: REFUSED (exit 2)"; exit 2 ;;
   esac
@@ -76,6 +86,20 @@ RFC='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 if [ -n "$SINCE" ] && ! [[ "$SINCE" =~ $RFC ]]; then bad "--since must look like 2026-12-08T06:00:00Z"; fi
 for t in kubectl helm jq python3; do command -v "$t" >/dev/null || bad "missing tool: $t"; done
 [ -z "$VERIFY" ] || [ -f "$VERIFY" ] || bad "--verify: no such file: $VERIFY"
+REQKEYS=()
+if [ -n "$REQ" ]; then
+  [ -n "$SNAP$VERIFY" ] || bad "--require needs --snapshot or --verify"
+  IFS=',' read -r -a REQKEYS <<<"$REQ"
+  for k in "${REQKEYS[@]}"; do
+    [[ "$k" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || bad "--require entries must look like namespace/name (got '$k')"
+  done
+  if [ -n "$VERIFY" ]; then
+    for k in "${REQKEYS[@]}"; do
+      jq -e --arg k "$k" '[.crs[]?|select(.key==$k)]|length>0' "$VERIFY" >/dev/null 2>&1 \
+        || bad "--require $k is not in the snapshot $VERIFY: a typo or a stale snapshot would pass silently"
+    done
+  fi
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -n "$CHART" ] || CHART="$HERE/../helm/keycloak-config-kog"
@@ -119,14 +143,31 @@ collect_crs() {
     echo $? >"$1/$kind.rc"
   done <"$2"
 }
-# cr_rows DIR KINDS_TSV: one JSON row per custom resource: kind, key, ready, idset (the status fields the kind's get verb needs)
+# cr_rows DIR KINDS_TSV: one JSON row per custom resource: kind, key, ready, idset, idv (the status fields the kind's get
+# verb needs, and their values). Only .metadata and .status are read: never .spec.
 cr_rows() {
   while IFS=$'\t' read -r kind _ _ ids; do
     [ "$(cat "$1/$kind.rc" 2>/dev/null)" = "0" ] || continue
     jq -c --arg k "$kind" --arg ids "$ids" '($ids|split(",")|map(select(length>0))) as $f
       | .items[] | {kind:$k, key:"\(.metadata.namespace)/\(.metadata.name)",
           ready:(((.status.conditions // [])|map(select(.type=="Ready" and .status=="True"))|length)>0),
-          idset:(. as $o | $f|all(.[]; . as $x | (($o.status[$x] // "")|tostring|length)>0))}' "$1/$kind.json"
+          idset:(. as $o | $f|all(.[]; . as $x | (($o.status[$x] // "")|tostring|length)>0)),
+          idv:(. as $o | reduce $f[] as $x ({}; .[$x] = (($o.status[$x] // "")|tostring)))}' "$1/$kind.json"
+  done <"$2"
+}
+# collect_cfgs DIR CFGKINDS_TSV: the namespace/name of every Configuration CR, per Configuration kind, into DIR.
+# jsonpath on metadata only: nothing else of a Configuration CR (it references token Secrets) is even fetched.
+collect_cfgs() {
+  mkdir -p "$1"
+  while IFS=$'\t' read -r ck group; do
+    K get "$ck.$group" -A -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' >"$1/$ck.txt" 2>"$1/$ck.err"
+    echo $? >"$1/$ck.rc"
+  done <"$2"
+}
+cfg_rows() {
+  while IFS=$'\t' read -r ck _; do
+    [ "$(cat "$1/$ck.rc" 2>/dev/null)" = "0" ] || continue
+    jq -R -c --arg k "$ck" 'select(length>0)|{kind:$k, key:.}' "$1/$ck.txt"
   done <"$2"
 }
 cluster_uid() { K get ns kube-system -o jsonpath='{.metadata.uid}' 2>"$WORK/uid.err"; }
@@ -154,16 +195,42 @@ if [ -n "$SNAP" ]; then
   [ "$BADK" -eq 0 ] || { refuse "$BADK kind listings failed: a snapshot with holes would hide a missing object later"; finish; }
   K get deploy -A -l app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=krateo -o json >"$WORK/ctl.json" 2>"$WORK/ctl.err" || { refuse "cannot list controller deployments: $(head -c 200 "$WORK/ctl.err")"; finish; }
   cr_rows "$WORK/snapcr" "$WORK/kinds.tsv" | jq -s . >"$WORK/rows.json"
+  # Configuration kinds: every kind whose CRD carries spec.configurationRef is paired with a <Kind>Configuration CRD
+  # in the same group (the oasgen-provider's pairing). Derived from the served CRDs, not hard-coded.
+  K get crd -o json >"$WORK/crd.json" 2>"$WORK/crd.err" || { refuse "cannot list CRDs: $(head -c 200 "$WORK/crd.err")"; finish; }
+  jq -r --rawfile kinds "$WORK/kinds.tsv" '
+     ($kinds|split("\n")|map(select(length>0)|split("\t"))) as $ks | .items as $c
+     | $ks[] | . as $k
+     | ([$c[]|select(.spec.group==$k[1] and .spec.names.kind==$k[0])][0]) as $main
+     | select($main != null and ([$main.spec.versions[]?.schema.openAPIV3Schema.properties.spec.properties.configurationRef|select(.!=null)]|length)>0)
+     | ([$c[]|select(.spec.group==$k[1] and .spec.names.kind==($k[0]+"Configuration"))][0]) as $cfg
+     | if $cfg==null then "ERR\t\($k[0])" else "\($cfg.spec.names.kind)\t\($k[1])" end' "$WORK/crd.json" >"$WORK/cfgkinds.raw" || { refuse "could not derive the Configuration kinds from the CRDs"; finish; }
+  if grep -q '^ERR' "$WORK/cfgkinds.raw"; then refuse "kinds with spec.configurationRef but no <Kind>Configuration CRD: $(grep '^ERR' "$WORK/cfgkinds.raw" | cut -f2 | tr '\n' ' ')"; finish; fi
+  sort -u "$WORK/cfgkinds.raw" >"$WORK/cfgkinds.tsv"
+  [ -s "$WORK/cfgkinds.tsv" ] || { refuse "no Configuration CRD found for any kind: a snapshot without them could not see one disappear"; finish; }
+  collect_cfgs "$WORK/snapcfg" "$WORK/cfgkinds.tsv"
+  BADC=0
+  while IFS=$'\t' read -r ck _; do
+    if [ "$(cat "$WORK/snapcfg/$ck.rc")" != "0" ]; then BADC=$((BADC+1)); note "listing $ck failed: $(head -c 150 "$WORK/snapcfg/$ck.err")"; fi
+  done <"$WORK/cfgkinds.tsv"
+  [ "$BADC" -eq 0 ] || { refuse "$BADC Configuration kind listings failed: a snapshot with holes would hide a missing object later"; finish; }
+  cfg_rows "$WORK/snapcfg" "$WORK/cfgkinds.tsv" | jq -s . >"$WORK/cfgrows.json"
+  for k in ${REQKEYS[@]+"${REQKEYS[@]}"}; do
+    jq -e --arg k "$k" '[.[]|select(.key==$k)]|length>0' "$WORK/rows.json" >/dev/null || { refuse "--require $k is not among the $(jq length "$WORK/rows.json") custom resources on the cluster: a typo would pass silently"; finish; }
+  done
   jq -n --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ctx "$CTX" --arg uid "$UID_NOW" --arg chart "$CHARTNOW" \
      --slurpfile rd "$WORK/rd.json" --slurpfile ctl "$WORK/ctl.json" --slurpfile rows "$WORK/rows.json" \
+     --slurpfile cfgs "$WORK/cfgrows.json" --rawfile cfgkinds "$WORK/cfgkinds.tsv" \
      --rawfile kinds "$WORK/kinds.tsv" --arg p "$REL-" '
-     {format:1, takenAt:$t, context:$ctx, clusterUID:$uid, helmChart:$chart,
+     {format:2, takenAt:$t, context:$ctx, clusterUID:$uid, helmChart:$chart,
       rds:[$rd[0].items[]|select(.metadata.name|startswith($p))|.metadata.name],
       controllers:([$ctl[0].items[]|select(.metadata.name|startswith($p))|{key:.metadata.name, value:.spec.template.spec.containers[0].image}]|from_entries),
       kinds:[$kinds|split("\n")[]|select(length>0)|split("\t")|{kind:.[0],group:.[1],findby:.[2],ids:(.[3] // "")}],
+      cfgKinds:[$cfgkinds|split("\n")[]|select(length>0)|split("\t")|{kind:.[0],group:.[1]}],
+      cfgs:$cfgs[0],
       crs:$rows[0]}' >"$WORK/snap.json" || { refuse "could not assemble the snapshot"; finish; }
   cp "$WORK/snap.json" "$SNAP"
-  note "snapshot $SNAP: chart $CHARTNOW, $(jq '.rds|length' "$SNAP") RestDefinitions, $(jq '.controllers|length' "$SNAP") controllers, $(jq '.crs|length' "$SNAP") custom resources ($(jq '[.crs[]|select(.ready and .idset)]|length' "$SNAP") Ready with identifier set), cluster UID $UID_NOW, context $CTX"
+  note "snapshot $SNAP: chart $CHARTNOW, $(jq '.rds|length' "$SNAP") RestDefinitions, $(jq '.controllers|length' "$SNAP") controllers, $(jq '.crs|length' "$SNAP") custom resources ($(jq '[.crs[]|select(.ready and .idset)]|length' "$SNAP") Ready with identifier set), cluster UID $UID_NOW, context $CTX; $(jq '.cfgs|length' "$SNAP") Configuration CRs in $(jq '.cfgKinds|length' "$SNAP") kinds"
   jq -r '.crs|group_by(.kind)|.[]|"              \(.[0].kind): \(length)"' "$SNAP"
   pass "snapshot written (nothing was compared; run again with --verify after the edit)"
   finish
@@ -383,18 +450,55 @@ else
   note "snapshot taken $(jq -r .takenAt "$VERIFY") at chart $(jq -r .helmChart "$VERIFY"); now ${GOT:-unknown}"
   cr_rows "$WORK/cr2" "$WORK/kinds.tsv" | jq -s . >"$WORK/rows2.json"
   UNREAD=$(for k in $(cut -f1 "$WORK/kinds.tsv"); do [ "$(cat "$WORK/cr2/$k.rc")" = "0" ] || echo "$k"; done | tr '\n' ' ')
+  # idv holds the identifier VALUES (snapshot file only); only kind and key ever leave this program
   jq -n --slurpfile s "$VERIFY" --slurpfile n "$WORK/rows2.json" --arg unread "$UNREAD" '
      ($unread|split(" ")|map(select(length>0))) as $u
      | [$s[0].crs[] | . as $o | select(($u|index($o.kind))|not)
         | ($n[0]|map(select(.kind==$o.kind and .key==$o.key))[0]) as $now
         | if $now==null then {k:"missing", kind:$o.kind, key:$o.key}
-          elif ($o.ready and $o.idset) and (($now.ready and $now.idset)|not) then {k:"regressed", kind:$o.kind, key:$o.key, ready:$now.ready, idset:$now.idset}
-          else empty end]' >"$WORK/diff.json"
+          else
+            (if ((($o.idv // {})|to_entries|map(select((.value|length)>0 and (($now.idv // {})[.key] // "") != .value))|length)>0)
+               then {k:"idchanged", kind:$o.kind, key:$o.key} else empty end),
+            (if ($o.ready and $o.idset) and (($now.ready and $now.idset)|not)
+               then {k:"regressed", kind:$o.kind, key:$o.key, ready:$now.ready, idset:$now.idset} else empty end)
+          end]' >"$WORK/diff.json"
   NSNAP=$(jq '.crs|length' "$VERIFY")
   NMISS=$(jq '[.[]|select(.k=="missing")]|length' "$WORK/diff.json")
   NREG=$(jq '[.[]|select(.k=="regressed")]|length' "$WORK/diff.json")
-  jq -r '.[]|if .k=="missing" then "              MISSING   \(.kind) \(.key)" else "              REGRESSED \(.kind) \(.key) (was Ready with identifier; now ready=\(.ready) identifier set=\(.idset))" end' "$WORK/diff.json"
+  NIDC=$(jq '[.[]|select(.k=="idchanged")]|length' "$WORK/diff.json")
+  # the required keys first, by verdict
+  for k in ${REQKEYS[@]+"${REQKEYS[@]}"}; do
+    jq -r --arg k "$k" --slurpfile s "$VERIFY" '
+       ([$s[0].crs[]|select(.key==$k)|.kind]) as $kinds
+       | $kinds[] as $kind
+       | ([.[]|select(.key==$k and .kind==$kind)|.k|ascii_upcase]) as $v
+       | "              REQUIRED  \($kind) \($k): \(if ($v|length)==0 then "OK (present, Ready with identifier, identifier unchanged)" else ($v|join(", ")) end)"' "$WORK/diff.json"
+  done
+  jq -r '.[]|if .k=="missing" then "              MISSING   \(.kind) \(.key)"
+         elif .k=="idchanged" then "              IDCHANGED \(.kind) \(.key)"
+         else "              REGRESSED \(.kind) \(.key) (was Ready with identifier; now ready=\(.ready) identifier set=\(.idset))" end' "$WORK/diff.json"
   if [ -n "$UNREAD" ]; then refuse "kinds in the snapshot could not be listed now ($UNREAD): their custom resources cannot be compared"; fi
+  # Configuration CRs: each one of the snapshot must still exist (the RestDefinition is not Ready without its Configuration)
+  NCMISS=0; CFGUNREAD=0; NCFG=0
+  if [ "$(jq '.cfgKinds|length' "$VERIFY")" -eq 0 ]; then
+    nex "the snapshot has no Configuration kinds (taken by an older script): Configuration CRs were not compared"
+  else
+    jq -r '.cfgKinds[]|[.kind,.group]|@tsv' "$VERIFY" >"$WORK/cfgkinds.tsv"
+    collect_cfgs "$WORK/cfg2" "$WORK/cfgkinds.tsv"
+    cfg_rows "$WORK/cfg2" "$WORK/cfgkinds.tsv" | jq -s . >"$WORK/cfgrows2.json"
+    NCFG=$(jq '.cfgs|length' "$VERIFY")
+    while IFS=$'\t' read -r ck _; do
+      if [ "$(cat "$WORK/cfg2/$ck.rc")" != "0" ]; then
+        if grep -Eq "$NOTSERVED_RE" "$WORK/cfg2/$ck.err"; then : # the CRD is gone: every CR of the kind is missing, counted below
+        else CFGUNREAD=$((CFGUNREAD+1)); note "listing $ck failed: $(head -c 150 "$WORK/cfg2/$ck.err" | tr '\n' ' ')"; fi
+      fi
+    done <"$WORK/cfgkinds.tsv"
+    jq -r --slurpfile n "$WORK/cfgrows2.json" '.cfgs[] as $o | select(($n[0]|map(select(.kind==$o.kind and .key==$o.key))|length)==0)
+        | "\($o.kind) \($o.key)"' "$VERIFY" >"$WORK/cfgmiss.txt"
+    NCMISS=$(grep -c . "$WORK/cfgmiss.txt" || true)
+    sed 's/^/              MISSING   /' "$WORK/cfgmiss.txt"
+    if [ "$CFGUNREAD" -gt 0 ]; then refuse "$CFGUNREAD Configuration kind listings could not be read (not a missing CRD): their CRs cannot be compared"; fi
+  fi
   # RestDefinitions: gone unless the expected chart's render drops them
   RDGONE=0
   while read -r rd; do
@@ -406,9 +510,11 @@ else
     fi
   done < <(jq -r '.rds[]' "$VERIFY")
   if [ "$NMISS" -gt 0 ]; then fail "$NMISS of $NSNAP custom resources in the snapshot are missing now"; fi
+  if [ "$NIDC" -gt 0 ]; then fail "$NIDC custom resources have a different identifier value than in the snapshot (re-adopted onto another object)"; fi
+  if [ "$NCMISS" -gt 0 ]; then fail "$NCMISS of $NCFG Configuration CRs in the snapshot are missing now"; fi
   if [ "$NREG" -gt 0 ]; then fail "$NREG custom resources that were Ready with their identifier set are not Ready with it on the second read"; fi
-  if [ "$NMISS" -eq 0 ] && [ "$NREG" -eq 0 ] && [ "$RDGONE" -eq 0 ] && [ -z "$UNREAD" ]; then
-    pass "all $NSNAP snapshot custom resources are present; every one that was Ready with its identifier still is on the second read; no RestDefinition vanished unexpectedly"
+  if [ "$NMISS" -eq 0 ] && [ "$NREG" -eq 0 ] && [ "$NIDC" -eq 0 ] && [ "$NCMISS" -eq 0 ] && [ "$CFGUNREAD" -eq 0 ] && [ "$NCFG" -gt 0 ] && [ "$RDGONE" -eq 0 ] && [ -z "$UNREAD" ]; then
+    pass "all $NSNAP snapshot custom resources are present with unchanged identifiers; every one that was Ready with its identifier still is on the second read; all $NCFG Configuration CRs are present; no RestDefinition vanished unexpectedly"
   fi
 fi
 

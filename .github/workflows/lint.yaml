@@ -98,6 +98,14 @@ jobs:
       - name: Release asset publisher survives the release-notes race (hack/test-publish-release-assets.sh)
         run: bash hack/test-publish-release-assets.sh
 
+      # Gating. The live version-move check (hack/check-version-move.sh) is a required step around a chart move; this
+      # runs it against stand-in kubectl and helm: identifier values, Configuration CRs, --require, and that no spec
+      # content is printed or stored. No cluster.
+      - name: Version-move check (hack/test-check-version-move.sh)
+        run: |
+          python3 -m pip install --quiet pyyaml
+          bash hack/test-check-version-move.sh
+
       - name: Install Helm
         uses: azure/setup-helm@v5
 

@@ -138,11 +138,28 @@ hack/check-version-move.sh --context CTX --kubeconfig FILE --snapshot before.jso
 hack/check-version-move.sh --context CTX --kubeconfig FILE --expect-chart-version 0.17.2 --verify before.json ...
 ```
 
-The snapshot records the RestDefinition names, every KOG custom resource with its Ready state and whether its
-identifier is set, the controller images, the chart version, and the cluster identity (kube-system namespace UID and
-the context name). `--verify` refuses on a different cluster UID, FAILs on a missing custom resource or one that was
-Ready with its identifier and no longer is on the second read, and FAILs on a vanished RestDefinition unless the
-expected chart's render no longer contains it (it prints which). Without `--verify` that arm is NOT-EXERCISED.
+The snapshot records the RestDefinition names, every KOG custom resource with its Ready state, whether its
+identifier is set and the identifier VALUE (the `status` fields its get verb addresses it by, typically `status.id`),
+the namespace/name of every Configuration CR (each `<Kind>Configuration` CRD paired with a kind whose CRD has
+`spec.configurationRef`, derived from the served CRDs; only metadata is read), the controller images, the chart version,
+and the cluster identity (kube-system namespace UID and the context name). `--verify` refuses on a different cluster
+UID and FAILs on:
+
+- a missing custom resource, or one that was Ready with its identifier and no longer is on the second read;
+- `IDCHANGED <kind> <ns/name>`: the identifier value differs from the snapshot's, so the object was re-adopted onto
+  another Keycloak object even though it is Ready;
+- `MISSING <Configuration kind> <ns/name>`: a Configuration CR of the snapshot is gone (its RestDefinition cannot be
+  Ready without it);
+- a vanished RestDefinition, unless the expected chart's render no longer contains it (it prints which).
+
+Without `--verify` that arm is NOT-EXERCISED. Privacy: the output names kind and namespace/name only, never an
+identifier value, and no code path prints or stores a custom resource's `.spec` (it can hold email addresses). The
+snapshot FILE holds the identifier values (server UUIDs), so treat it as internal.
+
+`--require ns/name[,ns/name...]` names custom resources that must be in the snapshot. With `--snapshot`, one that is
+not on the cluster REFUSES (exit 2) and no file is written; with `--verify`, one absent from the snapshot REFUSES, so a
+typo cannot pass silently. `--verify` prints each required key's verdict first (`REQUIRED <kind> <ns/name>: OK` or the
+failures). `hack/test-check-version-move.sh` tests all of this against stand-in `kubectl` and `helm`, no cluster.
 
 Each check prints PASS, FAIL, NOT-EXERCISED or REFUSED with the numbers, and the last line is
 `RESULT: <PASS|FAIL|REFUSED|NOT-EXERCISED> (exit N)`. Exit codes, precedence 2 > 1 > 3 > 0:
