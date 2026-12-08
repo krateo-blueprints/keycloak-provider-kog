@@ -52,8 +52,9 @@ annotations:
   # findby kinds (KeycloakUser, KeycloakClientEnablement and the two client-registration-policy kinds) adopt
   # pre-existing objects with no 409 and no create, including a user beyond the first page of 100; the warnings
   # are identical to 0.98.0. oasgen 1.9.0 (issue 1090) stopped auto-filling findby query parameters by name;
-  # 0.17.1 maps them explicitly (inQuery, self-sourced). On 1.9.0 and later a release below 0.17.1 emits
-  # FindByQueryNotAutoFilled and fails to adopt users beyond the first page (measured on 0.17.0 with 1.11.0).
+  # keycloak-config-kog 0.17.1 maps them explicitly (inQuery, self-sourced). On oasgen 1.9.0 and later a
+  # keycloak-config-kog release below 0.17.1 emits FindByQueryNotAutoFilled and fails to adopt users beyond
+  # the first page (measured on keycloak-config-kog 0.17.0 with oasgen 1.11.0).
   krateo.io/requires-oasgen-provider: ">= 0.91.1, < 2.0.0"
   krateo.io/requires-oasgen-provider-crd: ">= 0.91.1, < 2.0.0"
 # Helm's `sources` is the source code of THIS chart, and release tooling resolves the chart version
