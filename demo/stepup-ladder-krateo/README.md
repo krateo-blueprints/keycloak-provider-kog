@@ -44,7 +44,7 @@ Two things are NOT in these manifests:
 * **Binding the flow to the client by alias.** `authenticationFlowBindingOverrides` takes the flow's
   Keycloak-generated UUID, and a CR cannot reference another CR's status. `run.sh apply` therefore reads the flow
   CR's `status.id` (not a secret) and substitutes it into `20-client.yaml`: a two-step apply. This is a known gap
-  of keycloak-config-kog (binding by flow alias is to be filed as an issue).
+  of keycloak-config-kog (binding by flow alias: krateo-blueprints/keycloak-provider-kog#110).
 
 ## Versions
 
@@ -94,6 +94,21 @@ token or any Secret value; do not `kubectl get secret -o yaml` any of them eithe
 The end line is `RESULT PASS` or `RESULT FAIL (<checks>)`; the Job exits non-zero on FAIL. The `groups` of the
 id_token are empty on purpose: the test user is in no group. The `krateo:loa:2` group is added by authn and is
 read from authn's step-up answer.
+
+### Reusing the Job's login and claims parts
+
+`scripts/acceptance.py` is stdlib-only Python, so any `python:3.13-alpine` Job can run it. Its reusable parts are
+self-contained functions:
+
+* `login(acr_values)` drives the browser flow with a cookie jar (login form, password, OTP form if asked) and
+  returns the authorization code without following the redirect; `totp()` computes an RFC 6238 code and never
+  reuses a time step (Keycloak refuses a replayed code).
+* `exchange(code)` swaps the code for tokens with the client secret and returns ONLY the decoded id_token claims;
+  `show(claims)` prints just `acr`, `groups`, `auth_time`, `sub`.
+* Inputs are environment variables (`KC_URL`, `PUBLIC_URL`, `REALM`, `CLIENT_ID`, `USERNAME`, `REDIRECT_URI`) and
+  files mounted from Secrets (`/secrets/user/{password,otp-seed}`, `/secrets/client/secret`); no Secret is read
+  through the Kubernetes API and no token is printed. `scripts/seed.py` shows how to create such Secrets from
+  inside the cluster with random values.
 
 ## Ready under edit
 
