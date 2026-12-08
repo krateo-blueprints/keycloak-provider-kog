@@ -202,6 +202,7 @@ step "DEMO SET: run.sh apply"
 cd "$DEMO"
 export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
 ./run.sh apply 2>&1 | tee $OUT/apply.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh apply" || fail "run.sh apply"
+grep -qE "^guard: recorded [1-9][0-9]* protected object" $OUT/apply.log && pass "guard recorded protected objects" || fail "guard did not record any protected object"
 step "DEMO SET: run.sh accept"
 ./run.sh accept 2>&1 | tee $OUT/accept.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh accept" || fail "run.sh accept"
 
@@ -219,5 +220,6 @@ step "accept again after the flap (state still good?)"
 ./run.sh accept 2>&1 | tee $OUT/accept-after-flap.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "accept after flap" || fail "accept after flap"
 step "cleanup via run.sh"
 ./run.sh cleanup 2>&1 | tee $OUT/cleanup.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh cleanup" || fail "run.sh cleanup"
+grep -q "^guard: keycloak-admin uid unchanged\|^guard: keycloakuserconfiguration/keycloak-admin uid unchanged" $OUT/cleanup.log && pass "guard: keycloak-admin uid unchanged after cleanup" || fail "guard did not confirm keycloak-admin"
 echo "SUMMARY FAILS=$FAILS $(now)"
 exit $FAILS

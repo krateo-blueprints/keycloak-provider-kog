@@ -161,10 +161,10 @@ exists without the label `app.kubernetes.io/part-of=stepup-ladder-krateo` (for e
 Configuration owned by a chart): the demo never adopts what is not its own. Everything it creates carries that label
 and `cleanup` deletes by that label, kind by kind. The only exceptions are authn's two Secrets for the test user,
 which authn creates without our label: `cleanup` deletes one only if authn's own annotation names `stepup-demo`.
-A before and after guard also records, at the start of `apply`, the uid of `keycloakuserconfiguration/keycloak-admin`
-and of any of the KeycloakUsers `persona-ada`, `persona-bob`, `persona-acme` and `persona-globex` that exist, and
-`cleanup` ends by checking each still exists with the same uid. It prints names and "uid unchanged" only, never a
-spec; where none of them exists (a throwaway cluster) it reports NOT-APPLICABLE. `run.sh` needs `jq` for the check.
+A before and after guard also records, at the start of `apply`, the uid of every KeycloakUser and
+KeycloakUserConfiguration this run did not create (those without the label), and `cleanup` ends by checking each
+still exists with the same uid, failing loudly with its kind and name otherwise. It prints names and "uid unchanged"
+only, never a spec or an email; where there are none it reports NOT-APPLICABLE. `run.sh` needs `jq` for it.
 
 The acceptance Job does not read `/strategies`: it builds the authorization request from its own inputs (client id,
 redirect URI, `acr_values`, Keycloak's discovery document) and calls authn's `/oidc/stepup?name=stepup-demo` by name.

@@ -35,9 +35,8 @@ subst() { # subst file: fill the placeholders on stdout
       -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" "$1"
 }
 G=keycloak.ogen.krateo.io
-# Objects of the cluster that this run must leave alone and prove untouched (kind name), when they exist.
-GUARDED=("keycloakuserconfiguration.$G keycloak-admin" "keycloakuser.$G persona-ada" "keycloakuser.$G persona-bob"
-         "keycloakuser.$G persona-acme" "keycloakuser.$G persona-globex")
+# The guard: every KeycloakUser and KeycloakUserConfiguration this run did not create (no label of ours) is recorded at
+# apply and must still exist, with the same uid, at the end of cleanup.
 GUARD_FILE="${GUARD_FILE:-${TMPDIR:-/tmp}/stepup-ladder-guard.uids}"
 # authn writes these for the test user; they carry no label of ours, so cleanup identifies them by authn's own annotation.
 AUTHN_SECRETS=(stepup-demo-clientconfig-stepup stepup-demo-clientconfig)
@@ -62,24 +61,21 @@ preflight() {
   [ "$bad" = 0 ] || { echo "nothing was created" >&2; exit 1; }
 }
 
-# Records the uid of the objects that must survive; cleanup asserts them. Names and uids only: never a spec.
+# Records "<kind> <name> <uid>" of every KeycloakUser and KeycloakUserConfiguration without our label. Names and uids
+# only: never a spec, never an email.
 guard_record() {
-  : > "$GUARD_FILE"
-  local k n uid
-  for g in "${GUARDED[@]}"; do
-    read -r k n <<<"$g"
-    uid=$("${K[@]}" get "$k" "$n" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
-    [ -z "$uid" ] || printf '%s %s %s\n' "$k" "$n" "$uid" >> "$GUARD_FILE"
-  done
-  if [ -s "$GUARD_FILE" ]; then echo "guard: recorded $(wc -l < "$GUARD_FILE" | tr -d ' ') protected object(s): $(cut -d' ' -f2 "$GUARD_FILE" | tr '\n' ' ')"
-  else echo "guard: NOT-APPLICABLE (none of keycloak-admin and the persona users exist in this cluster)"; rm -f "$GUARD_FILE"; fi
+  "${K[@]}" get "keycloakuser.$G,keycloakuserconfiguration.$G" -o json --ignore-not-found 2>/dev/null \
+    | jq -r '.items[] | select((.metadata.labels["app.kubernetes.io/part-of"] // "") != "stepup-ladder-krateo")
+             | [((.kind | ascii_downcase) + ".keycloak.ogen.krateo.io"), .metadata.name, .metadata.uid] | join(" ")' > "$GUARD_FILE" || true
+  if [ -s "$GUARD_FILE" ]; then echo "guard: recorded $(wc -l < "$GUARD_FILE" | tr -d ' ') protected object(s)"
+  else echo "guard: NOT-APPLICABLE (no KeycloakUser or KeycloakUserConfiguration exists that this run did not create)"; rm -f "$GUARD_FILE"; fi
 }
 guard_check() {
   [ -s "$GUARD_FILE" ] || { echo "guard: NOT-APPLICABLE (nothing was recorded by apply)"; return 0; }
   local k n uid now bad=0
   while read -r k n uid; do
     now=$("${K[@]}" get "$k" "$n" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
-    if [ "$now" = "$uid" ]; then echo "guard: $n uid unchanged"; else echo "guard: FAIL $n is missing or has a different uid" >&2; bad=1; fi
+    if [ "$now" = "$uid" ]; then echo "guard: ${k%%.*}/$n uid unchanged"; else echo "guard: FAIL ${k%%.*}/$n is missing or has a different uid" >&2; bad=1; fi
   done < "$GUARD_FILE"
   [ "$bad" = 0 ] || exit 1
   rm -f "$GUARD_FILE"
