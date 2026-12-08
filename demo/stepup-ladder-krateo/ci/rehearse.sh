@@ -208,6 +208,13 @@ step "DEMO SET: run.sh accept"
 step "READY-FLAP log (3 min)"
 ./scripts/ready-flap.sh 180 2 2>&1 | tee $OUT/ready-flap.log
 { echo "transitions (a change of a CR's Ready, first sightings excluded): $(grep -c ' Ready .* -> ' $OUT/ready-flap.log | tr -d ' ') total, $(grep ' Ready .* -> ' $OUT/ready-flap.log | grep -vc '(first seen)')"; grep ' Ready .* -> ' $OUT/ready-flap.log | grep -v '(first seen)'; } > $OUT/flap-summary.txt; cat $OUT/flap-summary.txt
+step "settle after the edits: every demo CR Ready again (10 min window; a CR that never settles fails the run)"
+T0=$(date +%s)
+for t in keycloakclient keycloakauthenticationflow keycloakauthenticationexecution keycloakuser keycloakrequiredaction; do
+  kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=600s >/dev/null 2>&1 \
+    && pass "$t Ready" || fail "$t not Ready within 10 min after the edits"
+done
+echo "settled $(( $(date +%s) - T0 )) s after the end of the flap log" | tee -a $OUT/flap-summary.txt
 step "accept again after the flap (state still good?)"
 ./run.sh accept 2>&1 | tee $OUT/accept-after-flap.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "accept after flap" || fail "accept after flap"
 step "cleanup via run.sh"

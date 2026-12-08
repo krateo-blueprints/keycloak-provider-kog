@@ -3,6 +3,8 @@ name: stepup-ladder-rehearsal
 # Rehearses demo/stepup-ladder-krateo on a throwaway kind cluster, at two version pairings:
 #   a) keycloak-config-kog 0.16.0 + oasgen-provider / rest-dynamic-controller 0.98.0
 #   b) keycloak-config-kog 0.17.2 + oasgen-provider / rest-dynamic-controller 1.11.0
+#   c) keycloak-config-kog 0.17.2 + oasgen-provider / rest-dynamic-controller 0.98.0 (the pairing while demo's oasgen
+#      override stays at 0.98.0 and the KOG moves on)
 # Both with krateo-keycloak-realm 0.7.5, snowplow 1.12.90, authn 0.61.0 and Keycloak 26.6.3 (the keycloak chart
 # 0.4.2's default). No secrets: Keycloak runs in the cluster and every credential is generated inside it.
 # The job fails only if the stack or a CR does not settle, or an acceptance check fails. A Ready flap under edit
@@ -27,6 +29,8 @@ jobs:
       matrix:
         include:
           - kog: "0.16.0"
+            oasgen: "0.98.0"
+          - kog: "0.17.2"
             oasgen: "0.98.0"
           - kog: "0.17.2"
             oasgen: "1.11.0"
