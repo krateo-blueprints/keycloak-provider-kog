@@ -138,14 +138,33 @@ cluster:
 
 On demo `KC_INTERNAL_URL` defaults to `KEYCLOAK_URL`: none of these differences applies.
 
-## Demo impact: the OIDCConfig is visible on the login page while it exists
+## Demo impact
 
-authn answers `GET /strategies` with EVERY OIDCConfig it serves, and the portal's login page renders every entry as
-a sign-in method; an OIDCConfig has no field to hide it (only `graphics`). So while `stepup-demo` exists, real users
-of the portal would see an extra button, labelled "Step-up test client (not for sign-in)". To keep that window
-short, `run.sh accept` applies the OIDCConfig just before the Job and deletes it on any exit (a trap); `apply` never
-creates it, and `cleanup` deletes it too if it is still there. On demo, run `accept` only when ready to read the
-result, and check `./run.sh cleanup` leaves nothing behind.
+What a real user sees: authn answers `GET /strategies` with EVERY OIDCConfig it serves, and the portal's login page
+renders every entry as a sign-in method; an OIDCConfig has no field to hide it (only `graphics`). So for the 2 to 3
+minutes `run.sh accept` takes, the portal's sign-in page shows ONE extra button, labelled "Step-up test client (not
+for sign-in)". If someone clicks it, the browser goes to Keycloak's sign-in for the test client, and after signing
+in is sent to this client's redirect URI, `https://stepup-demo.invalid/callback`, which does not resolve: the portal
+never receives the code, so no portal session is created. The button disappears when the OIDCConfig is deleted.
+`run.sh accept` applies it just before the Job and deletes it on any exit (a trap); `apply` never creates it.
+
+What is never touched: the browser-flow override is set on the dedicated test client only
+(`authenticationFlowBindingOverrides` in `20-client.yaml`). No manifest of this demo declares the realm's own
+`browserFlow`, so the realm's browser flow binding, and every other client's, are never changed and there is
+nothing to restore at realm level.
+
+If `accept` crashes midway: the trap removes the OIDCConfig; `./run.sh cleanup` removes the rest, the test client
+and with it the override (and deletes the OIDCConfig too, if the trap could not run).
+
+What `apply` and `cleanup` touch: `apply` first REFUSES, creating nothing, if any object it would create already
+exists without the label `app.kubernetes.io/part-of=stepup-ladder-krateo` (for example a `keycloak-admin`
+Configuration owned by a chart): the demo never adopts what is not its own. Everything it creates carries that label
+and `cleanup` deletes by that label, kind by kind. The only exceptions are authn's two Secrets for the test user,
+which authn creates without our label: `cleanup` deletes one only if authn's own annotation names `stepup-demo`.
+A before and after guard also records, at the start of `apply`, the uid of `keycloakuserconfiguration/keycloak-admin`
+and of any of the KeycloakUsers `persona-ada`, `persona-bob`, `persona-acme` and `persona-globex` that exist, and
+`cleanup` ends by checking each still exists with the same uid. It prints names and "uid unchanged" only, never a
+spec; where none of them exists (a throwaway cluster) it reports NOT-APPLICABLE. `run.sh` needs `jq` for the check.
 
 The acceptance Job does not read `/strategies`: it builds the authorization request from its own inputs (client id,
 redirect URI, `acr_values`, Keycloak's discovery document) and calls authn's `/oidc/stepup?name=stepup-demo` by name.

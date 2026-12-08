@@ -9,6 +9,7 @@ metadata:
   namespace: krateo-system
   labels:
     app.kubernetes.io/part-of: stepup-ladder-krateo
+    app.kubernetes.io/component: acceptance
 spec:
   backoffLimit: 0
   template:
