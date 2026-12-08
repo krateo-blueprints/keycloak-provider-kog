@@ -25,6 +25,9 @@ components:
         name:
           type: string
           description: Mapper name. Natural key (findby).
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: name is immutable after create, Keycloak ignores a changed mapper name on update, so the resource would never converge
         protocol:
           type: string
           description: openid-connect or saml

@@ -56,6 +56,9 @@ components:
         realm:
           type: string
           description: Realm name. Immutable natural key.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: realm is immutable after create, changing it would create a second realm and orphan the original
         enabled:
           type: boolean
         displayName:
