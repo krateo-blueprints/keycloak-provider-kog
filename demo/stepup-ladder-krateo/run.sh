@@ -10,6 +10,9 @@
 #                    krateo-keycloak-realm's oidcConfig.keycloakUrl holds). Required for apply and accept.
 # KC_INTERNAL_URL    Where pods reach Keycloak (the Service URL); the acceptance Job's single Keycloak input. Default: KEYCLOAK_URL.
 # AUTHN_URL          authn's main Service. Default: http://authn.krateo-system.svc.cluster.local:8082
+# WAIT               timeout of every wait on Ready or on a deletion. Default 10m: on oasgen-provider 0.98.0 a
+#                    client stayed not Ready about 2 min 29 s after one edit (about 7 s on 1.11.0), so no wait may
+#                    assume seconds. Override with e.g. WAIT=15m.
 # NS                 namespace of the Krateo control plane, authn and keycloak-config-kog. Default: krateo-system
 #                    (the manifests name krateo-system; another namespace needs them edited).
 set -euo pipefail
@@ -17,7 +20,7 @@ cd "$(dirname "$0")"
 
 NS="${NS:-krateo-system}"
 AUTHN_URL="${AUTHN_URL:-http://authn.${NS}.svc.cluster.local:8082}"
-WAIT="${WAIT:-5m}"
+WAIT="${WAIT:-10m}"
 K=(kubectl -n "$NS")
 CRS=(keycloakauthenticationflow.keycloak.ogen.krateo.io keycloakauthenticationexecution.keycloak.ogen.krateo.io keycloakrequiredaction.keycloak.ogen.krateo.io keycloakuser.keycloak.ogen.krateo.io keycloakclient.keycloak.ogen.krateo.io)
 LABEL=app.kubernetes.io/part-of=stepup-ladder-krateo

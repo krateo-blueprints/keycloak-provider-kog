@@ -172,6 +172,13 @@ Once the cluster runs authn >= 0.63.0 (authn#186), set `spec.listed: false` on t
 of `/strategies` while it is still served by name, and the bounded window above is no longer needed. Do not set it
 before: authn 0.61.0 does not know the field.
 
+## Timeouts: nothing here may assume seconds
+
+Every wait on Ready or on a deletion (in `run.sh`, default `WAIT=10m`, overridable: `WAIT=15m ./run.sh apply`) must
+allow what was measured in the CI rehearsal after one edit of the test client: about 2 min 29 s not Ready on
+oasgen-provider 0.98.0, about 7 s on 1.11.0 (details under "Ready under edit"). Apply your own waits the same way
+around this demo (for example after editing any CR of it): ten minutes, not seconds.
+
 ## Ready under edit
 
 ```bash
@@ -180,7 +187,8 @@ before: authn 0.61.0 does not know the field.
 
 Edits `spec.description` of the test client at 10 s and 100 s and logs every change of a demo CR's Ready
 condition with a UTC timestamp. oasgen-provider 0.98.0 lacks the fix for stale status verdicts (#1230), so Ready
-can flap under an edit; a flap is recorded, not a failure.
+can flap under an edit; a flap is recorded, not a failure. Measured in CI after one edit: about 2 min 29 s not Ready on
+0.98.0, about 7 s on 1.11.0.
 
 ## Cleanup
 
