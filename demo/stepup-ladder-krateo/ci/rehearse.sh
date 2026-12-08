@@ -133,9 +133,13 @@ echo "Keycloak default image of chart keycloak-operator $KCCHARTV: $KCIMG" | tee
 OPDEP=deploy/keycloak-operator
 kc -n keycloak-system rollout status $OPDEP --timeout=600s >/dev/null && pass "keycloak operator Ready" || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
 hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
-  --set keycloak.hostname=$KC_URL --set keycloak.ingress.enabled=false \
+  --set keycloak.hostname=https://keycloak.example.com --set keycloak.ingress.enabled=false \
   --set db.provider=external --set db.host=keycloak-postgres --set db.secret.create=false --set db.secret.name=keycloak-db > $WK/kc.log 2>&1 \
   && pass "keycloak chart $KCCHARTV" || { fail "keycloak chart"; tail -20 $WK/kc.log; exit 1; }
+# The chart's schema wants an https hostname (a public URL). Nothing in a kind cluster serves it, and the token issuer
+# is built from it, so every in-cluster caller (authn, the acceptance Job) would need it to resolve. Point the Keycloak
+# CR at the in-cluster Service URL instead, once, before the first start: the issuer is then reachable everywhere.
+kc -n keycloak-system patch keycloak keycloak --type merge -p "{\"spec\":{\"hostname\":{\"hostname\":\"$KC_URL\"}}}" >/dev/null && pass "Keycloak hostname set to the in-cluster Service URL (kind only)" || { fail "hostname patch"; exit 1; }
 waitfor 240 kc -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready" || { fail "Keycloak not Ready"; kc -n keycloak-system get pods,keycloak; exit 1; }
 kc -n keycloak-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' | tee -a $OUT/versions.txt
 
