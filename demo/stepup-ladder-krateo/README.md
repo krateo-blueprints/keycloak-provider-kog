@@ -121,6 +121,23 @@ self-contained functions:
   through the Kubernetes API and no token is printed. `scripts/seed.py` shows how to create such Secrets from
   inside the cluster with random values.
 
+## Kind (CI rehearsal) versus demo
+
+`ci/rehearse.sh` (run by `.github/workflows/stepup-ladder-rehearsal.yaml`) installs the stack on a throwaway kind
+cluster and runs this demo unchanged. Nothing in the product is patched: Keycloak is installed by the chart with an
+https hostname (the chart's schema requires it), and the demo's own `30-oidcconfig.yaml` is applied once, with its
+placeholders filled by `run.sh`; the platform's realm chart OIDCConfig (`oidcConfig.enabled`) is off in the
+rehearsal and untouched on demo. What differs from demo, because nothing serves the https hostname in a kind
+cluster:
+
+* every in-cluster call goes to Keycloak's http Service (`KC_INTERNAL_URL`), not to the public URL;
+* the acceptance Job rewrites the form URLs Keycloak builds from its public hostname to that Service, and its
+  cookie jar returns Secure cookies over http;
+* the demo OIDCConfig's `tokenURL` and `userInfoURL` come from `KC_INTERNAL_URL`, so they point at the Service. The
+  `issuer` is the public URL on both, so authn checks the real issuer.
+
+On demo `KC_INTERNAL_URL` defaults to `KEYCLOAK_URL`: none of these differences applies.
+
 ## Ready under edit
 
 ```bash
