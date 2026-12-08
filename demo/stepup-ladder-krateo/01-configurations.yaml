@@ -1,0 +1,47 @@
+# Per-kind Configurations for the three kinds krateo-keycloak-realm does not render (it renders the Realm, Group,
+# User, Client and UserProfile ones, all named keycloak-admin and pointing at the token Secret that
+# keycloak-config-kog keeps fresh). Same name, so every CR below uses configurationRef keycloak-admin.
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakAuthenticationFlowConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakAuthenticationExecutionConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakRequiredActionConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token

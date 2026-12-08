@@ -1,0 +1,34 @@
+# The disposable test user. Its password and OTP seed come ONLY from the Secrets the seed Job created in the
+# cluster (valueSecretRef / secretDataSecretRef): the CR carries names, never values. Deleting the CR deletes the
+# user in Keycloak (no orphan annotation).
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: stepup-demo
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  username: stepup-demo
+  enabled: true
+  emailVerified: true
+  firstName: Stepup
+  lastName: Demo
+  email: stepup-demo@example.invalid
+  requiredActions: []
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: stepup-demo-user
+        key: password
+    - type: otp
+      userLabel: stepup-demo
+      credentialData: '{"subType":"totp","digits":6,"period":30,"algorithm":"HmacSHA1"}'
+      secretDataSecretRef:
+        name: stepup-demo-user
+        key: otp-secret-data

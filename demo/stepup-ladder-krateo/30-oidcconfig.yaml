@@ -1,0 +1,24 @@
+# authn's sign-in strategy for the TEST client only (the platform's own OIDCConfig for the portal is untouched).
+# spec.stepUp enables POST /oidc/stepup: an ID token with acr in acrValues and a recent auth_time gets a
+# short-lived krateo:loa:2 credential, stored as <user>-clientconfig-stepup.
+apiVersion: oidc.authn.krateo.io/v1alpha1
+kind: OIDCConfig
+metadata:
+  name: stepup-demo
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  issuer: KEYCLOAK_URL_PLACEHOLDER/realms/krateo
+  discoveryURL: KEYCLOAK_URL_PLACEHOLDER/realms/krateo/.well-known/openid-configuration
+  clientID: stepup-test
+  clientSecret:
+    name: stepup-test-client
+    namespace: krateo-system
+    key: secret
+  redirectURI: https://stepup-demo.invalid/callback
+  stepUp:
+    acrValues:
+      - gold
+    maxAge: 5m
+    ttl: 15m

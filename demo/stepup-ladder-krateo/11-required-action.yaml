@@ -1,0 +1,23 @@
+# CONFIGURE_TOTP is what the OTP step sends a user to when they have no authenticator yet; this makes sure it is
+# registered and enabled in the realm (Keycloak registers it by default; the CR adopts it by alias).
+# orphan: deleting the CR must not unregister a built-in action.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRequiredAction
+metadata:
+  name: stepup-configure-totp
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+  annotations:
+    krateo.io/deletion-policy: orphan
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  alias: CONFIGURE_TOTP
+  name: Configure OTP
+  providerId: CONFIGURE_TOTP
+  enabled: true
+  defaultAction: false
+  priority: 10

@@ -1,0 +1,18 @@
+# The top-level browser flow of the ladder. It is bound to ONE client (20-client.yaml), never to the realm.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationFlow
+metadata:
+  name: stepup-browser
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  alias: stepup-browser
+  description: Browser flow with a level-of-assurance step-up (demo, bound to one test client)
+  providerId: basic-flow
+  topLevel: true
+  builtIn: false

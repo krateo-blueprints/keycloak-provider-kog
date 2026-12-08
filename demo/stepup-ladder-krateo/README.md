@@ -1,0 +1,112 @@
+# Step-up ladder for realm `krateo`, declared as KOG CRs
+
+A level-of-assurance (LoA) ladder in Keycloak, built only from keycloak-config-kog CRs and bound to ONE
+dedicated test client (`stepup-test`), never to `portal`: a browser-flow override on a client changes sign-in
+for that client alone.
+
+| Level | Meaning | `acr` in the token | How it is reached |
+|---|---|---|---|
+| 1 | password | `silver` | a plain login |
+| 2 | password + OTP | `gold` | a login with `acr_values=gold` |
+
+With `acr_values=gold`, authn's `POST /oidc/stepup` then grants a short-lived credential whose groups include
+`krateo:loa:2`, stored as Secret `<user>-clientconfig-stepup`.
+
+STATUS: manifests and acceptance written; rehearsal results are added to the PR after the kind runs.
+
+## What it creates
+
+| File | Kind | What |
+|---|---|---|
+| `01-configurations.yaml` | `Keycloak{AuthenticationFlow,AuthenticationExecution,RequiredAction}Configuration` | the three per-kind Configurations `krateo-keycloak-realm` does not render |
+| `10-realm-acr-map.yaml` | `KeycloakRealm` | realm attribute `acr.loa.map` = `{"silver":1,"gold":2}` |
+| `11-required-action.yaml` | `KeycloakRequiredAction` | `CONFIGURE_TOTP` enabled (what the OTP step sends a user without an authenticator to) |
+| `12-flow.yaml` | `KeycloakAuthenticationFlow` | top-level browser flow `stepup-browser` |
+| `13-executions.yaml` | 8 x `KeycloakAuthenticationExecution` | Cookie `ALTERNATIVE`; subflow `stepup-forms` `ALTERNATIVE` holding the `CONDITIONAL` subflows `stepup-loa1` (Condition - Level of Authentication, level 1, max age 36000, + Username Password Form) and `stepup-loa2` (level 2, max age 0, + OTP Form) |
+| `14-user.yaml` | `KeycloakUser` | disposable user `stepup-demo`; password and OTP seed only from Secrets |
+| `20-client.yaml` | `KeycloakClient` | `stepup-test`, `authenticationFlowBindingOverrides.browser` = the flow |
+| `30-oidcconfig.yaml` | authn `OIDCConfig` | `stepup-demo` for the test client, `stepUp.acrValues: [gold]` |
+| `rbac.yaml`, `kustomization.yaml`, `scripts/` | ServiceAccounts, Roles, ConfigMap | the Jobs' identities and the two scripts they mount |
+| `02-seed-job.yaml`, `40-acceptance-job.yaml` | Jobs | generate the credentials; run the acceptance |
+
+Two things the CRs cannot do by themselves:
+
+* **The flow's UUID.** `authenticationFlowBindingOverrides` takes Keycloak's generated flow UUID; a CR cannot
+  reference another CR's status. `run.sh apply` reads the flow CR's `status.id` (not a secret) and substitutes it
+  into `20-client.yaml`.
+* **`acr.loa.map` on a realm `krateo-keycloak-realm` owns.** The chart renders `attributes` with
+  `adminEventsExpiration` only, so the attribute is declared by a second `KeycloakRealm` CR that adopts the realm
+  and declares that one attribute. It carries `krateo.io/deletion-policy: orphan`: deleting it never deletes the
+  realm, so cleanup leaves the attribute in place (harmless, and the intended steady state).
+
+## Versions
+
+keycloak-config-kog 0.16.0 (`oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog`), krateo-keycloak-realm
+0.7.2, oasgen-provider and rest-dynamic-controller 0.98.0, snowplow 1.12.90, authn 0.61.0. A second pass runs
+keycloak-config-kog 0.17.2 on oasgen-provider 1.11.0. Never keycloak-config-kog 0.16.0 on oasgen-provider >= 1.9.0
+(findby query parameters are not filled below 0.17.1).
+
+## Prerequisites
+
+keycloak-config-kog installed (its RestDefinitions Ready; `KeycloakAuthenticationExecution` is delegated, so
+snowplow and authn must be wired into the rest-dynamic-controller, see `docs/ARCHITECTURE.md`), and
+krateo-keycloak-realm installed (realm `krateo`, its Configurations). Everything lives in `krateo-system`.
+
+## Apply
+
+```bash
+export KEYCLOAK_URL=https://keycloak.example.com   # the base of the token issuer, as in krateo-keycloak-realm's oidcConfig.keycloakUrl
+# export KC_INTERNAL_URL=http://keycloak-service.keycloak-system.svc.cluster.local:8080   # if pods reach Keycloak differently
+./run.sh apply
+```
+
+Order inside `apply`: scripts and RBAC; the three Configurations; the seed Job (creates Secrets
+`stepup-demo-user` and `stepup-test-client` inside the cluster, prints only their names); realm attribute,
+required action, flow, user; wait for the flow Ready; the eight executions; wait Ready; the client with the flow
+UUID, and the OIDCConfig; wait for every CR Ready.
+
+## Acceptance
+
+```bash
+./run.sh accept
+```
+
+Job `stepup-acceptance` mounts the client secret, the user's password and OTP seed and the admin token, all from
+Secrets, and prints only verdicts and decoded claims (`acr`, `groups`, `auth_time`, `sub`). Nothing prints a
+token or any Secret value; do not `kubectl get secret -o yaml` any of them either.
+
+| Check | PASS when |
+|---|---|
+| 1 | every CR of the demo is `Ready=True` |
+| 2 | Keycloak shows the flow bound as the browser override of `stepup-test`, the ladder's executions with requirement and LoA config, and the realm's `acr.loa.map` |
+| 3 | a plain browser login (password only) gives `acr=silver` |
+| 4a | a login with `acr_values=gold` asks for the OTP and gives `acr=gold` |
+| 4b | authn's `/oidc/stepup` for a fresh gold login grants a credential whose groups include `krateo:loa:2` |
+| 4c | Secret `stepup-demo-clientconfig-stepup` exists (its content is never read) |
+
+The end line is `RESULT PASS` or `RESULT FAIL (<checks>)`; the Job exits non-zero on FAIL. The `groups` of the
+id_token are empty on purpose: the test user is in no group. The `krateo:loa:2` group is added by authn and is
+read from authn's step-up answer.
+
+## Ready under edit
+
+```bash
+./scripts/ready-flap.sh        # 180 s, every 2 s
+```
+
+Edits `spec.description` of the test client at 10 s and 100 s and logs every change of a demo CR's Ready
+condition with a UTC timestamp. oasgen-provider 0.98.0 lacks the fix for stale status verdicts (#1230), so Ready
+can flap under an edit; a flap is recorded, not a failure.
+
+## Cleanup
+
+```bash
+./run.sh cleanup
+```
+
+Deletes, in this order and waiting for each: the Jobs, the OIDCConfig, the client (Keycloak refuses to delete a
+flow a client still binds), the executions, the flow, the user, the two orphan-annotated CRs (their Keycloak
+objects stay), the Configurations, the Secrets by name (`stepup-demo-user`, `stepup-test-client`, authn's
+`stepup-demo-clientconfig-stepup` and `stepup-demo-clientconfig`), and the scripts and RBAC. It ends by listing
+what carries the demo's label (nothing). Left in Keycloak by design: the `acr.loa.map` realm attribute and the
+built-in `CONFIGURE_TOTP` action.

@@ -1,0 +1,89 @@
+# The in-cluster acceptance. It mounts the test client's secret, the test user's password and OTP seed, and the
+# admin token (read-only, for the realm-side evidence of check 2), all from Secrets; it prints decoded claims and
+# verdicts only (scripts/acceptance.py). KEYCLOAK_URL_PLACEHOLDER and AUTHN_URL_PLACEHOLDER are substituted by the
+# README's apply command.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stepup-acceptance
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: stepup-ladder-krateo
+    spec:
+      restartPolicy: Never
+      serviceAccountName: stepup-acceptance
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: acceptance
+          image: python:3.13-alpine
+          command:
+            - python3
+            - -I
+            - -u
+            - /scripts/acceptance.py
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            # In-cluster base URL of Keycloak (the Service), and its public base URL (the issuer) when they differ.
+            - name: KC_URL
+              value: KC_INTERNAL_URL_PLACEHOLDER
+            - name: PUBLIC_URL
+              value: KEYCLOAK_URL_PLACEHOLDER
+            - name: AUTHN_URL
+              value: AUTHN_URL_PLACEHOLDER
+            - name: REALM
+              value: krateo
+            - name: CLIENT_ID
+              value: stepup-test
+            - name: USERNAME
+              value: stepup-demo
+            - name: FLOW_ALIAS
+              value: stepup-browser
+            - name: REDIRECT_URI
+              value: https://stepup-demo.invalid/callback
+            - name: OIDC_CONFIG
+              value: stepup-demo
+            - name: CR_PLURALS
+              value: keycloakrealms,keycloakrequiredactions,keycloakauthenticationflows,keycloakauthenticationexecutions,keycloakusers,keycloakclients
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: user
+              mountPath: /secrets/user
+              readOnly: true
+            - name: client
+              mountPath: /secrets/client
+              readOnly: true
+            - name: admin
+              mountPath: /secrets/admin
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: stepup-scripts
+        - name: user
+          secret:
+            secretName: stepup-demo-user
+        - name: client
+          secret:
+            secretName: stepup-test-client
+        - name: admin
+          secret:
+            secretName: keycloak-admin-token
