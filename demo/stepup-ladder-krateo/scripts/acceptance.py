@@ -179,7 +179,9 @@ def form_action(body):
 
 def login(acr_values):
     """Browser login with a cookie jar: password, then OTP if Keycloak asks. Returns (code, otp_asked)."""
-    jar = http.cookiejar.CookieJar()
+    # Keycloak marks its cookies Secure when its public URL is https, and this pod calls it over the in-cluster http
+    # Service: let the jar send them back over http.
+    jar = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https")))
     op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect)
     q = {"client_id": CLIENT_ID, "response_type": "code", "scope": "openid", "redirect_uri": REDIRECT,
          "state": "st", "nonce": "no"}

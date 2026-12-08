@@ -9,8 +9,13 @@ metadata:
   labels:
     app.kubernetes.io/part-of: stepup-ladder-krateo
 spec:
+  # issuer is the `iss` of the realm's tokens (Keycloak's public base URL). authn checks the ID token's iss against
+  # it and exchanges the code at tokenURL, so the endpoints are explicit and point where authn can reach Keycloak
+  # (KC_INTERNAL_URL, the same as KEYCLOAK_URL when the public URL is reachable in the cluster).
   issuer: KEYCLOAK_URL_PLACEHOLDER/realms/krateo
-  discoveryURL: KEYCLOAK_URL_PLACEHOLDER/realms/krateo/.well-known/openid-configuration
+  authorizationURL: KEYCLOAK_URL_PLACEHOLDER/realms/krateo/protocol/openid-connect/auth
+  tokenURL: KC_INTERNAL_URL_PLACEHOLDER/realms/krateo/protocol/openid-connect/token
+  userInfoURL: KC_INTERNAL_URL_PLACEHOLDER/realms/krateo/protocol/openid-connect/userinfo
   clientID: stepup-test
   clientSecret:
     name: stepup-test-client

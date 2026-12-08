@@ -72,6 +72,12 @@ export KEYCLOAK_URL=https://keycloak.example.com   # the base of the token issue
 ./run.sh apply
 ```
 
+`KEYCLOAK_URL` is the issuer's base (an https URL on demo); `KC_INTERNAL_URL` is where pods reach Keycloak and defaults
+to it. When the public URL is not reachable from pods, set `KC_INTERNAL_URL` to the Service URL: the acceptance Job
+reads the issuer from the realm's discovery document and rewrites Keycloak's form URLs to the Service, and the
+OIDCConfig names its token and userinfo endpoints explicitly (authn checks the ID token's `iss` against `issuer`
+and exchanges the code at `tokenURL`), so nothing depends on the public host resolving.
+
 Order inside `apply`: scripts and RBAC; the three Configurations; the seed Job (creates Secrets
 `stepup-demo-user` and `stepup-test-client` inside the cluster, prints only their names); required action,
 flow, user; wait for the flow Ready; the eight executions; wait Ready; the client with the flow
