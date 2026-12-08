@@ -1,0 +1,16 @@
+# The in-cluster acceptance's static parts: the two scripts (as a ConfigMap) and their RBAC.
+# `kubectl apply -k .` from this directory; the CRs and Jobs are applied separately, in order (README).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: krateo-system
+resources:
+  - rbac.yaml
+configMapGenerator:
+  - name: stepup-scripts
+    files:
+      - scripts/seed.py
+      - scripts/acceptance.py
+    options:
+      disableNameSuffixHash: true
+      labels:
+        app.kubernetes.io/part-of: stepup-ladder-krateo

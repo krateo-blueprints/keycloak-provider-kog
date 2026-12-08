@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Step-up ladder demo: apply, accept, cleanup. Every kubectl call honours KUBECONFIG / --context as usual;
+# nothing here reads a Secret value, and the credentials the acceptance uses exist only inside the cluster.
+#
+#   KEYCLOAK_URL=https://keycloak.example.com ./run.sh apply
+#   KEYCLOAK_URL=https://keycloak.example.com ./run.sh accept
+#   ./run.sh cleanup
+#
+# KEYCLOAK_URL       Keycloak's PUBLIC base URL, exactly as it appears in the issuer of its tokens (the one
+#                    krateo-keycloak-realm's oidcConfig.keycloakUrl holds). Required for apply and accept.
+# KC_INTERNAL_URL    Where pods reach Keycloak (the Service URL); the acceptance Job's single Keycloak input. Default: KEYCLOAK_URL.
+# AUTHN_URL          authn's main Service. Default: http://authn.krateo-system.svc.cluster.local:8082
+# WAIT               timeout of every wait on Ready or on a deletion. Default 10m: on oasgen-provider 0.98.0 a
+#                    client stayed not Ready about 2 min 29 s after one edit (about 7 s on 1.11.0), so no wait may
+#                    assume seconds. Override with e.g. WAIT=15m.
+# NS                 namespace of the Krateo control plane, authn and keycloak-config-kog. Default: krateo-system
+#                    (the manifests name krateo-system; another namespace needs them edited).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+NS="${NS:-krateo-system}"
+AUTHN_URL="${AUTHN_URL:-http://authn.${NS}.svc.cluster.local:8082}"
+WAIT="${WAIT:-10m}"
+K=(kubectl -n "$NS")
+CRS=(keycloakauthenticationflow.keycloak.ogen.krateo.io keycloakauthenticationexecution.keycloak.ogen.krateo.io keycloakrequiredaction.keycloak.ogen.krateo.io keycloakuser.keycloak.ogen.krateo.io keycloakclient.keycloak.ogen.krateo.io)
+LABEL=app.kubernetes.io/part-of=stepup-ladder-krateo
+
+need_url() {
+  : "${KEYCLOAK_URL:?set KEYCLOAK_URL to Keycloak's public base URL (the token issuer's base)}"
+  KEYCLOAK_URL="${KEYCLOAK_URL%/}"
+  KC_INTERNAL_URL="${KC_INTERNAL_URL:-$KEYCLOAK_URL}"; KC_INTERNAL_URL="${KC_INTERNAL_URL%/}"
+}
+subst() { # subst file: fill the placeholders on stdout
+  sed -e "s|KEYCLOAK_URL_PLACEHOLDER|$KEYCLOAK_URL|g" -e "s|KC_INTERNAL_URL_PLACEHOLDER|$KC_INTERNAL_URL|g" \
+      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" "$1"
+}
+G=keycloak.ogen.krateo.io
+# The guard: every KeycloakUser and KeycloakUserConfiguration this run did not create (no label of ours) is recorded at
+# apply and must still exist, with the same uid, at the end of cleanup.
+GUARD_FILE="${GUARD_FILE:-${TMPDIR:-/tmp}/stepup-ladder-guard.uids}"
+# authn writes these for the test user; they carry no label of ours, so cleanup identifies them by authn's own annotation.
+AUTHN_SECRETS=(stepup-demo-clientconfig-stepup stepup-demo-clientconfig)
+
+# Everything this run creates, as manifests (the CRs are rendered with placeholders: only kind and name matter here).
+manifests() { kubectl kustomize . ; for f in 01-configurations 02-seed-job 11-required-action 12-flow 13-executions 14-user 20-client 30-oidcconfig; do echo "---"; cat "$f.yaml"; done; }
+
+# REFUSE, creating nothing, if an object this run would create already exists without our label: it belongs to
+# someone else (a chart, a hand apply) and must never be adopted, labelled or deleted by this demo.
+preflight() {
+  local bad=0 line
+  while IFS=$'\t' read -r kind name has; do
+    [ "$has" = "true" ] || { echo "REFUSING: $kind/$name exists without the label $LABEL" >&2; bad=1; }
+  done < <(manifests | "${K[@]}" get -f - --ignore-not-found -o json 2>/dev/null \
+    | jq -r '(if .kind=="List" then .items[] else . end) | [.kind, .metadata.name, ((.metadata.labels["app.kubernetes.io/part-of"] // "") == "stepup-ladder-krateo" | tostring)] | @tsv')
+  for n in "${AUTHN_SECRETS[@]}" stepup-demo-user stepup-test-client; do
+    if "${K[@]}" get secret "$n" -o name >/dev/null 2>&1; then
+      lbl=$("${K[@]}" get secret "$n" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/part-of}')
+      [ "$lbl" = stepup-ladder-krateo ] || { echo "REFUSING: secret/$n exists and is not this demo's" >&2; bad=1; }
+    fi
+  done
+  [ "$bad" = 0 ] || { echo "nothing was created" >&2; exit 1; }
+}
+
+# Records "<kind> <name> <uid>" of every KeycloakUser and KeycloakUserConfiguration without our label. Names and uids
+# only: never a spec, never an email.
+guard_record() {
+  "${K[@]}" get "keycloakuser.$G,keycloakuserconfiguration.$G" -o json --ignore-not-found 2>/dev/null \
+    | jq -r '.items[] | select((.metadata.labels["app.kubernetes.io/part-of"] // "") != "stepup-ladder-krateo")
+             | [((.kind | ascii_downcase) + ".keycloak.ogen.krateo.io"), .metadata.name, .metadata.uid] | join(" ")' > "$GUARD_FILE" || true
+  if [ -s "$GUARD_FILE" ]; then echo "guard: recorded $(wc -l < "$GUARD_FILE" | tr -d ' ') protected object(s)"
+  else echo "guard: NOT-APPLICABLE (no KeycloakUser or KeycloakUserConfiguration exists that this run did not create)"; rm -f "$GUARD_FILE"; fi
+}
+guard_check() {
+  [ -s "$GUARD_FILE" ] || { echo "guard: NOT-APPLICABLE (nothing was recorded by apply)"; return 0; }
+  local k n uid now bad=0
+  while read -r k n uid; do
+    now=$("${K[@]}" get "$k" "$n" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+    if [ "$now" = "$uid" ]; then echo "guard: ${k%%.*}/$n uid unchanged"; else echo "guard: FAIL ${k%%.*}/$n is missing or has a different uid" >&2; bad=1; fi
+  done < "$GUARD_FILE"
+  [ "$bad" = 0 ] || exit 1
+  rm -f "$GUARD_FILE"
+}
+ready() { # ready <kind> <name>...
+  local kind=$1; shift
+  for n in "$@"; do "${K[@]}" wait --for=condition=Ready "$kind/$n" --timeout="$WAIT"; done
+}
+
+apply() {
+  need_url
+  preflight
+  guard_record
+  echo "== scripts and RBAC"; "${K[@]}" apply -k .
+  echo "== Configurations for the flow, execution and required-action kinds"; "${K[@]}" apply -f 01-configurations.yaml
+  echo "== per-run credentials, generated inside the cluster (names only are printed)"
+  "${K[@]}" delete job -l "$LABEL" --ignore-not-found --wait=true
+  "${K[@]}" apply -f 02-seed-job.yaml
+  "${K[@]}" wait --for=condition=complete job/stepup-seed --timeout=3m
+  "${K[@]}" logs job/stepup-seed
+  echo "== required action, flow, user"
+  "${K[@]}" apply -f 11-required-action.yaml -f 12-flow.yaml -f 14-user.yaml
+  ready keycloakauthenticationflow.keycloak.ogen.krateo.io stepup-browser
+  echo "== the ladder"
+  "${K[@]}" apply -f 13-executions.yaml
+  ready keycloakauthenticationexecution.keycloak.ogen.krateo.io stepup-cookie stepup-forms stepup-loa1 stepup-loa1-condition \
+    stepup-loa1-password stepup-loa2 stepup-loa2-condition stepup-loa2-otp
+  echo "== the test client, bound to the flow (the flow's UUID is its status.id)"
+  local fid; fid=$("${K[@]}" get keycloakauthenticationflow.keycloak.ogen.krateo.io stepup-browser -o jsonpath='{.status.id}')
+  [ -n "$fid" ] || { echo "the flow has no status.id yet" >&2; exit 1; }
+  sed "s|FLOW_ID_PLACEHOLDER|$fid|" 20-client.yaml | "${K[@]}" apply -f -
+  ready keycloakclient.keycloak.ogen.krateo.io stepup-test
+  ready keycloakuser.keycloak.ogen.krateo.io stepup-demo
+  ready keycloakrequiredaction.keycloak.ogen.krateo.io stepup-configure-totp
+  echo "== CRs"
+  "${K[@]}" get "$(IFS=,; echo "${CRS[*]}")" -l "$LABEL"
+}
+
+accept() {
+  need_url
+  "${K[@]}" delete job -l "$LABEL,app.kubernetes.io/component=acceptance" --ignore-not-found --wait=true
+  # authn lists EVERY OIDCConfig it serves as a sign-in method on the portal's login page, so this one exists only for
+  # the duration of the acceptance and is removed on any exit.
+  trap '"${K[@]}" delete oidcconfig.oidc.authn.krateo.io -l "$LABEL" --ignore-not-found >/dev/null 2>&1' EXIT
+  subst 30-oidcconfig.yaml | "${K[@]}" apply -f -
+  subst 40-acceptance-job.yaml | "${K[@]}" apply -f -
+  local rc=0
+  for _ in $(seq 1 90); do
+    local c f
+    c=$("${K[@]}" get job stepup-acceptance -o jsonpath='{.status.succeeded}')
+    f=$("${K[@]}" get job stepup-acceptance -o jsonpath='{.status.failed}')
+    [ "${c:-0}" -ge 1 ] && break
+    [ "${f:-0}" -ge 1 ] && { rc=1; break; }
+    sleep 4
+  done
+  "${K[@]}" logs job/stepup-acceptance || true
+  [ "$rc" = 0 ] && [ "${c:-0}" -ge 1 ] || { echo "acceptance did not pass" >&2; exit 1; }
+}
+
+cleanup() {
+  # Only what carries our label, kind by kind, in dependency order; never by name, never `delete -k`.
+  # The client first: Keycloak refuses to delete a flow that a client still binds.
+  local t
+  for t in job oidcconfig.oidc.authn.krateo.io "keycloakclient.$G" "keycloakauthenticationexecution.$G" \
+           "keycloakauthenticationflow.$G" "keycloakuser.$G" "keycloakrequiredaction.$G"; do
+    "${K[@]}" delete "$t" -l "$LABEL" --ignore-not-found --wait=true --timeout="$WAIT"
+  done
+  # The Configurations last: the CRs above delete their Keycloak objects through them.
+  "${K[@]}" delete "keycloakauthenticationflowconfiguration.$G,keycloakauthenticationexecutionconfiguration.$G,keycloakrequiredactionconfiguration.$G" \
+    -l "$LABEL" --ignore-not-found
+  # authn's Secrets for the test user: only ones authn itself annotated as this user's.
+  for t in "${AUTHN_SECRETS[@]}"; do
+    if [ "$("${K[@]}" get secret "$t" -o jsonpath='{.metadata.annotations.authn\.krateo\.io/username}' 2>/dev/null)" = stepup-demo ]; then
+      "${K[@]}" delete secret "$t" --ignore-not-found
+    fi
+  done
+  "${K[@]}" delete secret,configmap,rolebinding,role,serviceaccount -l "$LABEL" --ignore-not-found
+  echo "== left in the cluster (should be empty):"
+  "${K[@]}" get "$(IFS=,; echo "${CRS[*]}"),job,secret,configmap,serviceaccount,role,rolebinding,oidcconfig.oidc.authn.krateo.io" -l "$LABEL" --ignore-not-found
+  for t in "${AUTHN_SECRETS[@]}"; do
+    ! "${K[@]}" get secret "$t" >/dev/null 2>&1 || echo "left: secret/$t (not annotated as this demo's user: kept)"
+  done
+  guard_check
+}
+
+case "${1:-}" in
+  apply) apply ;;
+  accept) accept ;;
+  cleanup) cleanup ;;
+  *) echo "usage: KEYCLOAK_URL=... $0 apply|accept|cleanup" >&2; exit 2 ;;
+esac

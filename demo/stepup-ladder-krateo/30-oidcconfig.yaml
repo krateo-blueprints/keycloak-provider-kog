@@ -1,0 +1,35 @@
+# authn sign-in strategy for the TEST client only; `run.sh accept` applies it for the duration of the acceptance.
+# spec.stepUp enables POST /oidc/stepup: an ID token with acr in acrValues and a recent auth_time gets a
+# short-lived krateo:loa:2 credential, stored as <user>-clientconfig-stepup.
+apiVersion: oidc.authn.krateo.io/v1alpha1
+kind: OIDCConfig
+metadata:
+  name: stepup-demo
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  # issuer is the `iss` of the realm's tokens (Keycloak's public base URL). authn checks the ID token's iss against
+  # it and exchanges the code at tokenURL, so the endpoints are explicit and point where authn can reach Keycloak
+  # (KC_INTERNAL_URL, the same as KEYCLOAK_URL when the public URL is reachable in the cluster).
+  issuer: KEYCLOAK_URL_PLACEHOLDER/realms/krateo
+  authorizationURL: KEYCLOAK_URL_PLACEHOLDER/realms/krateo/protocol/openid-connect/auth
+  tokenURL: KC_INTERNAL_URL_PLACEHOLDER/realms/krateo/protocol/openid-connect/token
+  userInfoURL: KC_INTERNAL_URL_PLACEHOLDER/realms/krateo/protocol/openid-connect/userinfo
+  clientID: stepup-test
+  clientSecret:
+    name: stepup-test-client
+    namespace: krateo-system
+    key: secret
+  redirectURI: https://stepup-demo.invalid/callback
+  # authn lists every OIDCConfig on the portal's login page; run.sh applies this one only for the acceptance.
+  graphics:
+    displayName: Step-up test client (not for sign-in)
+    icon: key
+    backgroundColor: "#6b7280"
+    textColor: "#ffffff"
+  stepUp:
+    acrValues:
+      - gold
+    maxAge: 5m
+    ttl: 15m

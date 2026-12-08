@@ -1,0 +1,44 @@
+# The DEDICATED test client, never `portal`: overriding a client's browser flow changes sign-in for that client only.
+#
+# authenticationFlowBindingOverrides takes the flow's UUID, which Keycloak generates and a CR cannot reference, so
+# `run.sh apply` substitutes FLOW_ID_PLACEHOLDER with the flow CR's status.id when it applies this file.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: stepup-test
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  clientId: stepup-test
+  name: Step-up ladder test client
+  enabled: true
+  protocol: openid-connect
+  publicClient: false
+  standardFlowEnabled: true
+  directAccessGrantsEnabled: false
+  clientAuthenticatorType: client-secret
+  clientSecretRef:
+    name: stepup-test-client
+    key: secret
+  redirectUris:
+    - https://stepup-demo.invalid/callback
+  attributes:
+    pkce.code.challenge.method: S256
+  authenticationFlowBindingOverrides:
+    browser: FLOW_ID_PLACEHOLDER
+  protocolMappers:
+    - name: groups
+      protocol: openid-connect
+      protocolMapper: oidc-group-membership-mapper
+      consentRequired: false
+      config:
+        full.path: "false"
+        claim.name: groups
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"

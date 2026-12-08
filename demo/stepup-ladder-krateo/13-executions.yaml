@@ -1,0 +1,162 @@
+# The ladder inside stepup-browser. Each CR is ONE direct child of the flow named by flowAlias; a subflow is
+# nested by pointing the next CRs' flowAlias at its alias. priority is Keycloak's own ordering weight.
+#
+#   stepup-browser
+#   +-- Cookie                                     ALTERNATIVE
+#   +-- stepup-forms (subflow)                     ALTERNATIVE
+#       +-- stepup-loa1 (subflow)                  CONDITIONAL   level 1, password
+#       |   +-- Condition - Level of Authentication  REQUIRED    level 1, max age 36000
+#       |   +-- Username Password Form               REQUIRED
+#       +-- stepup-loa2 (subflow)                  CONDITIONAL   level 2, OTP
+#           +-- Condition - Level of Authentication  REQUIRED    level 2, max age 0
+#           +-- OTP Form                             REQUIRED
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-cookie
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-browser
+  provider: auth-cookie
+  requirement: ALTERNATIVE
+  priority: 10
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-forms
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-browser
+  subFlow: true
+  alias: stepup-forms
+  description: Interactive forms (level-of-assurance ladder)
+  requirement: ALTERNATIVE
+  priority: 20
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-loa1
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-forms
+  subFlow: true
+  alias: stepup-loa1
+  description: Level 1, password
+  requirement: CONDITIONAL
+  priority: 10
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-loa1-condition
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-loa1
+  provider: conditional-level-of-authentication
+  requirement: REQUIRED
+  priority: 10
+  configAlias: stepup-loa1-condition
+  config:
+    loa-condition-level: "1"
+    loa-max-age: "36000"
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-loa1-password
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-loa1
+  provider: auth-username-password-form
+  requirement: REQUIRED
+  priority: 20
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-loa2
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-forms
+  subFlow: true
+  alias: stepup-loa2
+  description: Level 2, OTP
+  requirement: CONDITIONAL
+  priority: 20
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-loa2-condition
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-loa2
+  provider: conditional-level-of-authentication
+  requirement: REQUIRED
+  priority: 10
+  configAlias: stepup-loa2-condition
+  config:
+    loa-condition-level: "2"
+    loa-max-age: "0"
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata:
+  name: stepup-loa2-otp
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  flowAlias: stepup-loa2
+  provider: auth-otp-form
+  requirement: REQUIRED
+  priority: 20

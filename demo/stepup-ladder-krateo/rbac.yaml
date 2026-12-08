@@ -1,0 +1,85 @@
+# seed Job: may only create Secrets in this namespace (it generates the per-run credentials).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stepup-seed
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stepup-seed
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stepup-seed
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stepup-seed
+subjects:
+  - kind: ServiceAccount
+    name: stepup-seed
+---
+# acceptance Job: reads the demo's own CRs (status only) and asks the API whether ONE Secret exists.
+# It mounts its credentials as volumes (kubelet), so it needs no Secret RBAC for them.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stepup-acceptance
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stepup-acceptance
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+rules:
+  - apiGroups:
+      - keycloak.ogen.krateo.io
+    resources:
+      - keycloakrequiredactions
+      - keycloakauthenticationflows
+      - keycloakauthenticationexecutions
+      - keycloakusers
+      - keycloakclients
+    verbs:
+      - list
+  # authn's step-up credential Secret: the Job only checks that it exists (the response body is discarded).
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    resourceNames:
+      - stepup-demo-clientconfig-stepup
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stepup-acceptance
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stepup-acceptance
+subjects:
+  - kind: ServiceAccount
+    name: stepup-acceptance

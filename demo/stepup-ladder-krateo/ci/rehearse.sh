@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# CI rehearsal of the step-up ladder demo on a throwaway kind cluster: installs the stack at the versions below,
+# then runs the demo's own run.sh (apply, accept), the Ready-flap log, a second accept, and cleanup.
+#
+#   KOG_VERSION=0.16.0 OASGEN_VERSION=0.98.0 ./ci/rehearse.sh
+#
+# Env: KOG_VERSION, OASGEN_VERSION (required); REALM_VERSION (0.7.5), SNOWPLOW_VERSION (1.12.90), AUTHN_VERSION
+# (0.61.0), KC_CHART_VERSION (0.4.2: Keycloak is that chart's default image), OUT (artifact dir, ./out).
+# Needs kind, kubectl, helm, jq, openssl, docker. Every credential is generated inside the cluster and piped into a
+# Secret; nothing here prints or stores one.
+# Exit status: non-zero only if the stack or a CR does not settle or an acceptance check fails. A Ready flap under
+# edit is RECORDED (out/ready-flap.log, out/flap-summary.txt), never a failure.
+set -uo pipefail
+DEMO=$(cd "$(dirname "$0")/.." && pwd)
+NAME=kc-stepup-rehearsal
+OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
+WK=$(mktemp -d); KCFG=$(mktemp)
+export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
+kc() { kubectl --kubeconfig "$KCFG" "$@"; }
+hm() { helm --kubeconfig "$KCFG" "$@"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo; echo "== $(date -u +%H:%M:%SZ) $* =="; }
+FAILS=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
+# The public hostname is an https URL (the chart's schema requires it, and demo's is one); nothing serves it here.
+# Every in-cluster call goes to the http Service URL, which Keycloak serves too (httpEnabled), and the issuer is
+# read from discovery or configured with explicit endpoints, so the issuer has demo's shape.
+KC_PUBLIC_URL=https://keycloak.example.com
+KC_URL=http://keycloak-service.keycloak-system.svc.cluster.local:8080
+AUTHN_URL=http://authn.krateo-system.svc.cluster.local:8082
+KOGV=${KOG_VERSION:?KOG_VERSION} REALMV=${REALM_VERSION:-0.7.5} OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} SNOWV=${SNOWPLOW_VERSION:-1.12.90} AUTHNV=${AUTHN_VERSION:-0.61.0} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
+cleanup() {
+  rc=$?
+  echo "== cleanup rc=$rc $(now)"
+  if [ $rc != 0 ] && [ -s "$KCFG" ]; then
+    kc get pods -A -o wide > $OUT/diag-pods.txt 2>&1
+    kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -150 > $OUT/diag-events.txt
+    kc get pods -A -o json 2>/dev/null | jq -r '.items[]|.metadata.namespace as $ns|.metadata.name as $n|(.status.containerStatuses // [])[]|select(.restartCount>0 or (.lastState.terminated.reason // "") != "")|[$ns,$n,.name,(.restartCount|tostring),(.lastState.terminated.reason // "-")]|@tsv' > $OUT/diag-restarts-oom.tsv
+    kc -n keycloak-system logs deploy/keycloak-operator --tail=80 > $OUT/diag-keycloak-operator.log 2>&1
+    kc describe pods -A 2>/dev/null | grep -E "^Name:|Warning|OOMKilled|Insufficient|FailedScheduling" > $OUT/diag-describe-warnings.txt
+  fi
+  for ns in krateo-system keycloak-system; do
+    kc -n $ns get pods -o wide > $OUT/final-pods-$ns.txt 2>&1
+  done
+  kc -n krateo-system logs deploy/authn --tail=300 > $OUT/authn.log 2>&1
+  kc -n krateo-system logs deploy/oasgen-provider --tail=300 > $OUT/oasgen.log 2>&1
+  kind delete cluster --name $NAME --kubeconfig "$KCFG" 2>&1 | tail -2
+  echo "kind clusters now: [$(kind get clusters 2>&1 | tr '\n' ' ')]"
+  echo "containers named $NAME: [$(docker ps -a --filter name=$NAME --format '{{.Names}}')]"
+  df -h / | tail -1
+  rm -f "$KCFG"
+}
+trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+
+echo "start $(now) load: $(uptime); kind $(kind version); helm $(helm version --short)"
+kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
+kind create cluster --name $NAME --kubeconfig "$KCFG" --wait 180s || exit 1
+[ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
+
+step "pull charts"
+mkdir -p $WK/pull && cd $WK/pull
+: > $OUT/versions.txt
+pull() { hm pull "$1" --version "$2" > $WK/pull.log 2>&1 || { fail "pull $1"; cat $WK/pull.log; exit 1; }; echo "$1 $2 $(grep -i '^Digest' $WK/pull.log)" | tee -a $OUT/versions.txt; }
+P=oci://ghcr.io/krateo-platformops/charts
+pull $P/oasgen-provider-crds $OASGENV; pull $P/oasgen-provider $OASGENV
+pull $P/authn-crds $AUTHNV; pull $P/authn $AUTHNV
+pull $P/snowplow-crds $SNOWV; pull $P/snowplow $SNOWV
+pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $KOGV
+pull oci://ghcr.io/krateo-blueprints/charts/krateo-keycloak-realm $REALMV
+pull oci://ghcr.io/krateo-blueprints/charts/keycloak-operator $KCCHARTV
+pull oci://ghcr.io/krateo-blueprints/charts/keycloak $KCCHARTV
+pull oci://ghcr.io/external-secrets/charts/external-secrets 2.15.0
+
+step "namespaces, ESO"
+kc create ns krateo-system >/dev/null; kc create ns keycloak-system >/dev/null
+hm install external-secrets ./external-secrets-2.15.0.tgz -n external-secrets --create-namespace --set installCRDs=true --wait --timeout 8m > $WK/eso.log 2>&1 \
+  && pass "external-secrets 2.15.0" || { fail "ESO"; tail -20 $WK/eso.log; exit 1; }
+
+step "Postgres + Keycloak $KCCHARTV (operator + keycloak charts)"
+# credentials are generated and piped straight into Secrets: never echoed, never held by this shell
+openssl rand -hex 16 | tr -d '\n' | kc -n keycloak-system create secret generic keycloak-db --from-literal=username=keycloak --from-file=password=/dev/stdin >/dev/null
+kc -n keycloak-system apply -f - >/dev/null <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak-postgres
+spec:
+  selector:
+    matchLabels:
+      app: keycloak-postgres
+  template:
+    metadata:
+      labels:
+        app: keycloak-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - name: POSTGRES_USER
+              value: keycloak
+            - name: POSTGRES_DB
+              value: keycloak
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-db
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-postgres
+spec:
+  selector:
+    app: keycloak-postgres
+  ports:
+    - port: 5432
+YAML
+kc -n keycloak-system rollout status deploy/keycloak-postgres --timeout=300s >/dev/null && pass "postgres" || { fail "postgres"; exit 1; }
+# The chart's startupProbe failureThreshold (3) is tight for a small node; watchNamespaces defaults to krateo-system.
+hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
+KCIMG=$(hm show values ./keycloak-operator-$KCCHARTV.tgz | grep -E '^keycloakImage:' | awk '{print $2}')
+echo "Keycloak default image of chart keycloak-operator $KCCHARTV: $KCIMG" | tee -a $OUT/versions.txt
+OPDEP=deploy/keycloak-operator
+kc -n keycloak-system rollout status $OPDEP --timeout=600s >/dev/null && pass "keycloak operator Ready" || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
+hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
+  --set keycloak.hostname=$KC_PUBLIC_URL --set keycloak.ingress.enabled=false \
+  --set db.provider=external --set db.host=keycloak-postgres --set db.secret.create=false --set db.secret.name=keycloak-db > $WK/kc.log 2>&1 \
+  && pass "keycloak chart $KCCHARTV" || { fail "keycloak chart"; tail -20 $WK/kc.log; exit 1; }
+waitfor 240 kc -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready" || { fail "Keycloak not Ready"; kc -n keycloak-system get pods,keycloak; exit 1; }
+kc -n keycloak-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' | tee -a $OUT/versions.txt
+
+step "authn $AUTHNV, snowplow $SNOWV, oasgen-provider $OASGENV"
+openssl genrsa 2048 2>/dev/null | kc -n krateo-system create secret generic authn-jwt-signing-key --from-file=private.pem=/dev/stdin >/dev/null
+hm install authn-crds ./authn-crds-$AUTHNV.tgz -n krateo-system --wait > $WK/a1.log 2>&1 && pass "authn-crds" || { fail "authn-crds"; tail $WK/a1.log; exit 1; }
+hm install authn ./authn-$AUTHNV.tgz -n krateo-system > $WK/a2.log 2>&1 && pass "authn chart" || { fail "authn chart"; tail $WK/a2.log; exit 1; }
+kc -n krateo-system patch deploy authn --type json -p '[{"op":"add","path":"/spec/template/spec/containers/0/livenessProbe/initialDelaySeconds","value":90}]' >/dev/null 2>&1 || echo "(authn liveness patch n/a)"
+kc -n krateo-system rollout status deploy/authn --timeout=600s >/dev/null && pass "authn Ready" || { fail "authn not Ready"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/authn --tail=40; exit 1; }
+hm install snowplow-crds ./snowplow-crds-$SNOWV.tgz -n krateo-system --wait > $WK/s1.log 2>&1 && pass "snowplow-crds" || { fail "snowplow-crds"; tail $WK/s1.log; exit 1; }
+hm install snowplow ./snowplow-$SNOWV.tgz -n krateo-system --set service.type=ClusterIP \
+  --set resources.limits.cpu=2 --set resources.limits.memory=2Gi --set resources.requests.cpu=1 --set resources.requests.memory=512Mi > $WK/s2.log 2>&1 \
+  && pass "snowplow chart" || { fail "snowplow chart"; tail $WK/s2.log; exit 1; }
+kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && pass "snowplow Ready" || { fail "snowplow not Ready"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/snowplow --tail=40; exit 1; }
+cat > $WK/oasgen-values.yaml <<YAML
+rdc:
+  env:
+    URL_SNOWPLOW: http://snowplow.krateo-system.svc.cluster.local:8081
+    URL_AUTHN: $AUTHN_URL
+  volumes:
+    - name: authn-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: authn
+              expirationSeconds: 3600
+              path: token
+  volumeMounts:
+    - name: authn-token
+      mountPath: /var/run/secrets/krateo.io/serviceaccount
+      readOnly: true
+YAML
+hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n krateo-system --wait > $WK/o1.log 2>&1 && pass "oasgen-provider-crds" || { fail "oasgen crds"; tail $WK/o1.log; exit 1; }
+hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n krateo-system -f $WK/oasgen-values.yaml --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
+
+step "keycloak-config-kog $KOGV, krateo-keycloak-realm $REALMV"
+hm install keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
+  --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k1.log 2>&1 \
+  && pass "keycloak-config-kog $KOGV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
+waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
+waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n krateo-system get restdefinitions; }
+waitfor 60 kc -n krateo-system wait --for=condition=Ready pods --all --timeout=5s || kc -n krateo-system get pods
+cat > $WK/realm-values.yaml <<'YAML'
+oidcConfig:
+  enabled: false
+parentClient:
+  redirectUris:
+    - https://portal.example.com/auth?kind=oidc
+realm:
+  attributes:
+    acr.loa.map: '{"silver":1,"gold":2}'
+YAML
+hm install krateo-keycloak-realm ./krateo-keycloak-realm-$REALMV.tgz -n krateo-system -f $WK/realm-values.yaml > $WK/r1.log 2>&1 \
+  && pass "krateo-keycloak-realm $REALMV" || { fail "realm chart"; tail -20 $WK/r1.log; exit 1; }
+waitfor 120 kc -n krateo-system wait --for=condition=Ready keycloakrealm.keycloak.ogen.krateo.io/krateo keycloakclient.keycloak.ogen.krateo.io/krateo-krateo-portal --timeout=5s && pass "realm CR Ready" || { fail "realm CR not Ready"; kc -n krateo-system get keycloakrealm,keycloakclient -o wide; }
+kc -n krateo-system get keycloakrealm,keycloakclient,keycloakgroup 2>&1 | tee $OUT/realm-chart-crs.txt
+kc -n krateo-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' >> $OUT/versions.txt
+
+step "DEMO SET: run.sh apply"
+cd "$DEMO"
+export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
+./run.sh apply 2>&1 | tee $OUT/apply.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh apply" || fail "run.sh apply"
+grep -qE "^guard: recorded [1-9][0-9]* protected object" $OUT/apply.log && pass "guard recorded protected objects" || fail "guard did not record any protected object"
+step "DEMO SET: run.sh accept"
+./run.sh accept 2>&1 | tee $OUT/accept.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh accept" || fail "run.sh accept"
+
+step "READY-FLAP log (3 min)"
+./scripts/ready-flap.sh 180 2 2>&1 | tee $OUT/ready-flap.log
+{ echo "transitions (a change of a CR's Ready, first sightings excluded): $(grep -c ' Ready .* -> ' $OUT/ready-flap.log | tr -d ' ') total, $(grep ' Ready .* -> ' $OUT/ready-flap.log | grep -vc '(first seen)')"; grep ' Ready .* -> ' $OUT/ready-flap.log | grep -v '(first seen)'; } > $OUT/flap-summary.txt; cat $OUT/flap-summary.txt
+step "settle after the edits: every demo CR Ready again (10 min window; a CR that never settles fails the run)"
+T0=$(date +%s)
+for t in keycloakclient keycloakauthenticationflow keycloakauthenticationexecution keycloakuser keycloakrequiredaction; do
+  kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=600s >/dev/null 2>&1 \
+    && pass "$t Ready" || fail "$t not Ready within 10 min after the edits"
+done
+echo "settled $(( $(date +%s) - T0 )) s after the end of the flap log" | tee -a $OUT/flap-summary.txt
+step "accept again after the flap (state still good?)"
+./run.sh accept 2>&1 | tee $OUT/accept-after-flap.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "accept after flap" || fail "accept after flap"
+step "cleanup via run.sh"
+./run.sh cleanup 2>&1 | tee $OUT/cleanup.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh cleanup" || fail "run.sh cleanup"
+grep -q "^guard: keycloak-admin uid unchanged\|^guard: keycloakuserconfiguration/keycloak-admin uid unchanged" $OUT/cleanup.log && pass "guard: keycloak-admin uid unchanged after cleanup" || fail "guard did not confirm keycloak-admin"
+echo "SUMMARY FAILS=$FAILS $(now)"
+exit $FAILS
