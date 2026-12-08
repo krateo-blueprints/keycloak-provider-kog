@@ -147,6 +147,12 @@ short, `run.sh accept` applies the OIDCConfig just before the Job and deletes it
 creates it, and `cleanup` deletes it too if it is still there. On demo, run `accept` only when ready to read the
 result, and check `./run.sh cleanup` leaves nothing behind.
 
+The acceptance Job does not read `/strategies`: it builds the authorization request from its own inputs (client id,
+redirect URI, `acr_values`, Keycloak's discovery document) and calls authn's `/oidc/stepup?name=stepup-demo` by name.
+Once the cluster runs authn >= 0.63.0 (authn#186), set `spec.listed: false` on the OIDCConfig, which leaves it out
+of `/strategies` while it is still served by name, and the bounded window above is no longer needed. Do not set it
+before: authn 0.61.0 does not know the field.
+
 ## Ready under edit
 
 ```bash
