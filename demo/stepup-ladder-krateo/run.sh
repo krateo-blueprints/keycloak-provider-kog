@@ -56,7 +56,6 @@ apply() {
   local fid; fid=$("${K[@]}" get keycloakauthenticationflow stepup-browser -o jsonpath='{.status.id}')
   [ -n "$fid" ] || { echo "the flow has no status.id yet" >&2; exit 1; }
   sed "s|FLOW_ID_PLACEHOLDER|$fid|" 20-client.yaml | "${K[@]}" apply -f -
-  subst 30-oidcconfig.yaml | "${K[@]}" apply -f -
   ready keycloakclient stepup-test
   ready keycloakuser stepup-demo
   ready keycloakrequiredaction stepup-configure-totp
@@ -67,6 +66,10 @@ apply() {
 accept() {
   need_url
   "${K[@]}" delete job stepup-acceptance --ignore-not-found --wait=true
+  # authn lists EVERY OIDCConfig it serves as a sign-in method on the portal's login page, so this one exists only for
+  # the duration of the acceptance and is removed on any exit.
+  trap '"${K[@]}" delete oidcconfig.oidc.authn.krateo.io stepup-demo --ignore-not-found >/dev/null 2>&1' EXIT
+  subst 30-oidcconfig.yaml | "${K[@]}" apply -f -
   subst 40-acceptance-job.yaml | "${K[@]}" apply -f -
   local rc=0
   for _ in $(seq 1 90); do

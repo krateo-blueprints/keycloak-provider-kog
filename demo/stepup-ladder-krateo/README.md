@@ -78,10 +78,10 @@ reads the issuer from the realm's discovery document and rewrites Keycloak's for
 OIDCConfig names its token and userinfo endpoints explicitly (authn checks the ID token's `iss` against `issuer`
 and exchanges the code at `tokenURL`), so nothing depends on the public host resolving.
 
-Order inside `apply`: scripts and RBAC; the three Configurations; the seed Job (creates Secrets
+Order inside `apply` (the OIDCConfig is not part of it: `accept` creates it and removes it again): scripts and RBAC; the three Configurations; the seed Job (creates Secrets
 `stepup-demo-user` and `stepup-test-client` inside the cluster, prints only their names); required action,
 flow, user; wait for the flow Ready; the eight executions; wait Ready; the client with the flow
-UUID, and the OIDCConfig; wait for every CR Ready.
+UUID; wait for every CR Ready.
 
 ## Acceptance
 
@@ -89,7 +89,7 @@ UUID, and the OIDCConfig; wait for every CR Ready.
 ./run.sh accept
 ```
 
-Job `stepup-acceptance` mounts the client secret, the user's password and OTP seed and the admin token, all from
+Job `stepup-acceptance` (with the OIDCConfig, see below) mounts the client secret, the user's password and OTP seed and the admin token, all from
 Secrets, and prints only verdicts and decoded claims (`acr`, `groups`, `auth_time`, `sub`). Nothing prints a
 token or any Secret value; do not `kubectl get secret -o yaml` any of them either.
 
@@ -137,6 +137,15 @@ cluster:
   `issuer` is the public URL on both, so authn checks the real issuer.
 
 On demo `KC_INTERNAL_URL` defaults to `KEYCLOAK_URL`: none of these differences applies.
+
+## Demo impact: the OIDCConfig is visible on the login page while it exists
+
+authn answers `GET /strategies` with EVERY OIDCConfig it serves, and the portal's login page renders every entry as
+a sign-in method; an OIDCConfig has no field to hide it (only `graphics`). So while `stepup-demo` exists, real users
+of the portal would see an extra button, labelled "Step-up test client (not for sign-in)". To keep that window
+short, `run.sh accept` applies the OIDCConfig just before the Job and deletes it on any exit (a trap); `apply` never
+creates it, and `cleanup` deletes it too if it is still there. On demo, run `accept` only when ready to read the
+result, and check `./run.sh cleanup` leaves nothing behind.
 
 ## Ready under edit
 

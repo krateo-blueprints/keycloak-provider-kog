@@ -1,4 +1,4 @@
-# authn's sign-in strategy for the TEST client only (the platform's own OIDCConfig for the portal is untouched).
+# authn sign-in strategy for the TEST client only; `run.sh accept` applies it for the duration of the acceptance.
 # spec.stepUp enables POST /oidc/stepup: an ID token with acr in acrValues and a recent auth_time gets a
 # short-lived krateo:loa:2 credential, stored as <user>-clientconfig-stepup.
 apiVersion: oidc.authn.krateo.io/v1alpha1
@@ -22,6 +22,10 @@ spec:
     namespace: krateo-system
     key: secret
   redirectURI: https://stepup-demo.invalid/callback
+  # authn lists every OIDCConfig on the portal's login page; run.sh applies this one only for the acceptance.
+  graphics:
+    displayName: Step-up test client (not for sign-in)
+    icon: key
   stepUp:
     acrValues:
       - gold
