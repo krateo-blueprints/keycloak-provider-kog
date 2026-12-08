@@ -128,23 +128,50 @@ hack/check-version-move.sh --context CTX --kubeconfig FILE \
   --chart oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog
 ```
 
-Pass `--values FILE` with the values the release was installed with, so kinds you disabled are not expected. It
-prints PASS, FAIL, NOT-EXERCISED or REFUSED per check, with the numbers, and exits non-zero on any FAIL or REFUSED:
+Pass `--values FILE` with the values the release was installed with, so kinds you disabled are not expected.
+
+Take a snapshot BEFORE the edit and verify against it after, because "everything is Ready afterwards" cannot see an
+object that disappeared:
+
+```bash
+hack/check-version-move.sh --context CTX --kubeconfig FILE --snapshot before.json     # before; --force overwrites
+hack/check-version-move.sh --context CTX --kubeconfig FILE --expect-chart-version 0.17.2 --verify before.json ...
+```
+
+The snapshot records the RestDefinition names, every KOG custom resource with its Ready state and whether its
+identifier is set, the controller images, the chart version, and the cluster identity (kube-system namespace UID and
+the context name). `--verify` refuses on a different cluster UID, FAILs on a missing custom resource or one that was
+Ready with its identifier and no longer is on the second read, and FAILs on a vanished RestDefinition unless the
+expected chart's render no longer contains it (it prints which). Without `--verify` that arm is NOT-EXERCISED.
+
+Each check prints PASS, FAIL, NOT-EXERCISED or REFUSED with the numbers, and the last line is
+`RESULT: <PASS|FAIL|REFUSED|NOT-EXERCISED> (exit N)`. Exit codes, precedence 2 > 1 > 3 > 0:
+
+| exit | meaning |
+| --- | --- |
+| 0 | every arm ran and passed |
+| 1 | an arm ran and failed |
+| 2 | REFUSED: the instrument could not read what it needed (or the cluster identity did not match) |
+| 3 | NOT-EXERCISED: an arm's precondition did not hold and nothing failed |
+
+Because the pagination arm (6) is never exercised by a read, a clean run ends `RESULT: NOT-EXERCISED (exit 3)`, not 0.
 
 1. the helm release is `deployed` at the expected chart version;
 2. every RestDefinition in the chart render has a generated controller Deployment that is rolled out and runs the
-   oasgen-provider's own image tag (the chart renders RestDefinitions, not Deployments, so the expected set comes from
-   the render and the expected tag from the oasgen-provider Deployment);
+   oasgen-provider's own image tag. A KOG move does not change the controller image (it follows oasgen-provider), so
+   this proves the controllers for exactly the rendered RestDefinitions exist on oasgen's image, not that an image moved;
 3. every expected RestDefinition is `Ready=True` on two reads `--settle-seconds` apart (a RestDefinition has no
    `observedGeneration`, so one read cannot show it saw the latest spec);
 4. every custom resource of a kind with a `findby` verb is `Ready=True` with the identifier its `get` verb needs in
-   status, on both reads, with the count per kind (a kind that is not served is a FAIL, not zero);
+   status, on both reads, with the count per kind (a kind that is not served is a FAIL, a listing that cannot be read
+   is REFUSED, never zero);
 5. no `FindByQueryNotAutoFilled` Event and no Warning Event mentioning 409 on a findby kind since `--since`. The
    listing must return events (otherwise REFUSED), a reason present in it must be found by the same matcher with no
    time filter (positive control), and a `--since` older than the oldest retained Event is reported as NOT-EXERCISED;
 6. the pagination arm (a user beyond the first findby page) is always NOT-EXERCISED here: a custom resource whose
    identifier is already in status is read by the `get` verb and never runs findby again, so a read after the move
-   cannot show it. Only a new `KeycloakUser` does.
+   cannot show it. Only a new `KeycloakUser` does;
+7. the snapshot comparison described above.
 
 Release by pushing a SemVer git tag on a `main` commit whose lint run passed. `release.yaml`
 calls the org's shared `release-oci` workflow, which stamps the version, publishes the chart to
