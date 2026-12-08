@@ -25,6 +25,9 @@ components:
         alias:
           type: string
           description: IdP alias. Immutable natural key.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: alias is immutable after create, changing it would create a second identity provider and orphan the original
         displayName:
           type: string
         providerId:

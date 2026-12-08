@@ -25,6 +25,9 @@ components:
         alias:
           type: string
           description: Required-action alias, e.g. CONFIGURE_TOTP. Natural key.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: alias is immutable after create, changing it would create a second required action and orphan the original
         name:
           type: string
           description: Human-readable name.
