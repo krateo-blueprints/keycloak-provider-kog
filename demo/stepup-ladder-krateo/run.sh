@@ -19,7 +19,7 @@ NS="${NS:-krateo-system}"
 AUTHN_URL="${AUTHN_URL:-http://authn.${NS}.svc.cluster.local:8082}"
 WAIT="${WAIT:-5m}"
 K=(kubectl -n "$NS")
-CRS=(keycloakauthenticationflow keycloakauthenticationexecution keycloakrequiredaction keycloakrealm keycloakuser keycloakclient)
+CRS=(keycloakauthenticationflow keycloakauthenticationexecution keycloakrequiredaction keycloakuser keycloakclient)
 LABEL=app.kubernetes.io/part-of=stepup-ladder-krateo
 
 need_url() {
@@ -45,8 +45,8 @@ apply() {
   "${K[@]}" apply -f 02-seed-job.yaml
   "${K[@]}" wait --for=condition=complete job/stepup-seed --timeout=3m
   "${K[@]}" logs job/stepup-seed
-  echo "== realm attribute, required action, flow, user"
-  "${K[@]}" apply -f 10-realm-acr-map.yaml -f 11-required-action.yaml -f 12-flow.yaml -f 14-user.yaml
+  echo "== required action, flow, user"
+  "${K[@]}" apply -f 11-required-action.yaml -f 12-flow.yaml -f 14-user.yaml
   ready keycloakauthenticationflow stepup-browser
   echo "== the ladder"
   "${K[@]}" apply -f 13-executions.yaml
@@ -59,7 +59,6 @@ apply() {
   subst 30-oidcconfig.yaml | "${K[@]}" apply -f -
   ready keycloakclient stepup-test
   ready keycloakuser stepup-demo
-  ready keycloakrealm krateo-acr-loa-map
   ready keycloakrequiredaction stepup-configure-totp
   echo "== CRs"
   "${K[@]}" get "$(IFS=,; echo "${CRS[*]}")" -l "$LABEL"
@@ -90,8 +89,8 @@ cleanup() {
   "${K[@]}" delete -f 13-executions.yaml --ignore-not-found --wait=true --timeout="$WAIT"
   "${K[@]}" delete keycloakauthenticationflow stepup-browser --ignore-not-found --wait=true --timeout="$WAIT"
   "${K[@]}" delete keycloakuser stepup-demo --ignore-not-found --wait=true --timeout="$WAIT"
-  # orphan-annotated: the Kubernetes objects go, the realm and the built-in action stay in Keycloak.
-  "${K[@]}" delete keycloakrealm krateo-acr-loa-map keycloakrequiredaction stepup-configure-totp --ignore-not-found --wait=true --timeout="$WAIT"
+  # orphan-annotated: the Kubernetes object goes, the built-in action stays in Keycloak.
+  "${K[@]}" delete keycloakrequiredaction stepup-configure-totp --ignore-not-found --wait=true --timeout="$WAIT"
   # The Configurations last: the CRs above delete their Keycloak objects through them.
   "${K[@]}" delete -f 01-configurations.yaml --ignore-not-found
   # Secrets by name only: the seed's two, and authn's two for the test user (the second exists only after a

@@ -53,7 +53,6 @@ rules:
   - apiGroups:
       - keycloak.ogen.krateo.io
     resources:
-      - keycloakrealms
       - keycloakrequiredactions
       - keycloakauthenticationflows
       - keycloakauthenticationexecutions
