@@ -34,11 +34,10 @@ spec:
           env:
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
-            # In-cluster base URL of Keycloak (the Service), and its public base URL (the issuer) when they differ.
+            # The single Keycloak input: its base URL as this pod reaches it (the Service URL). The issuer is read
+            # from the realm's discovery document.
             - name: KC_URL
               value: KC_INTERNAL_URL_PLACEHOLDER
-            - name: PUBLIC_URL
-              value: KEYCLOAK_URL_PLACEHOLDER
             - name: AUTHN_URL
               value: AUTHN_URL_PLACEHOLDER
             - name: REALM

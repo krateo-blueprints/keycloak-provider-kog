@@ -8,7 +8,7 @@
 #
 # KEYCLOAK_URL       Keycloak's PUBLIC base URL, exactly as it appears in the issuer of its tokens (the one
 #                    krateo-keycloak-realm's oidcConfig.keycloakUrl holds). Required for apply and accept.
-# KC_INTERNAL_URL    Where pods reach Keycloak (the Service URL). Default: KEYCLOAK_URL.
+# KC_INTERNAL_URL    Where pods reach Keycloak (the Service URL); the acceptance Job's single Keycloak input. Default: KEYCLOAK_URL.
 # AUTHN_URL          authn's main Service. Default: http://authn.krateo-system.svc.cluster.local:8082
 # NS                 namespace of the Krateo control plane, authn and keycloak-config-kog. Default: krateo-system
 #                    (the manifests name krateo-system; another namespace needs them edited).

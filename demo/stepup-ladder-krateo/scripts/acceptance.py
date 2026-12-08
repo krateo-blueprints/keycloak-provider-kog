@@ -28,8 +28,9 @@ import urllib.request
 E = os.environ
 KC = E["KC_URL"].rstrip("/")
 # Keycloak builds the login form URLs from its configured public hostname. Calls from this pod go to KC_URL (the
-# in-cluster Service); a form URL under PUBLIC_URL is rewritten to it. Empty or equal: nothing to rewrite.
-PUBLIC = E.get("PUBLIC_URL", "").rstrip("/")
+# single input: where this pod reaches Keycloak). PUBLIC, derived below from the realm's discovery document, is
+# the base Keycloak puts in its URLs; a form URL under it is rewritten to KC_URL. Equal: nothing to rewrite.
+PUBLIC = ""
 REALM = E["REALM"]
 CLIENT_ID = E["CLIENT_ID"]
 USERNAME = E["USERNAME"]
@@ -84,6 +85,17 @@ def admin_get(path):
     s, _, b = http(urllib.request.build_opener(), "GET", KC + "/admin/realms/" + REALM + path,
                    headers={"Authorization": "Bearer " + tok})
     return s, (json.loads(b) if s == 200 else None)
+
+
+def discover_public_base():
+    """The issuer of the realm's OIDC discovery document, minus /realms/<realm>: never built from host plus path."""
+    s, _, b = http(urllib.request.build_opener(), "GET",
+                   "%s/realms/%s/.well-known/openid-configuration" % (KC, REALM))
+    if s != 200:
+        raise RuntimeError("discovery document: HTTP %d" % s)
+    iss = json.loads(b)["issuer"].rstrip("/")
+    suffix = "/realms/" + REALM
+    return iss[:-len(suffix)] if iss.endswith(suffix) else iss
 
 
 def claims(jwt):
@@ -211,6 +223,9 @@ def show(c):
 
 
 def run():
+    global PUBLIC
+    PUBLIC = discover_public_base()
+    print("    issuer base (from discovery): %s; this pod reaches Keycloak at %s" % (PUBLIC, KC))
     check_crs()
     check_binding()
 

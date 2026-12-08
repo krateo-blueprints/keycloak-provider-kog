@@ -105,7 +105,7 @@ self-contained functions:
   reuses a time step (Keycloak refuses a replayed code).
 * `exchange(code)` swaps the code for tokens with the client secret and returns ONLY the decoded id_token claims;
   `show(claims)` prints just `acr`, `groups`, `auth_time`, `sub`.
-* Inputs are environment variables (`KC_URL`, `PUBLIC_URL`, `REALM`, `CLIENT_ID`, `USERNAME`, `REDIRECT_URI`) and
+* Inputs are environment variables (`KC_URL` (the single Keycloak input; the issuer is read from the realm's discovery document), `REALM`, `CLIENT_ID`, `USERNAME`, `REDIRECT_URI`) and
   files mounted from Secrets (`/secrets/user/{password,otp-seed}`, `/secrets/client/secret`); no Secret is read
   through the Kubernetes API and no token is printed. `scripts/seed.py` shows how to create such Secrets from
   inside the cluster with random values.
