@@ -26,6 +26,8 @@ spec:
   graphics:
     displayName: Step-up test client (not for sign-in)
     icon: key
+    backgroundColor: "#6b7280"
+    textColor: "#ffffff"
   stepUp:
     acrValues:
       - gold

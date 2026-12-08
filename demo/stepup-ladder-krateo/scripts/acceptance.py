@@ -65,7 +65,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http(opener, method, url, data=None, headers=None):
+def call(opener, method, url, data=None, headers=None):
     """Returns (status, headers, body) and never raises on an HTTP status."""
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     try:
@@ -76,20 +76,20 @@ def http(opener, method, url, data=None, headers=None):
 
 
 def k8s_get(path):
-    return http(urllib.request.build_opener(urllib.request.HTTPSHandler(context=K8S_CTX)), "GET", K8S + path,
+    return call(urllib.request.build_opener(urllib.request.HTTPSHandler(context=K8S_CTX)), "GET", K8S + path,
                 headers={"Authorization": "Bearer " + SA_TOKEN})
 
 
 def admin_get(path):
     tok = read("/secrets/admin/token")
-    s, _, b = http(urllib.request.build_opener(), "GET", KC + "/admin/realms/" + REALM + path,
+    s, _, b = call(urllib.request.build_opener(), "GET", KC + "/admin/realms/" + REALM + path,
                    headers={"Authorization": "Bearer " + tok})
     return s, (json.loads(b) if s == 200 else None)
 
 
 def discover_public_base():
     """The issuer of the realm's OIDC discovery document, minus /realms/<realm>: never built from host plus path."""
-    s, _, b = http(urllib.request.build_opener(), "GET",
+    s, _, b = call(urllib.request.build_opener(), "GET",
                    "%s/realms/%s/.well-known/openid-configuration" % (KC, REALM))
     if s != 200:
         raise RuntimeError("discovery document: HTTP %d" % s)
@@ -187,17 +187,17 @@ def login(acr_values):
          "state": "st", "nonce": "no"}
     if acr_values:
         q["acr_values"] = acr_values
-    s, _, b = http(op, "GET", "%s/realms/%s/protocol/openid-connect/auth?%s" % (KC, REALM, urllib.parse.urlencode(q)))
+    s, _, b = call(op, "GET", "%s/realms/%s/protocol/openid-connect/auth?%s" % (KC, REALM, urllib.parse.urlencode(q)))
     action = form_action(b) if s == 200 else None
     if not action:
         raise RuntimeError("no login form (HTTP %d)" % s)
-    s, h, b = http(op, "POST", action, urllib.parse.urlencode(
+    s, h, b = call(op, "POST", action, urllib.parse.urlencode(
         {"username": USERNAME, "password": read("/secrets/user/password"), "credentialId": ""}).encode(),
         {"Content-Type": "application/x-www-form-urlencoded"})
     otp_asked = False
     if s == 200 and 'name="otp"' in b:
         otp_asked = True
-        s, h, b = http(op, "POST", form_action(b), urllib.parse.urlencode({"otp": totp()}).encode(),
+        s, h, b = call(op, "POST", form_action(b), urllib.parse.urlencode({"otp": totp()}).encode(),
                        {"Content-Type": "application/x-www-form-urlencoded"})
     loc = h.get("Location", "") if s in (301, 302, 303) else ""
     code = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query).get("code", [None])[0]
@@ -207,7 +207,7 @@ def login(acr_values):
 
 
 def exchange(code):
-    s, _, b = http(urllib.request.build_opener(), "POST",
+    s, _, b = call(urllib.request.build_opener(), "POST",
                    "%s/realms/%s/protocol/openid-connect/token" % (KC, REALM),
                    urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT,
                                            "client_id": CLIENT_ID,
@@ -250,7 +250,7 @@ def run():
     # authn's step-up: a fresh login (a code is single-use) whose code authn itself exchanges.
     try:
         code, _ = login("gold")
-        s, _, b = http(urllib.request.build_opener(), "POST", "%s/oidc/stepup?name=%s" % (AUTHN, OIDC_CONFIG),
+        s, _, b = call(urllib.request.build_opener(), "POST", "%s/oidc/stepup?name=%s" % (AUTHN, OIDC_CONFIG),
                        b"", {"X-Auth-Code": code})
         j = json.loads(b) if b.startswith("{") else {}
         if s != 200:

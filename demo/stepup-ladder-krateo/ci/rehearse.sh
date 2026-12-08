@@ -194,7 +194,7 @@ realm:
 YAML
 hm install krateo-keycloak-realm ./krateo-keycloak-realm-$REALMV.tgz -n krateo-system -f $WK/realm-values.yaml > $WK/r1.log 2>&1 \
   && pass "krateo-keycloak-realm $REALMV" || { fail "realm chart"; tail -20 $WK/r1.log; exit 1; }
-waitfor 120 kc -n krateo-system wait --for=condition=Ready keycloakrealm --all --timeout=5s && pass "realm CR Ready" || { fail "realm CR not Ready"; kc -n krateo-system get keycloakrealm,keycloakclient -o wide; }
+waitfor 120 kc -n krateo-system wait --for=condition=Ready keycloakrealm.keycloak.ogen.krateo.io/krateo keycloakclient.keycloak.ogen.krateo.io/krateo-krateo-portal --timeout=5s && pass "realm CR Ready" || { fail "realm CR not Ready"; kc -n krateo-system get keycloakrealm,keycloakclient -o wide; }
 kc -n krateo-system get keycloakrealm,keycloakclient,keycloakgroup 2>&1 | tee $OUT/realm-chart-crs.txt
 kc -n krateo-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' >> $OUT/versions.txt
 
