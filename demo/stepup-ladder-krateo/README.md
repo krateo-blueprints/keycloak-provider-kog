@@ -12,7 +12,7 @@ for that client alone.
 With `acr_values=gold`, authn's `POST /oidc/stepup` then grants a short-lived credential whose groups include
 `krateo:loa:2`, stored as Secret `<user>-clientconfig-stepup`.
 
-STATUS: manifests and acceptance written; rehearsal results are added to the PR after the kind runs.
+STATUS: rehearsed on kind in CI at both version pairings (see the PR and `.github/workflows/stepup-ladder-rehearsal.yaml`): all checks pass.
 
 ## What it creates
 
