@@ -115,6 +115,37 @@ CI ([`lint.yaml`](.github/workflows/lint.yaml)) runs on every PR and every push 
   `values.schema.json` gate (`hack/check-schema-required.py`).
 - **`lint-docs`** — the shared Krateo docs-standard linter.
 
+### Verify a version move on a live cluster
+
+`hack/check-version-move.sh` is a read-only check to run after a `keycloak-config-kog` upgrade or downgrade. It only
+runs `kubectl get` and `helm list`: it never reads a Secret, never execs into a pod and never calls the Keycloak admin
+API. `--context` and `--kubeconfig` are required, and the current context is never used.
+
+```bash
+hack/check-version-move.sh --context CTX --kubeconfig FILE \
+  --expect-chart-version 0.17.2 --helm-release keycloak-config-kog --helm-namespace krateo-system \
+  --since 2026-12-08T09:00:00Z --settle-seconds 60 \
+  --chart oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog
+```
+
+Pass `--values FILE` with the values the release was installed with, so kinds you disabled are not expected. It
+prints PASS, FAIL, NOT-EXERCISED or REFUSED per check, with the numbers, and exits non-zero on any FAIL or REFUSED:
+
+1. the helm release is `deployed` at the expected chart version;
+2. every RestDefinition in the chart render has a generated controller Deployment that is rolled out and runs the
+   oasgen-provider's own image tag (the chart renders RestDefinitions, not Deployments, so the expected set comes from
+   the render and the expected tag from the oasgen-provider Deployment);
+3. every expected RestDefinition is `Ready=True` on two reads `--settle-seconds` apart (a RestDefinition has no
+   `observedGeneration`, so one read cannot show it saw the latest spec);
+4. every custom resource of a kind with a `findby` verb is `Ready=True` with the identifier its `get` verb needs in
+   status, on both reads, with the count per kind (a kind that is not served is a FAIL, not zero);
+5. no `FindByQueryNotAutoFilled` Event and no Warning Event mentioning 409 on a findby kind since `--since`. The
+   listing must return events (otherwise REFUSED), a reason present in it must be found by the same matcher with no
+   time filter (positive control), and a `--since` older than the oldest retained Event is reported as NOT-EXERCISED;
+6. the pagination arm (a user beyond the first findby page) is always NOT-EXERCISED here: a custom resource whose
+   identifier is already in status is read by the `get` verb and never runs findby again, so a read after the move
+   cannot show it. Only a new `KeycloakUser` does.
+
 Release by pushing a SemVer git tag on a `main` commit whose lint run passed. `release.yaml`
 calls the org's shared `release-oci` workflow, which stamps the version, publishes the chart to
 `oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog` and to the Marketplace blueprints
