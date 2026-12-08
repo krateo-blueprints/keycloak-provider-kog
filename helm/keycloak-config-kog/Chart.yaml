@@ -47,8 +47,16 @@ annotations:
   # 0.89.0 (#887) accepts notFoundExpr as the convergence check. The CRD is the hard floor; the provider moves
   # with it as one version line, and >= 0.84.0 is also what stops a fresh realm install's groups/clients latching
   # CreateOutcomeUnknown on a 404 "Realm not found" (measured on 0.80.0 vs 0.88.0, kc-roll057, 2026-11-22).
-  krateo.io/requires-oasgen-provider: ">= 0.91.1"
-  krateo.io/requires-oasgen-provider-crd: ">= 0.91.1"
+  # The ceiling `< 2.0.0` is a guard against the next major, not a known break. Measured top: oasgen-provider /
+  # rest-dynamic-controller 1.11.0 (kind, 2026-12-07/08). Published keycloak-config-kog 0.17.2 on it: all four
+  # findby kinds (KeycloakUser, KeycloakClientEnablement and the two client-registration-policy kinds) adopt
+  # pre-existing objects with no 409 and no create, including a user beyond the first page of 100; the warnings
+  # are identical to 0.98.0. oasgen 1.9.0 (issue 1090) stopped auto-filling findby query parameters by name;
+  # keycloak-config-kog 0.17.1 maps them explicitly (inQuery, self-sourced). On oasgen 1.9.0 and later a
+  # keycloak-config-kog release below 0.17.1 emits FindByQueryNotAutoFilled and fails to adopt users beyond
+  # the first page (measured on keycloak-config-kog 0.17.0 with oasgen 1.11.0).
+  krateo.io/requires-oasgen-provider: ">= 0.91.1, < 2.0.0"
+  krateo.io/requires-oasgen-provider-crd: ">= 0.91.1, < 2.0.0"
 # Helm's `sources` is the source code of THIS chart, and release tooling resolves the chart version
 # as a tag in each listed repo. The Keycloak OpenAPI document (an input, vendored under assets/) and
 # oasgen-provider (the generator that reads it) are not this chart's source: listing oasgen-provider
