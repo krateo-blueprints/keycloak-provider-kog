@@ -21,6 +21,8 @@
 #                    (the manifests name krateo-system; another namespace needs them edited).
 set -euo pipefail
 cd "$(dirname "$0")"
+# shellcheck source=claim.sh
+. ./claim.sh
 
 NS="${NS:-krateo-system}"
 AUTHN_URL="${AUTHN_URL:-http://authn.${NS}.svc.cluster.local:8082}"
@@ -62,8 +64,13 @@ G=keycloak.ogen.krateo.io
 # The guard: every KeycloakUser and KeycloakUserConfiguration this run did not create (no label of ours) is recorded at
 # apply and must still exist, with the same uid, at the end of cleanup.
 GUARD_FILE="${GUARD_FILE:-${TMPDIR:-/tmp}/stepup-ladder-guard.uids}"
-# authn writes these for the test user; they carry no label of ours, so cleanup identifies them by authn's own annotation.
+# authn writes these for the test user; they carry no label of ours (and no username annotation for an OIDC login), so
+# cleanup identifies them by authn's own claim annotation, authn.krateo.io/claim: ["oidc", <issuer>, <Keycloak user id>].
 AUTHN_SECRETS=(stepup-demo-clientconfig-stepup stepup-demo-clientconfig)
+REALM=krateo   # the realm of 14-user.yaml and 30-oidcconfig.yaml
+# The test user's Keycloak id (the KeycloakUser's status.id) and the issuer, persisted like the guard file: the CR is
+# deleted by cleanup, and a cleanup run after a crashed accept must still know them. Two lines: issuer, id. Not secret.
+IDENT_FILE="${IDENT_FILE:-${TMPDIR:-/tmp}/stepup-ladder-user.ident}"
 
 # Everything this run creates, as manifests (the CRs are rendered with placeholders: only kind and name matter here).
 manifests() { kubectl kustomize . ; for f in 01-configurations 02-seed-job 11-required-action 12-flow 13-executions 14-user 20-client 30-oidcconfig; do echo "---"; cat "$f.yaml"; done; }
@@ -104,6 +111,16 @@ guard_check() {
   [ "$bad" = 0 ] || exit 1
   rm -f "$GUARD_FILE"
 }
+# Writes issuer and the user's id to IDENT_FILE. The id comes from the CR; with no CR (or no status.id yet) the file is left as it is.
+# $1 is the issuer to record ("" keeps the recorded one).
+ident_record() {
+  local id issuer=${1:-} old_iss=""
+  id=$("${K[@]}" get "keycloakuser.$G" stepup-demo -o jsonpath='{.status.id}' 2>/dev/null || true)
+  [ -n "$id" ] || return 0
+  if [ -s "$IDENT_FILE" ]; then read -r old_iss < "$IDENT_FILE" || true; fi
+  [ -n "$issuer" ] || issuer=$old_iss
+  printf '%s\n%s\n' "$issuer" "$id" > "$IDENT_FILE"
+}
 ready() { # ready <kind> <name>...
   local kind=$1; shift
   for n in "$@"; do "${K[@]}" wait --for=condition=Ready "$kind/$n" --timeout="$WAIT"; done
@@ -133,6 +150,9 @@ apply() {
   sed "s|FLOW_ID_PLACEHOLDER|$fid|" 20-client.yaml | "${K[@]}" apply -f -
   ready keycloakclient.keycloak.ogen.krateo.io stepup-test
   ready keycloakuser.keycloak.ogen.krateo.io stepup-demo
+  ident_record "$KEYCLOAK_URL/realms/$REALM"
+  [ -s "$IDENT_FILE" ] || { echo "the KeycloakUser has no status.id after Ready" >&2; exit 1; }
+  echo "recorded the test user's Keycloak id (to recognise authn's Secrets at cleanup)"
   ready keycloakrequiredaction.keycloak.ogen.krateo.io stepup-configure-totp
   echo "== CRs"
   "${K[@]}" get "$(IFS=,; echo "${CRS[*]}")" -l "$LABEL"
@@ -179,9 +199,14 @@ accept() {
 }
 
 cleanup() {
+  local left=0 t
+  # The test user's id and the issuer, BEFORE the KeycloakUser goes: from the CR if it still exists, else from apply.
+  local issuer=${KEYCLOAK_URL:+${KEYCLOAK_URL%/}/realms/$REALM} uid="" rec_iss="" rec_id=""
+  ident_record "$issuer"
+  if [ -s "$IDENT_FILE" ]; then { read -r rec_iss; read -r rec_id; } < "$IDENT_FILE" || true; fi
+  uid=$rec_id; [ -n "$issuer" ] || issuer=$rec_iss
   # Only what carries our label, kind by kind, in dependency order; never by name, never `delete -k`.
   # The client first: Keycloak refuses to delete a flow that a client still binds.
-  local t
   for t in job oidcconfig.oidc.authn.krateo.io "keycloakclient.$G" "keycloakauthenticationexecution.$G" \
            "keycloakauthenticationflow.$G" "keycloakuser.$G" "keycloakrequiredaction.$G"; do
     "${K[@]}" delete "$t" -l "$LABEL" --ignore-not-found --wait=true --timeout="$WAIT"
@@ -189,19 +214,40 @@ cleanup() {
   # The Configurations last: the CRs above delete their Keycloak objects through them.
   "${K[@]}" delete "keycloakauthenticationflowconfiguration.$G,keycloakauthenticationexecutionconfiguration.$G,keycloakrequiredactionconfiguration.$G" \
     -l "$LABEL" --ignore-not-found
-  # authn's Secrets for the test user: only ones authn itself annotated as this user's.
+  # authn's Secrets for the test user: deleted only when authn's own claim annotation names this user's identity
+  # (strategy oidc, the realm's issuer, the user's Keycloak id). Annotations are read, never data.
+  local ann rc
   for t in "${AUTHN_SECRETS[@]}"; do
-    if [ "$("${K[@]}" get secret "$t" -o jsonpath='{.metadata.annotations.authn\.krateo\.io/username}' 2>/dev/null)" = stepup-demo ]; then
-      "${K[@]}" delete secret "$t" --ignore-not-found
+    "${K[@]}" get secret "$t" -o name >/dev/null 2>&1 || continue
+    if [ -z "$uid" ] || [ -z "$issuer" ]; then
+      echo "left: secret/$t (the test user's Keycloak id or the issuer is unknown: the KeycloakUser is gone and apply recorded nothing; set KEYCLOAK_URL and delete it by hand once you have checked its authn.krateo.io/claim annotation)"
+      left=1; continue
     fi
+    ann=$("${K[@]}" get secret "$t" -o jsonpath='{.metadata.annotations.authn\.krateo\.io/claim}' 2>/dev/null || true)
+    rc=0; claim_is_users "$ann" "$issuer" "$uid" || rc=$?
+    case "$rc" in
+      0) "${K[@]}" delete secret "$t" --ignore-not-found && echo "deleted: secret/$t (its authn.krateo.io/claim names the test user)" ;;
+      1) echo "left: secret/$t (its authn.krateo.io/claim names another identity: kept)"; left=1 ;;
+      *) echo "left: secret/$t (its authn.krateo.io/claim is absent or malformed: kept)"; left=1 ;;
+    esac
   done
   "${K[@]}" delete secret,configmap,rolebinding,role,serviceaccount -l "$LABEL" --ignore-not-found
   echo "== left in the cluster (should be empty):"
-  "${K[@]}" get "$(IFS=,; echo "${CRS[*]}"),job,secret,configmap,serviceaccount,role,rolebinding,oidcconfig.oidc.authn.krateo.io" -l "$LABEL" --ignore-not-found
+  local rest
+  if ! rest=$("${K[@]}" get "$(IFS=,; echo "${CRS[*]}"),job,secret,configmap,serviceaccount,role,rolebinding,oidcconfig.oidc.authn.krateo.io" -l "$LABEL" --ignore-not-found -o name 2>&1); then
+    echo "left: could not list what carries the label: $rest" >&2; left=1
+  elif [ -n "$rest" ]; then
+    echo "left: ${rest//$'\n'/$'\n'left: }"; left=1
+  fi
   for t in "${AUTHN_SECRETS[@]}"; do
-    ! "${K[@]}" get secret "$t" >/dev/null 2>&1 || echo "left: secret/$t (not annotated as this demo's user: kept)"
+    if "${K[@]}" get secret "$t" -o name >/dev/null 2>&1; then
+      echo "left: secret/$t still exists"; left=1
+    fi
   done
   guard_check
+  if [ "$left" != 0 ]; then echo "cleanup FAILED: objects were left (see the left: lines)" >&2; exit 1; fi
+  rm -f "$IDENT_FILE"
+  echo "nothing left: no labelled object and neither authn Secret remains"
 }
 
 case "${1:-}" in
