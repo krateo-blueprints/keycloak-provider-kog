@@ -394,6 +394,18 @@ else
     "the auth-secret RBAC |auth-secret RBAC reprovisioning"
     "the secretRef RBAC |secretRef RBAC reprovisioning"
   )
+  # AN EMPTY MESSAGE IS THE NORMAL CASE for a healthy drift window, so it has no row above, and it must never become a FAIL
+  # (see "not Ready without a message" in the window report below). Two upstream facts produce it:
+  #   - krateo-platformops/provider-runtime v1.27.0 (the version oasgen-provider's go.mod pins) writes status once per
+  #     reconcile pass (writeStatus), so nothing writes status between Observe and Update on the drift path;
+  #   - oasgen-provider's own restdefinition controller (go/oasgen-provider/internal/controllers/restdefinition/
+  #     restdefinition.go, statusSnapshot.applyTo in the Update path) ends Update by setting Ready to a bare Creating()
+  #     with no message.
+  # So a RestDefinition that is mid-drift reads Ready=False/Creating with an empty message for the whole window. A
+  # non-empty message (a row above, or "unrecognised: ...") means a pass that did NOT complete Update: an error before the
+  # status write, or a credential-use gate deferral, which is worth a look. The verdict stays settle-based either way.
+  # Re-read BOTH writeStatus and that controller's Update path if oasgen-provider's provider-runtime pin moves or that
+  # controller changes (oasgen-provider#1267).
   rd_label() { # message -> known label, or nothing
     local row
     for row in "${RD_LABELS[@]}"; do
@@ -473,6 +485,7 @@ else
   for f in "$WORK"/rdw/*.first; do
     [ -e "$f" ] || continue
     rd=$(basename "$f" .first)
+    # no label file = every not-Ready read had an empty message: the healthy drift window explained above rd_label
     lab=$(cat "$WORK/rdw/$rd.label" 2>/dev/null || echo "not Ready without a message")
     if [ -f "$WORK/rdw/$rd.end" ]; then WINDOWS="$WINDOWS
               INFO: $rd was not Ready for $(( $(cat "$WORK/rdw/$rd.end") - $(cat "$f") ))s: $lab"
