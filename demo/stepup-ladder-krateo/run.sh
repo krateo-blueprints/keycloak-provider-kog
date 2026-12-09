@@ -38,11 +38,22 @@ subst() { # subst file: fill the placeholders on stdout
 }
 LISTED_LINE="  # spec.listed not rendered"
 OIDC_CRD=oidcconfigs.oidc.authn.krateo.io
-# True only if EVERY served version of the live OIDCConfig CRD declares spec.listed. A CRD without it makes the
-# apiserver silently prune the field, so the apply would succeed and the option would stay visible.
+# Three-way: prints "yes" (every served version declares spec.listed), "no" (the CRD was read and a served version
+# lacks it: the apiserver would silently prune the field), and refuses (exit 1) if the CRD cannot be read or does not
+# have the expected shape: not being able to look is not the same as the field being absent.
 crd_declares_listed() {
-  kubectl get crd "$OIDC_CRD" -o json \
-    | jq -e '[.spec.versions[] | select(.served)] | length > 0 and all(.schema.openAPIV3Schema.properties.spec.properties | has("listed"))' >/dev/null 2>&1
+  local crd err ef; ef=$(mktemp)
+  if ! crd=$(kubectl get crd "$OIDC_CRD" -o json 2>"$ef"); then
+    echo "REFUSING: could not read CRD $OIDC_CRD: $(cat "$ef"); nothing was created" >&2; rm -f "$ef"; exit 1
+  fi
+  rm -f "$ef"
+  err=$(printf '%s' "$crd" | jq -r 'if ([.spec.versions[]? | select(.served)] | length > 0) and all(.spec.versions[] | select(.served); (.schema.openAPIV3Schema.properties.spec.properties | type) == "object")
+    then (if all(.spec.versions[] | select(.served); .schema.openAPIV3Schema.properties.spec.properties | has("listed")) then "yes" else "no" end)
+    else "bad" end' 2>&1) || err=bad
+  case "$err" in
+    yes|no) echo "$err" ;;
+    *) echo "REFUSING: CRD $OIDC_CRD has no served version with spec.properties in its schema (unexpected shape); nothing was created" >&2; exit 1 ;;
+  esac
 }
 G=keycloak.ogen.krateo.io
 # The guard: every KeycloakUser and KeycloakUserConfiguration this run did not create (no label of ours) is recorded at
@@ -130,7 +141,8 @@ accept() {
   # authn lists every OIDCConfig it serves on the portal's login page unless spec.listed is false (authn >= 0.63.0).
   # Without the field this one exists only for the duration of the acceptance and is removed on any exit.
   local unlisted=0
-  if crd_declares_listed; then
+  local declared; declared=$(crd_declares_listed) || exit 1
+  if [ "$declared" = yes ]; then
     unlisted=1; LISTED_LINE="  listed: false"
   elif [ "${REQUIRE_UNLISTED:-0}" = 1 ]; then
     echo "REFUSING: REQUIRE_UNLISTED=1 and the CRD $OIDC_CRD does not declare spec.listed (needs authn-crds >= 0.63.0); nothing was created" >&2
