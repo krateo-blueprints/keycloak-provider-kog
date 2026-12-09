@@ -86,6 +86,8 @@ INSTALLV=$KOGV
 # reproduce the stuck binding, then helm upgrade to the chart above and check that it recovers by itself.
 if [ -n "${STUCK_FROM_REF:-}" ]; then
   INSTALLV=0.19.0-old
+  # The commit lives on the history of a merged pull request: make sure it is fetched, whatever the checkout fetched.
+  git -C "$DEMO/../.." cat-file -e "$STUCK_FROM_REF^{commit}" 2>/dev/null || git -C "$DEMO/../.." fetch -q origin "$STUCK_FROM_REF" || { fail "fetch $STUCK_FROM_REF"; exit 1; }
   mkdir -p $WK/oldchart && git -C "$DEMO/../.." archive "$STUCK_FROM_REF:helm/keycloak-config-kog" | tar -x -C $WK/oldchart \
     && sed -i "s/CHART_VERSION/$INSTALLV/g" $WK/oldchart/Chart.yaml && helm package $WK/oldchart -d $WK/pull > $WK/pkgold.log 2>&1 \
     || { fail "package the chart of $STUCK_FROM_REF"; cat $WK/pkgold.log; exit 1; }

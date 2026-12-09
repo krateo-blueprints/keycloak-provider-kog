@@ -49,7 +49,7 @@ jobs:
           - kog: local
             oasgen: "1.11.0"
             authn: "0.61.0"
-            stuck_from_ref: "d55483c"
+            stuck_from_ref: "d55483c3cc3ad13a1dbc173e987b4a7a1a5cf1c8"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
