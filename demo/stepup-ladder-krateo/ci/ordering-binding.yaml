@@ -1,0 +1,32 @@
+# CI only (ci/binding-e2e.sh, ci/rehearse.sh). The binding of the ordering arm and its Configuration. Applied BEFORE the realm, the client and the flow it names exist,
+# which is what a chart that declares all of them in one install does to the binding's first reconcile.
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientFlowBindingConfiguration
+metadata:
+  name: e2e-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: ordering-e2e-binding
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  configurationRef:
+    name: e2e-admin
+    namespace: krateo-system
+  realm: ordering-e2e
+  clientId: ordering-e2e-client
+  type: browser
+  flowAlias: ordering-e2e-browser

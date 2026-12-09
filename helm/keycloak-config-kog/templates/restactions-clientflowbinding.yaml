@@ -102,14 +102,20 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   api:
-    # The resolution stages carry NO continueOnError, so a hard failure truncates the chain before the mutation
-    # (retried on the next reconcile). A client or flow that does not exist yet resolves to an empty iterator and the
-    # invocation is a no-op that raises (see the filter); the observe keeps reporting bound:false, with the reason.
+    # EVERY stage before the write tolerates failure (continueOnError + errorKey), so the outcome is always decided by the
+    # FILTER below, which raises a message for anything but "both resolved and written": a realm, client or flow that
+    # does not exist yet (Keycloak answers 404 for all three) and a lookup that failed in any other way. The write is
+    # gated by the bind iterator, which emits nothing unless both resolved, so a failed lookup can never reach the PUT.
+    # A stage failing hard instead would return the stage's own status (404) as the call's, and rest-dynamic-controller
+    # treats a call's status differently by path; here the call is always an UPDATE (the observe never reports
+    # not-found), whose error is simply retried.
     - name: client
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
+      continueOnError: true
+      errorKey: clientError
     - name: flows
       dependsOn:
         name: client
@@ -118,6 +124,8 @@ spec:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
+      continueOnError: true
+      errorKey: flowsError
     - name: kclients
       dependsOn:
         name: flows
@@ -165,7 +173,10 @@ spec:
     | .flowAlias as $fa
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-    | if ($rivals | length) > 0 then error("KeycloakClient \($rivals[0]) also declares authenticationFlowBindingOverrides.\($t) for client \($cid): two writers on one key, remove it from the KeycloakClient")
+    | def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    if hard(.clientError) or hard(.flowsError)
+    then error("Keycloak lookup failed: nothing was written, the binding is retried")
+    elif ($rivals | length) > 0 then error("KeycloakClient \($rivals[0]) also declares authenticationFlowBindingOverrides.\($t) for client \($cid): two writers on one key, remove it from the KeycloakClient")
       elif $c == null then error("client \($cid) not found in realm \(.realm)")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \(.realm)")
       else {} end
