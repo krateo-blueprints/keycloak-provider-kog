@@ -179,6 +179,9 @@ version declares `spec.listed` (authn-crds >= 0.63.0, authn#186):
   the option WILL be visible on the login page for the duration of `accept`, as described above. Set
   `REQUIRE_UNLISTED=1` to turn this case into a refusal: `accept` exits non-zero before creating anything.
 
+If the CRD cannot be read (no permission, apiserver error, CRD absent) or has an unexpected shape, `accept`
+refuses before creating anything, whatever `REQUIRE_UNLISTED` says: failing to look is not the field being absent.
+
 The CI rehearsal runs one arm on authn and authn-crds 0.63.0 (asserting the read-back) and the others on 0.61.0
 (asserting the WARN path).
 
