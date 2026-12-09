@@ -1,0 +1,62 @@
+# CI only: runs ci/binding-probe.py against Keycloak from inside the cluster. It mounts the admin token as a volume
+# (kubelet), reads no Kubernetes API, and prints ids and aliases only. The two upper-case placeholders below are
+# substituted by ci/binding-e2e.sh.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stepup-binding-probe
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-binding-e2e
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: stepup-binding-e2e
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: probe
+          image: python:3.13-alpine
+          command:
+            - python3
+            - -I
+            - -u
+            - /probe/binding-probe.py
+            - PROBE_ARGS_PLACEHOLDER
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: KC_URL
+              value: KC_URL_PLACEHOLDER
+            - name: REALM
+              value: krateo
+            - name: CLIENT_ID
+              value: stepup-test
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: probe
+              mountPath: /probe
+              readOnly: true
+            - name: admin
+              mountPath: /secrets/admin
+              readOnly: true
+      volumes:
+        - name: probe
+          configMap:
+            name: stepup-binding-probe
+        - name: admin
+          secret:
+            secretName: keycloak-admin-token

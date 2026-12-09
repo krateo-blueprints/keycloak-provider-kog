@@ -34,11 +34,10 @@ components:
             {"browser": "<uuid>"}). Binding at the CLIENT level is the only safe way to
             scope step-up MFA to one client; the alternative — flipping the realm's global
             browserFlow — would force step-up on every login, including keystone/portal.
-            NOTE the value is Keycloak's server-generated flow UUID, not the flowAlias KOG
-            uses elsewhere. Take it from the KeycloakAuthenticationFlow CR's status.id,
-            which that RestDefinition already projects via additionalStatusFields. Having
-            rest-dynamic-controller resolve alias -> id instead was explored and deferred:
-            see krateo-blueprints/krateo-rest-dynamic-controller#30.
+            NOTE the value is Keycloak's server-generated flow UUID, not the flowAlias.
+            To bind a flow by its alias, declaratively and in one apply, use a
+            KeycloakClientFlowBinding (0.19.0) and leave the key out of this field: one writer
+            per key.
         name:
           type: string
         description:

@@ -85,6 +85,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakClientScopeProtocolMapper` | CRUD on `…/client-scopes/{clientScopeId}/protocol-mappers/models` (0.14.0) | natural key `name`; parent `realm` + `clientScopeId` (give the scope a fixed id with `KeycloakClientScope` `spec.id`) |
 | `KeycloakClientOptionalClientScope` | assign/unassign on `…/clients/{uuid}/optional-client-scopes/{scopeId}`, delegated to RESTActions (0.15.0) | natural key `realm` + `clientId` + `clientScope` (the human names; the UUIDs are resolved) |
 | `KeycloakClientEnablement` | findby, GET, PUT on `…/clients` (0.17.0) | natural key `clientId` under `realm`; adopt-only: never created, never deleted; the update writes `enabled` only |
+| `KeycloakClientFlowBinding` | bind/clear on `…/clients/{uuid}` (the one key of `authenticationFlowBindingOverrides`), delegated to RESTActions (0.19.0) | natural key `realm` + `clientId` + `type`; the flow is named by `flowAlias`, the UUIDs are resolved |
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 

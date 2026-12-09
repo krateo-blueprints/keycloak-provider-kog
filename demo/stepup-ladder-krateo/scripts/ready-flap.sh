@@ -11,7 +11,7 @@ set -euo pipefail
 NS="${NS:-krateo-system}"
 DURATION="${1:-180}"
 INTERVAL="${2:-2}"
-KINDS=keycloakauthenticationflow.keycloak.ogen.krateo.io,keycloakauthenticationexecution.keycloak.ogen.krateo.io,keycloakrequiredaction.keycloak.ogen.krateo.io,keycloakuser.keycloak.ogen.krateo.io,keycloakclient.keycloak.ogen.krateo.io
+KINDS=keycloakauthenticationflow.keycloak.ogen.krateo.io,keycloakauthenticationexecution.keycloak.ogen.krateo.io,keycloakrequiredaction.keycloak.ogen.krateo.io,keycloakuser.keycloak.ogen.krateo.io,keycloakclient.keycloak.ogen.krateo.io,keycloakclientflowbinding.keycloak.ogen.krateo.io
 SEL=app.kubernetes.io/part-of=stepup-ladder-krateo
 STATE=$(mktemp); trap 'rm -f "$STATE"' EXIT
 edit() {

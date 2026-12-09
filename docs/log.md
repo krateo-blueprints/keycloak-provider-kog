@@ -11,6 +11,24 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-09 — KeycloakClientFlowBinding, bind a flow to a client by alias (0.19.0, #110)
+
+**Why.** A client's flow override takes the flow's server-generated UUID, which a CR cannot reference, so binding a flow
+to a client needed two applies, and a flow recreated with a new UUID left the client pointing at a stale one.
+
+**What.** `KeycloakClientFlowBinding` (spec: `realm`, `clientId`, `type` browser|direct_grant, `flowAlias`), lifecycle
+delegated to three RESTActions like `KeycloakClientOptionalClientScope`: observe (resolve client by `clientId`, flow by
+alias, compare the client's override with the flow's id, compose `bound`, `clientUuid`, `flowId`, `currentFlowId`,
+`reason`), apply (PUT `/clients/{uuid}` with `clientId` and the one override key), delete (PUT the key empty, re-read, raise
+while it is still set). No get verb. The observe never reports not-found (a binding is a declaration, and a create that cannot be confirmed would also block its
+deletion), so the work is the update path: a missing client or flow composes `bound:false` with a reason, and the apply
+writes nothing and raises a message that names it.
+
+**Single writer.** The PUT body carries only that key, and Keycloak applies override keys one by one, so the write never
+reads or sends the rest of the client. `KeycloakClient` keeps its `authenticationFlowBindingOverrides` field for existing
+users (removing a spec field would break them); documented as one writer per key. The step-up demo moved to the new kind,
+its two-step apply is gone, and its rehearsal now builds the chart from the commit and runs `ci/binding-e2e.sh`.
+
 ## 2026-12-06 — `KeycloakUser` adopting a user that lacks firstName, lastName or email (#102)
 
 **Why.** Keycloak omits `firstName`, `lastName` and `email` from `GET /users/{id}` while they are unset.

@@ -1,7 +1,7 @@
 # The DEDICATED test client, never `portal`: overriding a client's browser flow changes sign-in for that client only.
 #
-# authenticationFlowBindingOverrides takes the flow's UUID, which Keycloak generates and a CR cannot reference, so
-# `run.sh apply` substitutes FLOW_ID_PLACEHOLDER with the flow CR's status.id when it applies this file.
+# This client declares NO authenticationFlowBindingOverrides: the flow is bound by 21-flow-binding.yaml
+# (KeycloakClientFlowBinding), by the flow's alias. One writer per Keycloak field.
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakClient
 metadata:
@@ -29,8 +29,6 @@ spec:
     - https://stepup-demo.invalid/callback
   attributes:
     pkce.code.challenge.method: S256
-  authenticationFlowBindingOverrides:
-    browser: FLOW_ID_PLACEHOLDER
   protocolMappers:
     - name: groups
       protocol: openid-connect

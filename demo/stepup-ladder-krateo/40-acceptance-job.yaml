@@ -62,7 +62,7 @@ spec:
             - name: OIDC_CONFIG
               value: stepup-demo
             - name: CR_PLURALS
-              value: keycloakrequiredactions,keycloakauthenticationflows,keycloakauthenticationexecutions,keycloakusers,keycloakclients
+              value: keycloakrequiredactions,keycloakauthenticationflows,keycloakauthenticationexecutions,keycloakusers,keycloakclients,keycloakclientflowbindings
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
