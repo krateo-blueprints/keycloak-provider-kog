@@ -22,7 +22,10 @@ spec:
     namespace: krateo-system
     key: secret
   redirectURI: https://stepup-demo.invalid/callback
-  # authn lists every OIDCConfig on the portal's login page; run.sh applies this one only for the acceptance.
+  # authn lists every OIDCConfig on the portal's login page; run.sh applies this one only for the acceptance and,
+  # where the CRD declares spec.listed (authn-crds >= 0.63.0), renders `listed: false` on the next line (hide only,
+  # not access control).
+  # LISTED_FIELD
   graphics:
     displayName: Step-up test client (not for sign-in)
     icon: key

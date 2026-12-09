@@ -13,6 +13,10 @@
 # WAIT               timeout of every wait on Ready or on a deletion. Default 10m: on oasgen-provider 0.98.0 a
 #                    client stayed not Ready about 2 min 29 s after one edit (about 7 s on 1.11.0), so no wait may
 #                    assume seconds. Override with e.g. WAIT=15m.
+# REQUIRE_UNLISTED   1: accept REFUSES (exit non-zero, nothing created) when the live OIDCConfig CRD does not declare
+#                    spec.listed (authn-crds < 0.63.0), instead of showing the option on the login page. Default: warn and go on.
+# ALLOW_UNCONTROLLED_STRATEGIES  1: accept the /strategies check passing without a positive control, when no other listed
+#                    OIDCConfig exists (the platform's own normally is one). Default 0: that case FAILS accept on the unlisted path.
 # NS                 namespace of the Krateo control plane, authn and keycloak-config-kog. Default: krateo-system
 #                    (the manifests name krateo-system; another namespace needs them edited).
 set -euo pipefail
@@ -32,7 +36,27 @@ need_url() {
 }
 subst() { # subst file: fill the placeholders on stdout
   sed -e "s|KEYCLOAK_URL_PLACEHOLDER|$KEYCLOAK_URL|g" -e "s|KC_INTERNAL_URL_PLACEHOLDER|$KC_INTERNAL_URL|g" \
-      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" "$1"
+      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" -e "s|^  # LISTED_FIELD\$|$LISTED_LINE|" -e "s|EXPECT_UNLISTED_PLACEHOLDER|$EXPECT_UNLISTED|" -e "s|EXPECTED_LISTED_PLACEHOLDER|${EXPECTED_LISTED:-}|" -e "s|ALLOW_UNCONTROLLED_PLACEHOLDER|${ALLOW_UNCONTROLLED_STRATEGIES:-0}|" "$1"
+}
+LISTED_LINE="  # spec.listed not rendered"
+EXPECT_UNLISTED=0
+OIDC_CRD=oidcconfigs.oidc.authn.krateo.io
+# Three-way: prints "yes" (every served version declares spec.listed), "no" (the CRD was read and a served version
+# lacks it: the apiserver would silently prune the field), and refuses (exit 1) if the CRD cannot be read or does not
+# have the expected shape: not being able to look is not the same as the field being absent.
+crd_declares_listed() {
+  local crd err ef; ef=$(mktemp)
+  if ! crd=$(kubectl get crd "$OIDC_CRD" -o json 2>"$ef"); then
+    echo "REFUSING: could not read CRD $OIDC_CRD: $(cat "$ef"); nothing was created" >&2; rm -f "$ef"; exit 1
+  fi
+  rm -f "$ef"
+  err=$(printf '%s' "$crd" | jq -r 'if ([.spec.versions[]? | select(.served)] | length > 0) and all(.spec.versions[] | select(.served); (.schema.openAPIV3Schema.properties.spec.properties | type) == "object")
+    then (if all(.spec.versions[] | select(.served); .schema.openAPIV3Schema.properties.spec.properties | has("listed")) then "yes" else "no" end)
+    else "bad" end' 2>&1) || err=bad
+  case "$err" in
+    yes|no) echo "$err" ;;
+    *) echo "REFUSING: CRD $OIDC_CRD has no served version with spec.properties in its schema (unexpected shape); nothing was created" >&2; exit 1 ;;
+  esac
 }
 G=keycloak.ogen.krateo.io
 # The guard: every KeycloakUser and KeycloakUserConfiguration this run did not create (no label of ours) is recorded at
@@ -117,10 +141,29 @@ apply() {
 accept() {
   need_url
   "${K[@]}" delete job -l "$LABEL,app.kubernetes.io/component=acceptance" --ignore-not-found --wait=true
-  # authn lists EVERY OIDCConfig it serves as a sign-in method on the portal's login page, so this one exists only for
-  # the duration of the acceptance and is removed on any exit.
+  # authn lists every OIDCConfig it serves on the portal's login page unless spec.listed is false (authn >= 0.63.0).
+  # Without the field this one exists only for the duration of the acceptance and is removed on any exit.
+  local unlisted=0
+  local declared; declared=$(crd_declares_listed) || exit 1
+  if [ "$declared" = yes ]; then
+    unlisted=1; EXPECT_UNLISTED=1; LISTED_LINE="  listed: false"
+  elif [ "${REQUIRE_UNLISTED:-0}" = 1 ]; then
+    echo "REFUSING: REQUIRE_UNLISTED=1 and the CRD $OIDC_CRD does not declare spec.listed (needs authn-crds >= 0.63.0); nothing was created" >&2
+    exit 1
+  else
+    echo "WARN: the CRD $OIDC_CRD does not declare spec.listed (needs authn-crds >= 0.63.0): the sign-in option WILL be visible on the portal login page for the duration of accept" >&2
+  fi
   trap '"${K[@]}" delete oidcconfig.oidc.authn.krateo.io -l "$LABEL" --ignore-not-found >/dev/null 2>&1' EXIT
   subst 30-oidcconfig.yaml | "${K[@]}" apply -f -
+  if [ "$unlisted" = 1 ]; then
+    local got; got=$("${K[@]}" get oidcconfig.oidc.authn.krateo.io stepup-demo -o jsonpath='{.spec.listed}')
+    [ "$got" = false ] || { echo "spec.listed read back as '${got}', not false: the option is visible" >&2; exit 1; }
+    echo "unlisted: spec.listed=false read back"
+  fi
+  # The positive control for the /strategies check: the names of the OIDCConfigs, other than ours, that authn must list
+  # (spec.listed absent or true). Names only. A control object is never created here: it would show a button.
+  EXPECTED_LISTED=$("${K[@]}" get oidcconfig.oidc.authn.krateo.io -o json | jq -r '[.items[] | select(.metadata.name != "stepup-demo") | select(.spec.listed != false) | .metadata.name] | join(",")') \
+    || { echo "REFUSING: could not list OIDCConfigs" >&2; exit 1; }
   subst 40-acceptance-job.yaml | "${K[@]}" apply -f -
   local rc=0
   for _ in $(seq 1 90); do

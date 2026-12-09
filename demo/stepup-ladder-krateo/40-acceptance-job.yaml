@@ -51,6 +51,14 @@ spec:
               value: stepup-browser
             - name: REDIRECT_URI
               value: https://stepup-demo.invalid/callback
+            # 1: the OIDCConfig was applied with spec.listed=false, so GET /strategies must not name it.
+            - name: EXPECT_UNLISTED
+              value: "EXPECT_UNLISTED_PLACEHOLDER"
+            # Names (comma separated) of the other OIDCConfigs authn must list: the positive control for that check.
+            - name: EXPECTED_LISTED
+              value: "EXPECTED_LISTED_PLACEHOLDER"
+            - name: ALLOW_UNCONTROLLED_STRATEGIES
+              value: "ALLOW_UNCONTROLLED_PLACEHOLDER"
             - name: OIDC_CONFIG
               value: stepup-demo
             - name: CR_PLURALS
