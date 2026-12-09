@@ -42,6 +42,10 @@ usage: check-version-move.sh --context CTX --kubeconfig FILE --snapshot FILE [--
   --namespace                namespace of the KOG custom resources (default: all namespaces)
   --since                    RFC3339 UTC time of the edit; events older than it are ignored by check 5
   --settle-seconds           gap between the two reads of checks 3 and 4 (default 60)
+  --rd-settle-timeout        how long check 3 waits for a not-Ready RestDefinition to become Ready=True on two
+                             consecutive reads (default 10m; 90, 90s, 10m or 1h). Deleting the last instance of a kind
+                             makes oasgen-provider retire a superseded served CRD version, by design (#1267)
+  --rd-poll-seconds          gap between reads while waiting (default 10)
   --chart                    chart to render for the expected set (default: the checkout this script is in, with
                              CHART_VERSION stamped; or an oci:// reference, rendered with --version)
   --values                   values file the release was installed with (kinds disabled there are not expected)
@@ -52,6 +56,7 @@ EOF
 }
 
 CTX="" KCFG="" EXPECT="" REL="keycloak-config-kog" HNS="krateo-system" NS="all" SINCE="" SETTLE=60
+RD_TIMEOUT_ARG="10m" RD_POLL=10
 CHART="" VALS="" OGNS="krateo-system" OGDEP="oasgen-provider" EXPECT_TAG="" SNAP="" VERIFY="" FORCE=0 REQ=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,6 +68,8 @@ while [ $# -gt 0 ]; do
     --namespace) NS="${2:-}"; shift 2 ;;
     --since) SINCE="${2:-}"; shift 2 ;;
     --settle-seconds) SETTLE="${2:-}"; shift 2 ;;
+    --rd-settle-timeout) RD_TIMEOUT_ARG="${2:-}"; shift 2 ;;
+    --rd-poll-seconds) RD_POLL="${2:-}"; shift 2 ;;
     --chart) CHART="${2:-}"; shift 2 ;;
     --values) VALS="${2:-}"; shift 2 ;;
     --oasgen-namespace) OGNS="${2:-}"; shift 2 ;;
@@ -82,6 +89,14 @@ bad() { echo "$1" >&2; usage >&2; echo "RESULT: REFUSED (exit 2)"; exit 2; }
 [ -z "$SNAP" ] || [ -z "$VERIFY" ] || bad "--snapshot and --verify are separate runs"
 [ -f "$KCFG" ] || bad "kubeconfig not found: $KCFG"
 case "$SETTLE" in ''|*[!0-9]*) bad "--settle-seconds must be a number" ;; esac
+case "$RD_POLL" in ''|*[!0-9]*) bad "--rd-poll-seconds must be a number" ;; esac
+[[ "$RD_TIMEOUT_ARG" =~ ^[0-9]+[smh]?$ ]] || bad "--rd-settle-timeout must look like 90, 90s, 10m or 1h"
+case "$RD_TIMEOUT_ARG" in
+  *s) RD_TIMEOUT=${RD_TIMEOUT_ARG%s} ;;
+  *m) RD_TIMEOUT=$(( ${RD_TIMEOUT_ARG%m} * 60 )) ;;
+  *h) RD_TIMEOUT=$(( ${RD_TIMEOUT_ARG%h} * 3600 )) ;;
+  *) RD_TIMEOUT=$RD_TIMEOUT_ARG ;;
+esac
 RFC='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 if [ -n "$SINCE" ] && ! [[ "$SINCE" =~ $RFC ]]; then bad "--since must look like 2026-12-08T06:00:00Z"; fi
 for t in kubectl helm jq python3; do command -v "$t" >/dev/null || bad "missing tool: $t"; done
@@ -346,21 +361,127 @@ T2=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 read_rds "$WORK/rd2.json"; collect_crs "$WORK/cr2" "$WORK/kinds.tsv"
 
 echo "--- 3. RestDefinitions Ready on two reads ${SETTLE}s apart"
-note "RestDefinitions carry no observedGeneration, so Ready=True alone cannot show the controller saw the latest spec; two reads apart must both be Ready"
+note "RestDefinitions carry no observedGeneration, so Ready=True alone cannot show the controller saw the latest spec; two reads apart must both be Ready (a not-Ready RestDefinition is waited for, see --rd-settle-timeout)"
 if [ ! -s "$WORK/rd1.json" ] || [ ! -s "$WORK/rd2.json" ]; then
   refuse "RestDefinitions could not be listed: $(head -c 200 "$WORK/rd.err")"
 else
-  BAD=0
-  while IFS=$'\t' read -r rd kind; do
-    LINE=""
-    for r in rd1 rd2; do
-      S=$(jq -r --arg n "$rd" '[.items[]|select(.metadata.name==$n)]|if length==0 then "absent" else (.[0].status.conditions // [] | map(select(.type=="Ready"))|if length==0 then "no-Ready-condition" else .[0].status end) end' "$WORK/$r.json")
-      LINE="$LINE $r=$S"; [ "$S" = "True" ] || BAD=$((BAD+1))
+  # A RestDefinition goes Ready=False/Creating for a while after the last instance of a kind is deleted: oasgen-provider
+  # then retires a superseded served CRD version (by design, oasgen-provider#1267). A not-Ready sample is therefore not
+  # a failure by itself: poll until Ready=True holds on two consecutive reads, bounded by --rd-settle-timeout.
+  mkdir -p "$WORK/rdw"
+  rd_state() { # name file -> status US reason US message (US = 0x1f) (message flattened and cut to 200 chars)
+    jq -r --arg n "$1" '[.items[]|select(.metadata.name==$n)]
+      | if length==0 then "absent\u001f\u001f"
+        else (.[0].status.conditions // [] | map(select(.type=="Ready"))
+              | if length==0 then "no-Ready-condition\u001f\u001f"
+                else .[0] | "\(.status)\u001f\(.reason // "")\u001f\((.message // "")|gsub("[\\n\\t]";" ")|.[0:200])" end) end' "$2"
+  }
+  # LABELS for the not-Ready windows oasgen-provider reports. Every one of them is self-resolving, so the label never
+  # changes the verdict: a RestDefinition that does not settle within --rd-settle-timeout FAILs whatever its message.
+  # Each row is a stable message prefix (up to the first format verb) and its label. The strings are the observeDrift
+  # call sites of oasgen-provider 1.11.0, go/oasgen-provider/internal/controllers/restdefinition/restdefinition.go.
+  # No oasgen-provider test pins them yet (oasgen-provider#1267 asks for that), so an upstream reword shows up here as
+  # "unrecognised", not as a failure. The two RBAC rows are repaired by Update (syncAuthSecretRBAC, syncSecretRefRBAC).
+  RD_LABELS=(
+    "the OpenAPI document changed; regenerating the CRD|OpenAPI document changed, CRD regenerating"
+    "spec.resource changed; regenerating the CRD|spec.resource changed, CRD regenerating"
+    "the provider that generated this CRD has been upgraded; regenerating the CRD|oasgen-provider upgraded, CRD regenerating"
+    "the Configuration's authentication secret references changed; redeploying the controller|auth secret references changed, controller redeploying"
+    "the secretRef resolvers of this kind's instances reference a different|secretRef resolvers changed, RBAC reprovisioning"
+    "retiring served CRD versions that are no longer declared|retiring served versions (oasgen prune, by design)"
+    "the rendered resources changed; redeploying|rendered resources changed, redeploying"
+    "the deployed resources drifted from the render; redeploying|deployed resources drifted, redeploying"
+    "the auth-secret RBAC |auth-secret RBAC reprovisioning"
+    "the secretRef RBAC |secretRef RBAC reprovisioning"
+  )
+  rd_label() { # message -> known label, or nothing
+    local row
+    for row in "${RD_LABELS[@]}"; do
+      if [[ "$1" == "${row%%|*}"* ]]; then echo "${row#*|}"; return; fi
     done
-    case "$LINE" in *=True*=True) ;; *) echo "              $rd ($kind):$LINE" ;; esac
-  done < <(jq -r '.[]|[.rd,.kind]|@tsv' "$WORK/expected.json")
-  if [ "$BAD" -eq 0 ]; then pass "all $NRD expected RestDefinitions Ready=True on both reads"
-  else fail "$BAD RestDefinition reads were not Ready=True (of $((NRD*2)))"; fi
+  }
+  rd_class() { # status reason message
+    local l
+    if [ "$1" = "True" ]; then echo "Ready=True"; return; fi
+    l=$(rd_label "$3")
+    if [ -n "$l" ]; then echo "$l"; else echo "not Ready: ${2:-$1}${3:+: $3}"; fi
+  }
+  # eval_rds FILE: records transitions of every expected RD that was ever not Ready; sets NOTREADY to the count of
+  # expected RDs not Ready=True in FILE
+  eval_rds() {
+    local f="$1" rd kind st re msg sig now cls
+    NOTREADY=0; now=$(date +%s)
+    while IFS=$'\t' read -r rd kind; do
+      IFS=$'\x1f' read -r st re msg < <(rd_state "$rd" "$f")
+      if [ "$st" != "True" ]; then NOTREADY=$((NOTREADY+1)); [ -f "$WORK/rdw/$rd.first" ] || echo "$now" >"$WORK/rdw/$rd.first"; fi
+      [ -f "$WORK/rdw/$rd.first" ] || continue
+      if [ "$st" != "True" ]; then
+        cls=$(rd_label "$msg")
+        if [ -n "$cls" ]; then echo "$cls" >"$WORK/rdw/$rd.label"
+        elif [ -n "$msg" ] && { [ ! -f "$WORK/rdw/$rd.label" ] || [[ "$(cat "$WORK/rdw/$rd.label")" == unrecognised* ]]; }; then
+          echo "unrecognised: $msg" >"$WORK/rdw/$rd.label"
+        fi
+      fi
+      [ "$st" = "True" ] && [ ! -f "$WORK/rdw/$rd.end" ] && echo "$now" >"$WORK/rdw/$rd.end"
+      [ "$st" != "True" ] && rm -f "$WORK/rdw/$rd.end"
+      sig="$st|$re|$msg"
+      if [ "$sig" != "$(cat "$WORK/rdw/$rd.sig" 2>/dev/null)" ]; then
+        printf '%s' "$sig" >"$WORK/rdw/$rd.sig"
+        cls=$(rd_class "$st" "$re" "$msg")
+        echo "              $(date -u +%H:%M:%SZ) $rd ($kind): $cls"
+        printf '%s\x1f%s\x1f%s\n' "$st" "$re" "$msg" >"$WORK/rdw/$rd.last"
+      fi
+    done < <(jq -r '.[]|[.rd,.kind]|@tsv' "$WORK/expected.json")
+  }
+  # the two reads taken above: the second one is the state at the start of the wait
+  eval_rds "$WORK/rd1.json"; N1=$NOTREADY
+  eval_rds "$WORK/rd2.json"; N2=$NOTREADY
+  if [ "$N1" -eq 0 ] && [ "$N2" -eq 0 ]; then CONSEC=2; elif [ "$N2" -eq 0 ]; then CONSEC=1; else CONSEC=0; fi
+  DEADLINE=$(( $(date +%s) + RD_TIMEOUT )); TIMEDOUT=0; UNREADABLE=0
+  if [ "$CONSEC" -lt 2 ]; then
+    note "not every RestDefinition was Ready=True on both reads; waiting up to ${RD_TIMEOUT}s (--rd-settle-timeout) for Ready=True on two consecutive reads (oasgen-provider regenerates, redeploys or prunes by design, oasgen-provider#1267)"
+  fi
+  while [ "$CONSEC" -lt 2 ]; do
+    if [ "$CONSEC" -eq 1 ]; then sleep "$SETTLE"; else sleep "$RD_POLL"; fi
+    read_rds "$WORK/rd3.json"
+    if [ ! -s "$WORK/rd3.json" ]; then
+      UNREADABLE=1; CONSEC=0
+    else
+      UNREADABLE=0; eval_rds "$WORK/rd3.json"; cp "$WORK/rd3.json" "$WORK/rd2.json"
+      if [ "$NOTREADY" -eq 0 ]; then CONSEC=$((CONSEC+1)); else CONSEC=0; fi
+    fi
+    # at the deadline with one good read in hand, take the confirmation read anyway (one more --settle-seconds, bounded)
+    if [ "$CONSEC" -eq 0 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then TIMEDOUT=1; break; fi
+  done
+  if [ "$TIMEDOUT" -eq 1 ] && [ "$UNREADABLE" -eq 1 ]; then
+    refuse "RestDefinitions could not be listed while waiting for them to settle: $(head -c 200 "$WORK/rd.err")"
+  elif [ "$TIMEDOUT" -eq 1 ]; then
+    NTO=0
+    for f in "$WORK"/rdw/*.first; do
+      [ -e "$f" ] || continue
+      rd=$(basename "$f" .first)
+      [ -f "$WORK/rdw/$rd.end" ] && continue
+      NTO=$((NTO+1))
+      IFS=$'\x1f' read -r st re msg <"$WORK/rdw/$rd.last"
+      fail "RestDefinition $rd did not settle within ${RD_TIMEOUT}s: last seen $(rd_class "$st" "$re" "$msg") (label: $(cat "$WORK/rdw/$rd.label" 2>/dev/null || echo "none, no message"))"
+    done
+    [ "$NTO" -gt 0 ] || fail "RestDefinitions were Ready=True at the deadline but not confirmed on a second read"
+  else
+    pass "all $NRD expected RestDefinitions Ready=True on two consecutive reads (final confirmation ${SETTLE}s after the previous read)"
+  fi
+  WINDOWS=""
+  for f in "$WORK"/rdw/*.first; do
+    [ -e "$f" ] || continue
+    rd=$(basename "$f" .first)
+    lab=$(cat "$WORK/rdw/$rd.label" 2>/dev/null || echo "not Ready without a message")
+    if [ -f "$WORK/rdw/$rd.end" ]; then WINDOWS="$WINDOWS
+              INFO: $rd was not Ready for $(( $(cat "$WORK/rdw/$rd.end") - $(cat "$f") ))s: $lab"
+    else WINDOWS="$WINDOWS
+              INFO: $rd had not settled: $lab"; fi
+  done
+  if [ -n "$WINDOWS" ]; then
+    note "INFO: RestDefinitions that were not Ready during this check (first seen not Ready to Ready=True); the labels name oasgen-provider's own drift windows and do not change the verdict (oasgen-provider#1267):$WINDOWS"
+  fi
 fi
 
 echo "--- 4. findby-kind custom resources Ready with identifier set, two reads"

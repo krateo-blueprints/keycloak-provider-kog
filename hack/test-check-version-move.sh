@@ -28,7 +28,13 @@ case "$1 $2" in
   "get ns")        cat "$FX/uid.txt"; exit 0 ;;
   "get crd")       cat "$FX/crd.json"; exit 0 ;;
   "get events")    cat "$FX/events.json"; exit 0 ;;
-  "get restdefinitions.ogen.krateo.io") cat "$FX/rd.json"; exit 0 ;;
+  "get restdefinitions.ogen.krateo.io")
+    # numbered reads: rd.N.json when present (N counts the listings so far), else rd.last.json, else rd.json
+    n=$(( $(cat "$FX/rd.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FX/rd.count"
+    if [ -f "$FX/rd.$n.json" ]; then cat "$FX/rd.$n.json"
+    elif [ -f "$FX/rd.last.json" ]; then cat "$FX/rd.last.json"
+    else cat "$FX/rd.json"; fi
+    exit 0 ;;
   "get deploy")
     if [ "$3" = "oasgen-provider" ]; then cat "$FX/oasgen.json"; else cat "$FX/ctl.json"; fi; exit 0 ;;
 esac
@@ -204,6 +210,98 @@ echo "case (e): spec contents are never printed or stored"
 rc=$(run "$work/e.out" "$work/e.err" "${COMMON[@]}" --verify "$work/a.json")
 leakcheck "(e)" "$work"/e.out "$work"/e.err "$work"/a.json "$work"/a.snap.out "$work"/a.snap.err
 check "the fixture does carry the string in a spec (the assertion can fail)" $(grep -q "$SPECMAIL" "$work/fx/a1/cr-KeycloakUser.json" && echo 0 || echo 1)
+
+# rdset FILE STATUS REASON MESSAGE: the fixture's rd.json with the user RestDefinition's Ready condition replaced
+rdset() {
+  jq --arg s "$2" --arg r "$3" --arg m "$4" \
+    '(.items[]|select(.metadata.name=="keycloak-config-kog-user")|.status.conditions) = [{"type":"Ready","status":$s,"reason":$r,"message":$m}]' \
+    "$work/fx/a1/rd.json" > "$1"
+}
+PRUNEMSG="retiring served CRD versions that are no longer declared: [v1alpha1]"
+
+# ---- (f) an RD is Creating with the oasgen prune message for two reads, then Ready -> PASS plus the info line
+echo "case (f): RestDefinition in the served-version prune window settles"
+mkfx "$work/fx/f" "$OLDID1"; FX="$work/fx/f"
+rdset "$FX/rd.1.json" False Creating "$PRUNEMSG"
+rdset "$FX/rd.2.json" False Creating "$PRUNEMSG"
+# reads 3 and 4 (polls) still Creating, then rd.last.json (Ready) serves every later read
+rdset "$FX/rd.3.json" False Creating "$PRUNEMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.last.json"
+rc=$(run "$work/f.out" "$work/f.err" "${COMMON[@]}" --rd-poll-seconds 0 --rd-settle-timeout 30s --verify "$work/a.json")
+check "verify exits 3, as case (a): only the pagination arm is not exercised (got $rc)" $([ "$rc" = 3 ] && echo 0 || echo 1)
+check "check 3 PASSes" $(grep -q '^PASS          all 2 expected RestDefinitions Ready=True on two consecutive reads' "$work/f.out" && echo 0 || echo 1)
+check "the transition is classified as the oasgen prune" $(grep -q 'keycloak-config-kog-user (KeycloakUser): retiring served versions (oasgen prune, by design)' "$work/f.out" && echo 0 || echo 1)
+check "the transition back to Ready=True is printed" $(grep -q 'keycloak-config-kog-user (KeycloakUser): Ready=True' "$work/f.out" && echo 0 || echo 1)
+check "the informational line names the RD, a duration and the label" $(grep -Eq 'INFO: keycloak-config-kog-user was not Ready for [0-9]+s: retiring served versions \(oasgen prune, by design\)' "$work/f.out" && echo 0 || echo 1)
+check "no FAIL line" $(! grep -q '^FAIL' "$work/f.out" && echo 0 || echo 1)
+leakcheck "(f)" "$work"/f.out "$work"/f.err
+echo "--- case (f) check 3 output"; sed -n '/^--- 3\./,/^--- 4\./p' "$work/f.out" | sed '$d'
+
+# ---- (g) an RD stays Creating with a different message -> FAIL after the short timeout
+echo "case (g): RestDefinition stays Creating with another message"
+mkfx "$work/fx/g" "$OLDID1"; FX="$work/fx/g"
+rdset "$FX/rd.last.json" False Creating "the generated CRD is applied but the apiserver is not serving KeycloakUser yet"
+rc=$(run "$work/g.out" "$work/g.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-settle-timeout 3s --verify "$work/a.json")
+check "verify exits 1 (got $rc)" $([ "$rc" = 1 ] && echo 0 || echo 1)
+check "FAIL names the reason and message and says it did not settle" $(grep -q '^FAIL          RestDefinition keycloak-config-kog-user did not settle within 3s: last seen not Ready: Creating: the generated CRD' "$work/g.out" && echo 0 || echo 1)
+check "the label is unrecognised, with the message" $(grep -q 'label: unrecognised: the generated CRD' "$work/g.out" && echo 0 || echo 1)
+echo "--- case (g) check 3 output"; sed -n '/^--- 3\./,/^--- 4\./p' "$work/g.out" | sed '$d'
+
+# rdsetall FILE STATUS REASON MESSAGE: the same for every RestDefinition
+rdsetall() {
+  jq --arg s "$2" --arg r "$3" --arg m "$4" \
+    '(.items[]|.status.conditions) = [{"type":"Ready","status":$s,"reason":$r,"message":$m}]' "$work/fx/a1/rd.json" > "$1"
+}
+UPGMSG="the provider that generated this CRD has been upgraded; regenerating the CRD"
+RBACMSG='the secretRef RBAC "keycloak-config-kog-user-secretref" is missing in namespace(s) demo, so the controller cannot read the Secrets its resolvers name; reprovisioning'
+
+# ---- (h) every RD reports the provider-upgrade window for two reads, then Ready -> PASS plus info lines
+echo "case (h): provider upgrade window on every RestDefinition settles"
+mkfx "$work/fx/h" "$OLDID1"; FX="$work/fx/h"
+rdsetall "$FX/rd.1.json" False Creating "$UPGMSG"; rdsetall "$FX/rd.2.json" False Creating "$UPGMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.last.json"
+rc=$(run "$work/h.out" "$work/h.err" "${COMMON[@]}" --rd-poll-seconds 0 --rd-settle-timeout 30s --verify "$work/a.json")
+check "verify exits 3 (got $rc)" $([ "$rc" = 3 ] && echo 0 || echo 1)
+check "check 3 PASSes" $(grep -q '^PASS          all 2 expected RestDefinitions Ready=True on two consecutive' "$work/h.out" && echo 0 || echo 1)
+check "both RDs get an INFO line with the upgrade label" $([ "$(grep -c 'INFO: .* was not Ready for [0-9]*s: oasgen-provider upgraded, CRD regenerating' "$work/h.out")" = 2 ] && echo 0 || echo 1)
+check "no FAIL line" $(! grep -q '^FAIL' "$work/h.out" && echo 0 || echo 1)
+
+# ---- (i) the secretRef RBAC window persists -> FAIL as did not settle, with the label
+echo "case (i): secretRef RBAC reprovisioning that never settles"
+mkfx "$work/fx/i" "$OLDID1"; FX="$work/fx/i"
+rdset "$FX/rd.last.json" False Creating "$RBACMSG"
+rc=$(run "$work/i.out" "$work/i.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-settle-timeout 3s --verify "$work/a.json")
+check "verify exits 1 (got $rc)" $([ "$rc" = 1 ] && echo 0 || echo 1)
+check "FAIL says did not settle, with the label" $(grep -q '^FAIL          RestDefinition keycloak-config-kog-user did not settle within 3s: .*(label: secretRef RBAC reprovisioning)' "$work/i.out" && echo 0 || echo 1)
+echo "--- case (i) check 3 output"; sed -n '/^--- 3\./,/^--- 4\./p' "$work/i.out" | sed '$d' | tail -3
+
+# ---- (j) the same window settles -> PASS plus info
+echo "case (j): secretRef RBAC reprovisioning that settles"
+mkfx "$work/fx/j" "$OLDID1"; FX="$work/fx/j"
+rdset "$FX/rd.1.json" False Creating "$RBACMSG"; rdset "$FX/rd.2.json" False Creating "$RBACMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.last.json"
+rc=$(run "$work/j.out" "$work/j.err" "${COMMON[@]}" --rd-poll-seconds 0 --rd-settle-timeout 30s --verify "$work/a.json")
+check "verify exits 3 (got $rc)" $([ "$rc" = 3 ] && echo 0 || echo 1)
+check "check 3 PASSes with the RBAC label in an INFO line" $(grep -q '^PASS          all 2' "$work/j.out" && grep -q 'INFO: keycloak-config-kog-user was not Ready for [0-9]*s: secretRef RBAC reprovisioning' "$work/j.out" && echo 0 || echo 1)
+
+# ---- (k) Ready on the last poll before the deadline: the confirmation read is still taken
+echo "case (k): Ready on the last poll before the deadline, confirmed"
+mkfx "$work/fx/k" "$OLDID1"; FX="$work/fx/k"
+rdset "$FX/rd.1.json" False Creating "$PRUNEMSG"; rdset "$FX/rd.2.json" False Creating "$PRUNEMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.last.json"
+rc=$(run "$work/k.out" "$work/k.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-settle-timeout 1s --verify "$work/a.json")
+check "verify exits 3 (got $rc)" $([ "$rc" = 3 ] && echo 0 || echo 1)
+check "check 3 has a PASS verdict" $(grep -q '^PASS          all 2 expected RestDefinitions Ready=True on two consecutive' "$work/k.out" && echo 0 || echo 1)
+
+# ---- (l) Ready on the last poll, not Ready again on the confirmation read: a FAIL verdict, never none
+echo "case (l): Ready on the last poll before the deadline, not confirmed"
+mkfx "$work/fx/l" "$OLDID1"; FX="$work/fx/l"
+rdset "$FX/rd.1.json" False Creating "$PRUNEMSG"; rdset "$FX/rd.2.json" False Creating "$PRUNEMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.3.json"
+rdset "$FX/rd.last.json" False Creating "$PRUNEMSG"
+rc=$(run "$work/l.out" "$work/l.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-settle-timeout 1s --verify "$work/a.json")
+check "verify exits 1 (got $rc)" $([ "$rc" = 1 ] && echo 0 || echo 1)
+check "check 3 has a FAIL verdict" $(grep -q '^FAIL          RestDefinition keycloak-config-kog-user did not settle' "$work/l.out" && echo 0 || echo 1)
 
 echo
 if [ "$fails" -eq 0 ]; then echo "test-check-version-move: all cases passed"; else echo "test-check-version-move: $fails assertion(s) failed"; exit 1; fi

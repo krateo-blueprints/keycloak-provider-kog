@@ -130,6 +130,26 @@ hack/check-version-move.sh --context CTX --kubeconfig FILE \
 
 Pass `--values FILE` with the values the release was installed with, so kinds you disabled are not expected.
 
+Check 3 reads every RestDefinition's Ready condition twice, `--settle-seconds` apart. A not-Ready sample is not a
+failure by itself: after the last instance of a kind is deleted, oasgen-provider retires a superseded served CRD
+version, and the RestDefinition reports `Ready=False`, reason `Creating`, message `retiring served CRD versions that
+are no longer declared: [...]` for a minute or two, then returns to `True`. This is by design
+([oasgen-provider#1267](https://github.com/krateo-platformops/oasgen-provider/issues/1267)); the documented consumer
+contract is to wait for Ready to settle and to read the message to tell this window from a real create. The check
+therefore polls (every `--rd-poll-seconds`, default 10) until every RestDefinition is `Ready=True` on two consecutive
+reads, the final confirmation `--settle-seconds` after the previous read, bounded by `--rd-settle-timeout` (default
+`10m`; `90`, `90s`, `10m` or `1h`). It prints each RestDefinition's transitions with a UTC time (message cut to 200 characters) and labels the window when
+the message starts with one of the ten `observeDrift` messages of oasgen-provider 1.11.0 (OpenAPI document or
+`spec.resource` changed, provider upgraded, authentication or secretRef references changed, rendered or deployed
+resources drifted, retiring served CRD versions, auth-secret or secretRef RBAC reprovisioning). All of them resolve
+on their own, so the label never changes the verdict: the check PASSes when everything settled in time, with an `INFO`
+line per RestDefinition naming its label and how long it was not Ready, and FAILs for any RestDefinition that has not
+settled by the timeout, whatever its message. A message that matches none of the ten is labelled `unrecognised` and
+printed in full. Those messages are not pinned by a test in oasgen-provider yet
+([oasgen-provider#1267](https://github.com/krateo-platformops/oasgen-provider/issues/1267) asks for that; source:
+`go/oasgen-provider/internal/controllers/restdefinition/restdefinition.go` at 1.11.0), so an upstream reword shows up
+here as `unrecognised`, not as a failure.
+
 Take a snapshot BEFORE the edit and verify against it after, because "everything is Ready afterwards" cannot see an
 object that disappeared:
 
