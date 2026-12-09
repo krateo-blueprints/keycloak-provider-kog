@@ -5,7 +5,7 @@
 {{- /*
 What each RESTAction-delegated kind needs beyond its RestDefinition and RESTActions, so nobody
 applies it by hand. The delegated kinds are KeycloakAuthenticationExecution (four RESTActions:
-observe/create/update/delete), KeycloakServiceAccountRoleMapping and KeycloakClientOptionalClientScope
+observe/create/update/delete), KeycloakServiceAccountRoleMapping and KeycloakClientOptionalClientScope and KeycloakClientFlowBinding
 (three each: observe/apply/delete).
 For every enabled one:
 
@@ -30,6 +30,9 @@ keeps them.
 {{- end }}
 {{- if $kogRD.clientoptionalclientscope.enabled }}
 {{- $delegated = append $delegated (dict "key" "clientoptionalclientscope" "kind" $kogRD.clientoptionalclientscope.kind "actions" (list "observe" "apply" "delete")) }}
+{{- end }}
+{{- if $kogRD.clientflowbinding.enabled }}
+{{- $delegated = append $delegated (dict "key" "clientflowbinding" "kind" $kogRD.clientflowbinding.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}
 {{- if and $delegated (ne (toString $ei.enabled) "false") }}
 {{- $group := $ei.group | default "krateo:rdc" }}

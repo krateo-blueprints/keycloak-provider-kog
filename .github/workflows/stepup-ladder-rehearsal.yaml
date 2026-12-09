@@ -1,21 +1,23 @@
 name: stepup-ladder-rehearsal
 
-# Rehearses demo/stepup-ladder-krateo on a throwaway kind cluster, at two version pairings:
-#   a) keycloak-config-kog 0.16.0 + oasgen-provider / rest-dynamic-controller 0.98.0
-#   b) keycloak-config-kog 0.17.2 + oasgen-provider / rest-dynamic-controller 1.11.0
-#   c) keycloak-config-kog 0.17.2 + oasgen-provider / rest-dynamic-controller 0.98.0 (the pairing while demo's oasgen
-#      override stays at 0.98.0 and the KOG moves on)
-#   d) as b) with authn and authn-crds 0.63.0: the OIDCConfig is applied with spec.listed=false and read back
-# a) to c) run authn 0.61.0, whose CRD lacks spec.listed (the WARN path); d) the unlisted path. All with
-# krateo-keycloak-realm 0.7.5, snowplow 1.12.90 and Keycloak 26.6.3 (the keycloak chart
-# 0.4.2's default). No secrets: Keycloak runs in the cluster and every credential is generated inside it.
-# The job fails only if the stack or a CR does not settle, or an acceptance check fails. A Ready flap under edit
-# is recorded in the uploaded artifact, never a failure.
+# Rehearses demo/stepup-ladder-krateo on a throwaway kind cluster with keycloak-config-kog BUILT FROM THIS COMMIT
+# (the demo binds its flow with KeycloakClientFlowBinding, which no published chart ships yet), on
+# oasgen-provider / rest-dynamic-controller 1.11.0 (the chart's floor), at two authn versions:
+#   a) authn and authn-crds 0.61.0, whose CRD lacks spec.listed (the WARN path)
+#   b) authn and authn-crds 0.63.0: the OIDCConfig is applied with spec.listed=false and read back
+# All with krateo-keycloak-realm 0.7.5, snowplow 1.12.90 and Keycloak 26.6.3 (the keycloak chart 0.4.2's default).
+# After the demo's own acceptance, ci/binding-e2e.sh exercises KeycloakClientFlowBinding against the live Keycloak:
+# bound by alias, a client edit leaves the override, a missing alias or client is not Ready, a lost and recreated flow
+# is re-bound, deleting the binding clears only its key. No secrets: Keycloak runs in the cluster and every credential
+# is generated inside it.
+# The job fails only if the stack or a CR does not settle, or an acceptance or e2e check fails. A Ready flap under
+# edit is recorded in the uploaded artifact, never a failure.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - "demo/stepup-ladder-krateo/**"
+      - "helm/keycloak-config-kog/**"
       - ".github/workflows/stepup-ladder-rehearsal.yaml"
 
 permissions:
@@ -30,16 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kog: "0.16.0"
-            oasgen: "0.98.0"
-            authn: "0.61.0"
-          - kog: "0.17.2"
-            oasgen: "0.98.0"
-            authn: "0.61.0"
-          - kog: "0.17.2"
+          - kog: local
             oasgen: "1.11.0"
             authn: "0.61.0"
-          - kog: "0.17.2"
+          - kog: local
             oasgen: "1.11.0"
             authn: "0.63.0"
     steps:
@@ -69,6 +65,8 @@ jobs:
             echo "### kog ${{ matrix.kog }} + oasgen ${{ matrix.oasgen }} + authn ${{ matrix.authn }}"
             echo '```'
             grep -hE '^CHECK |^RESULT |id_token claims|authn step-up groups|issuer base' "$OUT/accept.log" 2>/dev/null || echo "no acceptance log"
+            echo '--- KeycloakClientFlowBinding e2e'
+            grep -hE '^E2E ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
             echo '--- Ready flap under edit'
             cat "$OUT/flap-summary.txt" 2>/dev/null || echo "no flap log"
             echo '```'

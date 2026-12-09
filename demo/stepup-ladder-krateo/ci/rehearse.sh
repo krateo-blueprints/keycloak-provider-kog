@@ -2,9 +2,10 @@
 # CI rehearsal of the step-up ladder demo on a throwaway kind cluster: installs the stack at the versions below,
 # then runs the demo's own run.sh (apply, accept), the Ready-flap log, a second accept, and cleanup.
 #
-#   KOG_VERSION=0.16.0 OASGEN_VERSION=0.98.0 ./ci/rehearse.sh
+#   KOG_VERSION=local OASGEN_VERSION=1.11.0 ./ci/rehearse.sh
 #
-# Env: KOG_VERSION, OASGEN_VERSION (required); REALM_VERSION (0.7.5), SNOWPLOW_VERSION (1.12.90), AUTHN_VERSION
+# Env: KOG_VERSION (a published chart version, or `local` to package helm/keycloak-config-kog of this checkout as
+# 0.19.0-ci: the demo needs KeycloakClientFlowBinding, which no published chart ships yet), OASGEN_VERSION (required); REALM_VERSION (0.7.5), SNOWPLOW_VERSION (1.12.90), AUTHN_VERSION
 # (0.61.0; >= 0.63.0 exercises spec.listed), KC_CHART_VERSION (0.4.2: Keycloak is that chart's default image), OUT (artifact dir, ./out).
 # Needs kind, kubectl, helm, jq, openssl, docker. Every credential is generated inside the cluster and piped into a
 # Secret; nothing here prints or stores one.
@@ -67,7 +68,14 @@ P=oci://ghcr.io/krateo-platformops/charts
 pull $P/oasgen-provider-crds $OASGENV; pull $P/oasgen-provider $OASGENV
 pull $P/authn-crds $AUTHNV; pull $P/authn $AUTHNV
 pull $P/snowplow-crds $SNOWV; pull $P/snowplow $SNOWV
-pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $KOGV
+if [ "$KOGV" = local ]; then
+  KOGV=0.19.0-ci
+  cp -r "$DEMO/../../helm/keycloak-config-kog" $WK/kogsrc && sed -i "s/CHART_VERSION/$KOGV/g" $WK/kogsrc/Chart.yaml \
+    && helm package $WK/kogsrc -d $WK/pull > $WK/pkg.log 2>&1 || { fail "package the local chart"; cat $WK/pkg.log; exit 1; }
+  echo "keycloak-config-kog $KOGV packaged from the checkout (helm/keycloak-config-kog)" | tee -a $OUT/versions.txt
+else
+  pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $KOGV
+fi
 pull oci://ghcr.io/krateo-blueprints/charts/krateo-keycloak-realm $REALMV
 pull oci://ghcr.io/krateo-blueprints/charts/keycloak-operator $KCCHARTV
 pull oci://ghcr.io/krateo-blueprints/charts/keycloak $KCCHARTV
@@ -259,6 +267,8 @@ done
 echo "settled $(( $(date +%s) - T0 )) s after the end of the flap log" | tee -a $OUT/flap-summary.txt
 step "accept again after the flap (state still good?)"
 ./run.sh accept 2>&1 | tee $OUT/accept-after-flap.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "accept after flap" || fail "accept after flap"
+step "KeycloakClientFlowBinding e2e (ci/binding-e2e.sh)"
+WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/binding-e2e.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "binding e2e" || fail "binding e2e"
 kc -n krateo-system delete oidcconfig -l app.kubernetes.io/part-of=stepup-rehearsal-control --ignore-not-found >/dev/null && pass "control OIDCConfig removed" || fail "control OIDCConfig not removed"
 step "cleanup via run.sh"
 ./run.sh cleanup 2>&1 | tee $OUT/cleanup.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh cleanup" || fail "run.sh cleanup"

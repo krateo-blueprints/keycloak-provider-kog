@@ -1,0 +1,67 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.clientflowbinding.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-clientflowbinding
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientflowbinding/clientflowbinding.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.clientflowbinding.kind }}
+    # One authentication flow, named by ALIAS, bound to one client (by clientId) as its `browser` or `direct_grant`
+    # override. The lifecycle is DELEGATED to RESTActions (templates/restactions-clientflowbinding.yaml) that resolve
+    # the flow alias and the clientId to their server UUIDs at reconcile time, so a chart can declare the binding in
+    # the same apply as the flow and the client, and a flow recreated with a new UUID is re-bound with no manual step.
+    # The observe RESTAction is handed only the identifiers, and it needs flowAlias to resolve the flow, so flowAlias
+    # is an identifier too (editing it re-points the binding; realm, clientId and type are immutable).
+    identifiers:
+      - realm
+      - clientId
+      - type
+      - flowAlias
+    additionalStatusFields:
+      - found
+      - clientUuid
+      - flowId
+      - currentFlowId
+      - reason
+    # Server-generated path param, resolved by the RESTActions: never part of the spec.
+    excludedSpecFields:
+      - clientUuid
+    verbsDescription:
+      - action: create
+        method: PUT
+        path: /admin/realms/{realm}/clients/{clientUuid}
+      # NO get verb: Keycloak has no per-binding GET, and a client GET always answers 200, which the controller's
+      # delete verification would read as "still present" and hold the finalizer forever. Existence is the observe's
+      # comparison below, and the delete RESTAction verifies its own outcome.
+    observeApiRef:
+      name: {{ .Release.Name }}-clientflowbinding-observe
+      namespace: {{ .Release.Namespace }}
+      # found = the client's override for `type` equals the id of the flow with this alias. A missing client or flow,
+      # an unset override and an override pointing at another flow are all "not found": the apply fixes the last two
+      # and no-ops on the first two (status.reason says which).
+      notFoundExpr:
+        inline: '(.status.found // false) | not'
+      statusSchema:
+        found: boolean
+        clientUuid: string
+        flowId: string
+        currentFlowId: string
+        reason: string
+      # A binding is binary: once found it cannot drift.
+      upToDateExpr:
+        inline: 'true'
+    createApiRef:
+      name: {{ .Release.Name }}-clientflowbinding-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-clientflowbinding-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-clientflowbinding-delete
+      namespace: {{ .Release.Namespace }}
+{{- end }}

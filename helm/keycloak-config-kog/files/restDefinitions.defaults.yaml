@@ -62,3 +62,6 @@ clientoptionalclientscope:
 clientenablement:
   enabled: true
   kind: KeycloakClientEnablement
+clientflowbinding:
+  enabled: true
+  kind: KeycloakClientFlowBinding

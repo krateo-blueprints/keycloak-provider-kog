@@ -12,18 +12,19 @@ for that client alone.
 With `acr_values=gold`, authn's `POST /oidc/stepup` then grants a short-lived credential whose groups include
 `krateo:loa:2`, stored as Secret `<user>-clientconfig-stepup`.
 
-STATUS: rehearsed on kind in CI at both version pairings (see the PR and `.github/workflows/stepup-ladder-rehearsal.yaml`): all checks pass.
+STATUS: rehearsed on kind in CI (with the keycloak-config-kog chart built from the same commit) (see the PR and `.github/workflows/stepup-ladder-rehearsal.yaml`): all checks pass.
 
 ## What it creates
 
 | File | Kind | What |
 |---|---|---|
-| `01-configurations.yaml` | `Keycloak{AuthenticationFlow,AuthenticationExecution,RequiredAction}Configuration` | the three per-kind Configurations `krateo-keycloak-realm` does not render |
+| `01-configurations.yaml` | `Keycloak{AuthenticationFlow,AuthenticationExecution,RequiredAction,ClientFlowBinding}Configuration` | the four per-kind Configurations `krateo-keycloak-realm` does not render |
 | `11-required-action.yaml` | `KeycloakRequiredAction` | `CONFIGURE_TOTP` enabled (what the OTP step sends a user without an authenticator to) |
 | `12-flow.yaml` | `KeycloakAuthenticationFlow` | top-level browser flow `stepup-browser` |
 | `13-executions.yaml` | 8 x `KeycloakAuthenticationExecution` | Cookie `ALTERNATIVE`; subflow `stepup-forms` `ALTERNATIVE` holding the `CONDITIONAL` subflows `stepup-loa1` (Condition - Level of Authentication, level 1, max age 36000, + Username Password Form) and `stepup-loa2` (level 2, max age 0, + OTP Form) |
 | `14-user.yaml` | `KeycloakUser` | disposable user `stepup-demo`; password and OTP seed only from Secrets |
-| `20-client.yaml` | `KeycloakClient` | `stepup-test`, `authenticationFlowBindingOverrides.browser` = the flow |
+| `20-client.yaml` | `KeycloakClient` | `stepup-test`; declares no `authenticationFlowBindingOverrides` |
+| `21-flow-binding.yaml` | `KeycloakClientFlowBinding` | binds the flow to `stepup-test` as its `browser` flow, by the flow's alias |
 | `30-oidcconfig.yaml` | authn `OIDCConfig` | `stepup-demo` for the test client, `stepUp.acrValues: [gold]` |
 | `rbac.yaml`, `kustomization.yaml`, `scripts/` | ServiceAccounts, Roles, ConfigMap | the Jobs' identities and the two scripts they mount |
 | `02-seed-job.yaml`, `40-acceptance-job.yaml` | Jobs | generate the credentials; run the acceptance |
@@ -41,18 +42,22 @@ Two things are NOT in these manifests:
 
   Install or upgrade the realm with that before `run.sh apply`. Check 2 of the acceptance fails if the attribute
   is missing.
-* **Binding the flow to the client by alias.** `authenticationFlowBindingOverrides` takes the flow's
-  Keycloak-generated UUID, and a CR cannot reference another CR's status. `run.sh apply` therefore reads the flow
-  CR's `status.id` and substitutes it into `20-client.yaml`: a two-step apply. The id comes from
-  `kubectl get keycloakauthenticationflow stepup-browser -o jsonpath='{.status.id}'`; it is never read from a Secret. This is a known gap
-  of keycloak-config-kog (binding by flow alias: krateo-blueprints/keycloak-provider-kog#110).
+* **Binding the flow to the client by alias.** Keycloak stores the binding as the flow's generated UUID, which a CR
+  cannot reference. `21-flow-binding.yaml` (`KeycloakClientFlowBinding`, keycloak-config-kog >= 0.19.0) names the flow
+  by alias and the client by `clientId`; the controller resolves both at reconcile time and writes only that one
+  override key. So the flow, the client and the binding can be applied together, in any order: the binding stays not
+  Ready (`status.reason` says whether the client or the flow is missing) until both exist. A flow recreated with a
+  new UUID is re-bound on the binding's next reconcile, within `WAIT`; deleting the binding clears only that override
+  key. The client CR must not also declare `authenticationFlowBindingOverrides.browser` (one writer per key).
 
 ## Versions
 
-keycloak-config-kog 0.16.0 (`oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog`), krateo-keycloak-realm
-0.7.5 (the first with `realm.attributes`), oasgen-provider and rest-dynamic-controller 0.98.0, snowplow 1.12.90, authn 0.61.0. A second pass runs
-keycloak-config-kog 0.17.2 on oasgen-provider 1.11.0. Never keycloak-config-kog 0.16.0 on oasgen-provider >= 1.9.0
-(findby query parameters are not filled below 0.17.1).
+keycloak-config-kog >= 0.19.0 (`oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog`; `KeycloakClientFlowBinding`
+arrives in 0.19.0, and the CI rehearsal builds the chart from the commit under test), krateo-keycloak-realm 0.7.5 (the
+first with `realm.attributes`), oasgen-provider and rest-dynamic-controller 1.11.0 (the chart's floor), snowplow 1.12.90,
+authn 0.61.0. A second pass runs authn 0.63.0 (the unlisted OIDCConfig path). Earlier keycloak-config-kog releases lack
+the binding kind; their two-step form (apply the flow, read its `status.id`, put it in the client's
+`authenticationFlowBindingOverrides`) is in this demo's git history.
 
 Keycloak: 26.6.3, the default image of the keycloak-operator chart 0.4.2. Demo overrides neither the image nor the
 version (not in componentValues, the operator values or the Keycloak CR), and the rehearsal ran on the same
@@ -60,7 +65,7 @@ version, so its result holds for demo.
 
 ## Prerequisites
 
-keycloak-config-kog installed (its RestDefinitions Ready; `KeycloakAuthenticationExecution` is delegated, so
+keycloak-config-kog >= 0.19.0 installed (its RestDefinitions Ready; `KeycloakAuthenticationExecution` and `KeycloakClientFlowBinding` are delegated, so
 snowplow and authn must be wired into the rest-dynamic-controller, see `docs/ARCHITECTURE.md`), and
 krateo-keycloak-realm >= 0.7.5 installed with `realm.attributes` as above (realm `krateo`, its Configurations). Everything lives in `krateo-system`.
 
@@ -149,12 +154,12 @@ never receives the code, so no portal session is created. The button disappears 
 `run.sh accept` applies it just before the Job and deletes it on any exit (a trap); `apply` never creates it.
 
 What is never touched: the browser-flow override is set on the dedicated test client only
-(`authenticationFlowBindingOverrides` in `20-client.yaml`). No manifest of this demo declares the realm's own
+(`21-flow-binding.yaml`). No manifest of this demo declares the realm's own
 `browserFlow`, so the realm's browser flow binding, and every other client's, are never changed and there is
 nothing to restore at realm level.
 
-If `accept` crashes midway: the trap removes the OIDCConfig; `./run.sh cleanup` removes the rest, the test client
-and with it the override (and deletes the OIDCConfig too, if the trap could not run).
+If `accept` crashes midway: the trap removes the OIDCConfig; `./run.sh cleanup` removes the rest, the binding
+and the test client, and with them the override (and deletes the OIDCConfig too, if the trap could not run).
 
 What `apply` and `cleanup` touch: `apply` first REFUSES, creating nothing, if any object it would create already
 exists without the label `app.kubernetes.io/part-of=stepup-ladder-krateo` (for example a `keycloak-admin`

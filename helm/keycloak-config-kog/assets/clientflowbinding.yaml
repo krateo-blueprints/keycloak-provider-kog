@@ -1,0 +1,90 @@
+openapi: 3.0.3
+info:
+  title: Keycloak Admin API - Client Flow Binding (KOG subset)
+  version: v1
+  description: Hand-curated OpenAPI 3.0 subset of the Keycloak Admin REST API for binding ONE authentication flow,
+    named by its ALIAS, to ONE client as that client's browser or direct-grant flow override. Keycloak stores the
+    binding as authenticationFlowBindingOverrides.<type> = <flow UUID>, and both the client and the flow are
+    addressed by server-generated UUIDs that a custom resource cannot reference, so the RestDefinition delegates its
+    lifecycle to Snowplow RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that resolve the client
+    by clientId and the flow by alias at reconcile time. Keycloak has no per-binding GET, so no get verb is declared;
+    existence is the observe RESTAction's comparison of the client's current override with the resolved flow id
+    (notFoundExpr). This OAS exists to generate the CRD spec shape from the create request body. The status fields are
+    typed by the RestDefinition's observeApiRef.statusSchema. Declares the http/bearer security scheme that the
+    upstream Keycloak OAS omits.
+    NOTE - this asset is hand-maintained (not emitted by hack/gen_oas_assets.py).
+servers:
+- url: '{{ .Values.keycloak.baseUrl }}'
+  description: Keycloak base URL (no trailing slash).
+security:
+- bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Keycloak admin access token (OAuth2 Bearer).
+  schemas:
+    ClientFlowBindingInput:
+      type: object
+      description: One authentication flow (flowAlias) bound to one client (clientId) as the client's `type` flow
+        override. The CR owns that ONE key of the client's authenticationFlowBindingOverrides; the client's other
+        override keys and every other client field are never read for convergence nor touched. The natural key is
+        (realm, clientId, type); realm, clientId and type are immutable. flowAlias may be edited, which re-points
+        the binding. Until the client and the flow both exist the CR stays unready (status.reason says which is
+        missing) and retries. Do not also set the same key in a KeycloakClient's
+        authenticationFlowBindingOverrides - one writer per key.
+      required:
+      - clientId
+      - type
+      - flowAlias
+      properties:
+        clientId:
+          type: string
+          minLength: 1
+          description: clientId (not the UUID) of the client, e.g. krateo-ide.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: clientId is immutable after create, changing it would bind the new client and leave the old client's override in place
+        type:
+          type: string
+          enum:
+          - browser
+          - direct_grant
+          description: Which of the client's flow overrides is set, the key in authenticationFlowBindingOverrides.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: type is immutable after create, changing it would bind the new override and leave the old one in place
+        flowAlias:
+          type: string
+          minLength: 1
+          description: Alias (not the UUID) of a top-level authentication flow of the realm, e.g. stepup-browser.
+paths:
+  /admin/realms/{realm}/clients/{clientUuid}:
+    put:
+      operationId: createClientflowbinding
+      summary: Set the client's flow override (the RESTActions send clientId plus the one override key; this body
+        only shapes the CRD)
+      tags:
+      - clientflowbinding
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: clientUuid
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Client id (resolved by the RESTActions, never part of the spec).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientFlowBindingInput'
+      responses:
+        '204':
+          description: Bound (also when already bound).
