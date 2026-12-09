@@ -284,5 +284,24 @@ rc=$(run "$work/j.out" "$work/j.err" "${COMMON[@]}" --rd-poll-seconds 0 --rd-set
 check "verify exits 3 (got $rc)" $([ "$rc" = 3 ] && echo 0 || echo 1)
 check "check 3 PASSes with the RBAC label in an INFO line" $(grep -q '^PASS          all 2' "$work/j.out" && grep -q 'INFO: keycloak-config-kog-user was not Ready for [0-9]*s: secretRef RBAC reprovisioning' "$work/j.out" && echo 0 || echo 1)
 
+# ---- (k) Ready on the last poll before the deadline: the confirmation read is still taken
+echo "case (k): Ready on the last poll before the deadline, confirmed"
+mkfx "$work/fx/k" "$OLDID1"; FX="$work/fx/k"
+rdset "$FX/rd.1.json" False Creating "$PRUNEMSG"; rdset "$FX/rd.2.json" False Creating "$PRUNEMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.last.json"
+rc=$(run "$work/k.out" "$work/k.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-settle-timeout 1s --verify "$work/a.json")
+check "verify exits 3 (got $rc)" $([ "$rc" = 3 ] && echo 0 || echo 1)
+check "check 3 has a PASS verdict" $(grep -q '^PASS          all 2 expected RestDefinitions Ready=True on two consecutive' "$work/k.out" && echo 0 || echo 1)
+
+# ---- (l) Ready on the last poll, not Ready again on the confirmation read: a FAIL verdict, never none
+echo "case (l): Ready on the last poll before the deadline, not confirmed"
+mkfx "$work/fx/l" "$OLDID1"; FX="$work/fx/l"
+rdset "$FX/rd.1.json" False Creating "$PRUNEMSG"; rdset "$FX/rd.2.json" False Creating "$PRUNEMSG"
+cp "$work/fx/a1/rd.json" "$FX/rd.3.json"
+rdset "$FX/rd.last.json" False Creating "$PRUNEMSG"
+rc=$(run "$work/l.out" "$work/l.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-settle-timeout 1s --verify "$work/a.json")
+check "verify exits 1 (got $rc)" $([ "$rc" = 1 ] && echo 0 || echo 1)
+check "check 3 has a FAIL verdict" $(grep -q '^FAIL          RestDefinition keycloak-config-kog-user did not settle' "$work/l.out" && echo 0 || echo 1)
+
 echo
 if [ "$fails" -eq 0 ]; then echo "test-check-version-move: all cases passed"; else echo "test-check-version-move: $fails assertion(s) failed"; exit 1; fi

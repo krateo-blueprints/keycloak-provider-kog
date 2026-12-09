@@ -450,18 +450,22 @@ else
       UNREADABLE=0; eval_rds "$WORK/rd3.json"; cp "$WORK/rd3.json" "$WORK/rd2.json"
       if [ "$NOTREADY" -eq 0 ]; then CONSEC=$((CONSEC+1)); else CONSEC=0; fi
     fi
-    if [ "$CONSEC" -lt 2 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then TIMEDOUT=1; break; fi
+    # at the deadline with one good read in hand, take the confirmation read anyway (one more --settle-seconds, bounded)
+    if [ "$CONSEC" -eq 0 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then TIMEDOUT=1; break; fi
   done
   if [ "$TIMEDOUT" -eq 1 ] && [ "$UNREADABLE" -eq 1 ]; then
     refuse "RestDefinitions could not be listed while waiting for them to settle: $(head -c 200 "$WORK/rd.err")"
   elif [ "$TIMEDOUT" -eq 1 ]; then
+    NTO=0
     for f in "$WORK"/rdw/*.first; do
       [ -e "$f" ] || continue
       rd=$(basename "$f" .first)
       [ -f "$WORK/rdw/$rd.end" ] && continue
+      NTO=$((NTO+1))
       IFS=$'\x1f' read -r st re msg <"$WORK/rdw/$rd.last"
       fail "RestDefinition $rd did not settle within ${RD_TIMEOUT}s: last seen $(rd_class "$st" "$re" "$msg") (label: $(cat "$WORK/rdw/$rd.label" 2>/dev/null || echo "none, no message"))"
     done
+    [ "$NTO" -gt 0 ] || fail "RestDefinitions were Ready=True at the deadline but not confirmed on a second read"
   else
     pass "all $NRD expected RestDefinitions Ready=True on two consecutive reads (final confirmation ${SETTLE}s after the previous read)"
   fi
