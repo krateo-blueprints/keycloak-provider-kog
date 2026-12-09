@@ -11,6 +11,21 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-09 — unreleased: `KeycloakUser.enabled` is create-only (#111)
+
+**Why.** Two owners wrote a user's `enabled`: this chart's controller and identity-lifecycle, which deactivates a leaver
+through the admin API. With `enabled: true` declared the controller re-enabled the account at its next poll (measured on
+0.16.0, about 3 minutes); with it omitted Keycloak created the user disabled. The only working sequence was create with
+`enabled: true`, wait for Ready, re-apply without the field.
+
+**What.** The mechanism is the one rest-dynamic-controller already has for a field its update cannot send, not new code:
+`assets/user.yaml` declares the update body as `UserUpdateRepresentation` (the create body without `enabled`) and
+`rd-user.yaml` sets `compareScope: updatable`, so `enabled` is sent on create and neither compared nor sent afterwards.
+The generated CRD is unchanged (the spec comes from the create body), so existing users and manifests keep working. A
+manifest that declared `enabled` on an existing user now has the declaration ignored after create; one that relied on the
+controller re-enabling a disabled account no longer gets that. identity-lifecycle's two-step can be removed once this ships.
+Gate: `hack/check-user-update-schema.py`. Proof: `tests/user-enabled/run.sh`, fresh and 0.17.2 -> this chart.
+
 ## 2026-12-06 — `KeycloakUser` adopting a user that lacks firstName, lastName or email (#102)
 
 **Why.** Keycloak omits `firstName`, `lastName` and `email` from `GET /users/{id}` while they are unset.

@@ -192,6 +192,27 @@ renders the controller's authn allowlist CR and least-privilege RBAC (`execution
   `KeycloakClient.attributes` (set `default.acr.values` for the default level), so
   issued tokens carry the `acr` claim per level. See `samples/20-authentication-mfa.yaml`.
 
+## `KeycloakUser.enabled` is create-only
+
+`spec.enabled` is sent when the user is created and never again. Keycloak creates a user **disabled** when the create
+body omits it, so declare `enabled: true` for an account that must be able to sign in. After create the controller does
+not compare the field and does not send it, so another owner can change it: identity-lifecycle deactivates a leaver by
+disabling the account through the admin API, and that stays in force across polls. Editing `spec.enabled` on the CR after
+create changes nothing in Keycloak. Disable or re-enable a user after create outside this resource. Every other field
+(`firstName`, `lastName`, `email`, `emailVerified`, `requiredActions`, `credentials`) is still reconciled.
+
+This is a single manifest, so the two-step stopgap (create with `enabled: true`, wait for Ready, re-apply without the
+field) is no longer needed: identity-lifecycle's leaver runbook can drop it once this ships.
+
+How it works, with no custom code: the OAS asset declares the update request (`PUT /users/{id}`) as
+`UserUpdateRepresentation`, the create body without `enabled`, so rest-dynamic-controller has no destination for the field
+in an update. The RestDefinition sets `compareScope: updatable`, which narrows the drift comparison to the fields the update
+body can express, so a field the update cannot send is not compared (comparing it would report drift every poll that no
+update could fix). `hack/check-user-update-schema.py` (a lint gate) keeps `UserUpdateRepresentation` equal to
+`UserRepresentation` minus `enabled`. Informational only: from oasgen-provider 1.12.0 an update also sets the
+`RequestBodyAddressable` condition to `False` naming `enabled`, and `UpdateBodyComplete` to `False`; neither is `Ready`.
+Proof on kind with a real Keycloak: `tests/user-enabled/run.sh` (workflow `user-enabled-create-only`).
+
 ## `KeycloakClient.protocolMappers`
 
 The list is a Kubernetes list-map keyed by `name` (`x-kubernetes-list-type: map`), and `name` is
