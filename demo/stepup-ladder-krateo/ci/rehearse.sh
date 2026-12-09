@@ -226,6 +226,8 @@ spec:
   graphics:
     displayName: Strategies control
     icon: key
+    backgroundColor: "#6b7280"
+    textColor: "#ffffff"
 YAML
 [ "$(kc -n krateo-system get oidcconfig strategies-control -o name 2>/dev/null)" ] && pass "control OIDCConfig created" || fail "control OIDCConfig not created"
 step "DEMO SET: run.sh accept"
