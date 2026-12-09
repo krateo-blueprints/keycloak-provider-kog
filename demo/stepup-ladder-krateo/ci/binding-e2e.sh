@@ -7,18 +7,19 @@
 #   KUBECONFIG=... KEYCLOAK_URL=... KC_INTERNAL_URL=... ./ci/binding-e2e.sh
 #
 # Env: KC_INTERNAL_URL (required, where pods reach Keycloak), KEYCLOAK_URL (for run.sh accept), WAIT_S (seconds that
-# every wait may take, default 900), OUT (artifact dir, default ./out).
+# every wait may take, default 600), OUT (artifact dir, default ./out).
 # Prints one line per check, "E2E <n> PASS|FAIL <text>", and exits with the number of failures:
 #   1  a binding declared by alias makes the client use the flow (read back from Keycloak)
 #   4  a KeycloakClient spec edit does not clear the override
 #   5  a binding to a missing flow alias or clientId is not Ready, says why, and no controller restarts
-#   2  the flow is lost and recreated (new id): the binding re-points with no manual step, and the ladder still works
+#   2  an override that points at another flow (what a recreated flow's new id looks like to the binding) is re-pointed
+#      with no manual step; and a flow lost from Keycloak and recreated by its CR is re-bound, and the ladder still works
 #   3  deleting the binding clears ONLY its key: the client, the flow and the other override key remain
 set -uo pipefail
 DEMO=$(cd "$(dirname "$0")/.." && pwd)
 NS=krateo-system
 G=keycloak.ogen.krateo.io
-WAIT_S="${WAIT_S:-900}"
+WAIT_S="${WAIT_S:-600}"
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 : "${KC_INTERNAL_URL:?KC_INTERNAL_URL}"
 K=(kubectl -n "$NS")
@@ -120,7 +121,7 @@ spec:
   flowAlias: stepup-browser
 YAML
 why() { # why <name>: everything a user sees about why the binding is not Ready (status.reason + the Ready condition)
-  "${K[@]}" get "$B/$1" -o jsonpath='{.status.reason} | {.status.conditions[?(@.type=="Ready")].reason} | {.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null
+  "${K[@]}" get "$B/$1" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null
 }
 want_reason() { # want_reason <name> <substring>
   local t0; t0=$(date +%s)
@@ -149,13 +150,23 @@ res 5 $? "the bad bindings wrote nothing: browser still the flow, no direct_gran
 "${K[@]}" delete "$B" e2e-bad-alias e2e-bad-client --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
 res 5 $? "both bad bindings delete cleanly (finalizer released with nothing to clear)"
 
-echo "== $(now) 2: the flow is lost and recreated with a new id; the binding re-points with no manual step"
+echo "== $(now) 2a: an override that points at another flow is re-pointed with no manual step"
+probe set-override browser browser
+echo "$P" | jq -e '.overrides.browser == .flows["browser"] and .overrides.browser != .flows["stepup-browser"]' >/dev/null
+res 2 $? "fault injection: the client's browser override now points at the built-in browser flow ($(pj '.overrides.browser'))"
+T0=$(date +%s)
+until_probe ".overrides.browser == \"$FLOW0\""
+RC=$?; SECS=$(elapsed "$T0")
+res 2 "$RC" "the browser override is the flow stepup-browser again ($FLOW0), $SECS s after it was changed out of band, within WAIT_S=$WAIT_S"
+
+echo "== $(now) 2b: the flow is lost from Keycloak and recreated by its CR; the binding follows"
 probe lose-flow stepup-browser
 res 2 $? "fault injection: the flow (and the client's override on it) removed from Keycloak out of band"
 T0=$(date +%s)
-until_probe "(.overrides.browser // \"\") != \"\" and .overrides.browser != \"$FLOW0\" and .overrides.browser == .flows[\"stepup-browser\"]"
+until_probe "(.overrides.browser // \"\") != \"\" and .overrides.browser == .flows[\"stepup-browser\"]"
 RC=$?; NEWID=$(pj '.overrides.browser // "(none)"'); SECS=$(elapsed "$T0")
-res 2 "$RC" "the client's browser override is the recreated flow's NEW id ($NEWID, was $FLOW0), $SECS s after the flow was lost, within WAIT_S=$WAIT_S"
+res 2 "$RC" "the client's browser override is the recreated flow's id ($NEWID; the flow was $FLOW0), $SECS s after the flow was lost, within WAIT_S=$WAIT_S"
+echo "    the recreated flow has $( [ "$NEWID" = "$FLOW0" ] && echo "the same id as before" || echo "a NEW id" )"
 echo "    binding status: $("${K[@]}" get "$B/stepup-test-browser" -o jsonpath="{.status}")"
 echo "    waiting for the ladder CRs to settle after the recreate"
 for t in keycloakauthenticationflow keycloakauthenticationexecution keycloakclient keycloakclientflowbinding; do
@@ -166,8 +177,9 @@ done
 res 2 $? "run.sh accept passes on the recreated flow ($(grep -c '^CHECK .* PASS' "$OUT/accept-after-recreate.log") checks PASS)"
 
 echo "== $(now) 3: deleting the binding clears ONLY its key"
+probe show
 FLOW1=$(pj '.flows["stepup-browser"]')
-probe set-override direct_grant "direct grant"
+probe set-override direct_grant direct+grant
 DG=$(pj '.overrides.direct_grant // ""')
 [ -n "$DG" ]
 res 3 $? "fixture: the client also holds a direct_grant override ($DG), set out of band"

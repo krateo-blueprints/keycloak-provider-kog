@@ -549,7 +549,7 @@ spec:
 - **Self-healing.** Each reconcile compares the client's current override with the id of the flow that has that alias. A
   flow recreated with a new id (a restored Keycloak, a re-imported realm), or an override changed by hand, is re-bound on the
   next reconcile, within the wait of the `KeycloakClient`/flow kinds (minutes on oasgen-provider 0.9x, seconds on 1.11.0).
-  `status` carries `flowId`, `currentFlowId`, `clientUuid`, `found` and `reason`.
+  `status` carries `bound`, `flowId`, `currentFlowId`, `clientUuid` and `reason`.
 - **Delete clears only that key.** Deleting the CR empties `authenticationFlowBindingOverrides.<type>` and nothing else: the
   client, the flow and the client's other override key stay. The finalizer is held until Keycloak no longer shows the key.
   (Keycloak refuses to delete a flow that a client still binds, so delete the binding before the flow.)

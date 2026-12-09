@@ -23,7 +23,7 @@ spec:
       - type
       - flowAlias
     additionalStatusFields:
-      - found
+      - bound
       - clientUuid
       - flowId
       - currentFlowId
@@ -41,20 +41,23 @@ spec:
     observeApiRef:
       name: {{ .Release.Name }}-clientflowbinding-observe
       namespace: {{ .Release.Namespace }}
-      # found = the client's override for `type` equals the id of the flow with this alias. A missing client or flow,
-      # an unset override and an override pointing at another flow are all "not found": the apply fixes the last two
-      # and no-ops on the first two (status.reason says which).
+      # The binding object always EXISTS (it is a declaration, not something Keycloak holds), so the observe never
+      # reports not-found and the create verb is never the path: a create whose result cannot be confirmed leaves the
+      # CR in a pending-create state that also blocks its deletion, which is wrong for a binding whose client or flow is
+      # missing. The work is the update path. `bound` = the client's override for `type` equals the id of the flow with
+      # this alias; an unset override, an override pointing at another flow (a recreated flow has a new id) and a
+      # missing client or flow are all "not bound", and the apply fixes the first two and raises a message that names
+      # the missing client or flow for the last.
       notFoundExpr:
-        inline: '(.status.found // false) | not'
+        inline: 'false'
       statusSchema:
-        found: boolean
+        bound: boolean
         clientUuid: string
         flowId: string
         currentFlowId: string
         reason: string
-      # A binding is binary: once found it cannot drift.
       upToDateExpr:
-        inline: 'true'
+        inline: '.status.bound // false'
     createApiRef:
       name: {{ .Release.Name }}-clientflowbinding-apply
       namespace: {{ .Release.Namespace }}

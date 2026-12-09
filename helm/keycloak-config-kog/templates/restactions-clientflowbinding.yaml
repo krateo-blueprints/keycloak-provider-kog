@@ -23,8 +23,8 @@ FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-co
 stages, so a stage failure alone never fails an observe or a delete. A FILTER that raises does: the observe and delete
 stages record their failures (continueOnError + errorKey) and the filters raise on any failure that is not a 404, so an
 unknown never reads as "absent". Only a 404 (the realm is gone) means "absent". A client or flow that does not exist
-is not a failure of the OBSERVE: it composes found:false (with a reason that names it). The APPLY then writes nothing and raises the same message, which is what
-the CR's Ready condition shows. The delete never raises for a missing client or flow.
+is not a failure of the OBSERVE: it composes bound:false (with a reason that names it). The APPLY then writes nothing and raises
+the same message, which the CR's conditions show. The delete never raises for a missing client or flow.
 The delete RE-READS the client and raises while the override key is still set.
 */}}
 apiVersion: templates.krateo.io/v1
@@ -64,7 +64,7 @@ spec:
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
     | ((($c.authenticationFlowBindingOverrides // {})[$t]) // "") as $cur
-    | {found: (($c != null) and ($f != null) and ($cur == $f.id)),
+    | {bound: (($c != null) and ($f != null) and ($cur == $f.id)),
        clientUuid: ($c.id // ""),
        flowId: ($f.id // ""),
        currentFlowId: $cur,
@@ -84,7 +84,7 @@ spec:
   api:
     # The resolution stages carry NO continueOnError, so a hard failure truncates the chain before the mutation
     # (retried on the next reconcile). A client or flow that does not exist yet resolves to an empty iterator and the
-    # invocation is a no-op; the observe keeps reporting not-found, with the reason.
+    # invocation is a no-op that raises (see the filter); the observe keeps reporting bound:false, with the reason.
     - name: client
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -118,10 +118,10 @@ spec:
         - "Content-Type: application/json"
       path: '${ "/admin/realms/" + .realm + "/clients/" + .cu }'
       payload: '${ .body }'
-  # The observe composes found:false for a missing client or flow, so the controller invokes this apply; raising here is
-  # what puts the cause in the CR's Ready condition (reason ReconcileError, message = this text), with the controller's
-  # normal retry backoff. Nothing was written: the bind stage emits nothing when either is missing. (The delete path
-  # never goes through here, so a binding whose client or flow is gone can still be deleted.)
+  # The observe composes bound:false for a missing client or flow, so the controller invokes this as an UPDATE (the
+  # observe never reports not-found, see rd-clientflowbinding.yaml); raising here puts the cause in the CR's conditions
+  # with the controller's normal retry backoff. Nothing was written: the bind stage emits nothing when either is
+  # missing. (The delete path never goes through here, so a binding whose client or flow is gone can still be deleted.)
   filter: |-
     .clientId as $cid
     | .flowAlias as $fa

@@ -18,9 +18,11 @@ to a client needed two applies, and a flow recreated with a new UUID left the cl
 
 **What.** `KeycloakClientFlowBinding` (spec: `realm`, `clientId`, `type` browser|direct_grant, `flowAlias`), lifecycle
 delegated to three RESTActions like `KeycloakClientOptionalClientScope`: observe (resolve client by `clientId`, flow by
-alias, compare the client's override with the flow's id, compose `found`, `clientUuid`, `flowId`, `currentFlowId`,
+alias, compare the client's override with the flow's id, compose `bound`, `clientUuid`, `flowId`, `currentFlowId`,
 `reason`), apply (PUT `/clients/{uuid}` with `clientId` and the one override key), delete (PUT the key empty, re-read, raise
-while it is still set). No get verb. A missing client or flow composes `found:false` with a reason and the apply no-ops.
+while it is still set). No get verb. The observe never reports not-found (a binding is a declaration, and a create that cannot be confirmed would also block its
+deletion), so the work is the update path: a missing client or flow composes `bound:false` with a reason, and the apply
+writes nothing and raises a message that names it.
 
 **Single writer.** The PUT body carries only that key, and Keycloak applies override keys one by one, so the write never
 reads or sends the rest of the client. `KeycloakClient` keeps its `authenticationFlowBindingOverrides` field for existing

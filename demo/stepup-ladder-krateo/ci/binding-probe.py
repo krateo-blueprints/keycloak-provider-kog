@@ -6,6 +6,7 @@ Never prints a token or any other Secret value: the admin token is read from a m
 Actions (argv[1]):
   show                       the client's overrides, the realm's top-level flows (alias -> id), the client's description
   set-override <type> <alias>   fault injection: set the client's override <type> to the flow <alias> out of band
+                             (a + in the alias stands for a space: the arguments are split on spaces)
   lose-flow <alias>          fault injection: what a Keycloak restore or a re-import does to a flow, out of band. Clears
                              every override of the client that holds the flow (Keycloak refuses to delete a flow a client
                              still binds), then deletes the flow, executions and all.
@@ -62,9 +63,10 @@ if act == "show":
     show()
 elif act == "set-override":
     c = client()
-    fid = flows()[sys.argv[3]]
+    alias = sys.argv[3].replace("+", " ")
+    fid = flows()[alias]
     s, _ = call("PUT", "/clients/" + c["id"], {"clientId": CLIENT_ID, "authenticationFlowBindingOverrides": {sys.argv[2]: fid}})
-    print("set-override %s -> %s: HTTP %s" % (sys.argv[2], sys.argv[3], s))
+    print("set-override %s -> %s: HTTP %s" % (sys.argv[2], alias, s))
     show()
 elif act == "lose-flow":
     c = client()

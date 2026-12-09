@@ -8,8 +8,8 @@ info:
     addressed by server-generated UUIDs that a custom resource cannot reference, so the RestDefinition delegates its
     lifecycle to Snowplow RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that resolve the client
     by clientId and the flow by alias at reconcile time. Keycloak has no per-binding GET, so no get verb is declared;
-    existence is the observe RESTAction's comparison of the client's current override with the resolved flow id
-    (notFoundExpr). This OAS exists to generate the CRD spec shape from the create request body. The status fields are
+    the binding's state is the observe RESTAction's comparison of the client's current override with the resolved flow id
+    (status.bound, read by upToDateExpr). This OAS exists to generate the CRD spec shape from the create request body. The status fields are
     typed by the RestDefinition's observeApiRef.statusSchema. Declares the http/bearer security scheme that the
     upstream Keycloak OAS omits.
     NOTE - this asset is hand-maintained (not emitted by hack/gen_oas_assets.py).
@@ -31,8 +31,8 @@ components:
         override. The CR owns that ONE key of the client's authenticationFlowBindingOverrides; the client's other
         override keys and every other client field are never read for convergence nor touched. The natural key is
         (realm, clientId, type); realm, clientId and type are immutable. flowAlias may be edited, which re-points
-        the binding. Until the client and the flow both exist the CR stays unready (status.reason says which is
-        missing) and retries. Do not also set the same key in a KeycloakClient's
+        the binding. Until the client and the flow both exist the CR stays unready (status.reason and the conditions
+        say which is missing) and retries. Do not also set the same key in a KeycloakClient's
         authenticationFlowBindingOverrides - one writer per key.
       required:
       - clientId

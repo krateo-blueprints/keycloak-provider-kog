@@ -586,33 +586,36 @@ check("client lookup path is the exact clientId query",
 check("flows path", jq(unwrap(FO["flows"]["path"]), fx()) == "/admin/realms/krateo/authentication/flows")
 FOF = fras["observe"]["spec"]["filter"]
 st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"]))
-check("bound to the flow with this alias -> found, up to date",
-      st == {"found": True, "clientUuid": "c-step", "flowId": "f-step", "currentFlowId": "f-step", "reason": ""}
+check("bound to the flow with this alias -> bound, up to date",
+      st == {"bound": True, "clientUuid": "c-step", "flowId": "f-step", "currentFlowId": "f-step", "reason": ""}
       and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is False and jq(F_UP, {"spec": FSPEC, "status": st}) is True, st)
+check("the observe never reports not-found (a failed create would block the deletion); drift is the update path",
+      F_NOT_FOUND == "false" and all(jq(F_NOT_FOUND, {"spec": FSPEC, "status": x}) is False for x in ({}, {"bound": False}, {"bound": True})))
 st = jq(FOF, fx(client=FFX["client_unbound"], flows=FFX["flows"]))
-check("override unset -> notFound (apply), reason says so",
-      st["found"] is False and st["flowId"] == "f-step" and st["currentFlowId"] == ""
-      and "not applied yet" in st["reason"] and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is True, st)
+check("override unset -> not bound (update), reason says so",
+      st["bound"] is False and st["flowId"] == "f-step" and st["currentFlowId"] == ""
+      and "not applied yet" in st["reason"] and jq(F_UP, {"spec": FSPEC, "status": st}) is False, st)
 st = jq(FOF, fx(client=FFX["client_stale"], flows=FFX["flows"]))
-check("override points at another flow id (the flow was recreated) -> notFound (re-point)",
-      st["found"] is False and st["currentFlowId"] == "f-old" and st["flowId"] == "f-step"
-      and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is True, st)
+check("override points at another flow id (the flow was recreated) -> not bound (re-point)",
+      st["bound"] is False and st["currentFlowId"] == "f-old" and st["flowId"] == "f-step"
+      and jq(F_UP, {"spec": FSPEC, "status": st}) is False, st)
 st = jq(FOF, fx(client=FFX["client_only_dg"], flows=FFX["flows"]))
 check("another override key set (direct_grant) does not count as the browser binding",
-      st["found"] is False and st["currentFlowId"] == "", st)
+      st["bound"] is False and st["currentFlowId"] == "", st)
 st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], flowAlias="stepup-browser-2"))
-check("a similarly named alias is not matched (exact alias)", st["found"] is False and st["flowId"] == "f-step2", st)
+check("a similarly named alias is not matched (exact alias)", st["bound"] is False and st["flowId"] == "f-step2", st)
 st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], clientId="stepup"))
 check("a clientId prefix is not matched (the query is a substring search, the match is exact)",
-      st["found"] is False and st["clientUuid"] == "" and "client stepup not found" in st["reason"], st)
+      st["bound"] is False and st["clientUuid"] == "" and "client stepup not found" in st["reason"], st)
 for desc, kw, want in (("flow alias that does not exist", dict(client=FFX["client_bound"], flows=FFX["flows"], flowAlias="nope"),
                         "authentication flow with alias nope not found in realm krateo"),
                        ("client that does not exist", dict(client=[], flows=FFX["flows"]), "client stepup-test not found in realm krateo"),
                        ("realm not created yet (404 on every lookup)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}]),
                         "client stepup-test not found in realm krateo")):
     st = jq(FOF, fx(**kw))
-    check(f"{desc} -> found:false with a reason that names it",
-          st["found"] is False and st["reason"] == want and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is True, st)
+    check(f"{desc} -> bound:false with a reason that names it, still not reported as not-found",
+          st["bound"] is False and st["reason"] == want and jq(F_UP, {"spec": FSPEC, "status": st}) is False
+          and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is False, st)
 for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], flows=FFX["flows"])),
                  ("flows lookup 503", dict(client=FFX["client_bound"], flowsError=[{"code": 503}])),
                  ("a transport failure recorded as plain text", dict(clientError=["dial tcp: refused"], flows=FFX["flows"])),
@@ -668,7 +671,7 @@ for desc, kw in (("realm gone (404)", dict(clientError=[{"code": 404}])), ("clie
                   dict(client=FFX["client_bound"], clearError=[{"code": 404}], verifyError=[{"code": 404}]))):
     check(f"delete: {desc} -> released", jq(FDF, fx(**kw)) == {})
 check("status is typed by statusSchema, covering exactly the composed fields",
-      fres["observeApiRef"].get("statusSchema") == {"found": "boolean", "clientUuid": "string", "flowId": "string",
+      fres["observeApiRef"].get("statusSchema") == {"bound": "boolean", "clientUuid": "string", "flowId": "string",
                                                     "currentFlowId": "string", "reason": "string"}
       and sorted(fres["additionalStatusFields"]) == sorted(fres["observeApiRef"]["statusSchema"]))
 check("the KeycloakClient update still merges authenticationFlowBindingOverrides (partialFields), "
