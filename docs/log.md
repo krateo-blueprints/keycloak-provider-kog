@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-10 — flow binding: definite apply, and the status-field rule
+
+The apply's client and flows lookups tolerate failure (`continueOnError` + `errorKey`) so the filter always decides: a
+realm, client or flow that does not exist yet raises a retryable "not found" before any write. The observe never reports
+not-found, so the controller only ever updates a binding, and an update error is simply retried.
+
+**Maintainer rule.** A RestDefinition's `additionalStatusFields` is append-only: once the CRD has been generated, existing
+entries cannot be removed, renamed, reordered or changed, and `helm upgrade` is refused when they are
+("AdditionalStatusFields is append-only"). Never rename or remove a status field; add a new one at the end. The upgrade arm
+of the rehearsal (published 0.19.0 with the binding demo applied, then this chart) guards the path every install takes.
+
 ## 2026-12-09 — KeycloakClientFlowBinding, bind a flow to a client by alias (0.19.0, #110)
 
 **Why.** A client's flow override takes the flow's server-generated UUID, which a CR cannot reference, so binding a flow

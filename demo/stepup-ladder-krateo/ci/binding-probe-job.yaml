@@ -1,5 +1,5 @@
 # CI only: runs ci/binding-probe.py against Keycloak from inside the cluster. It mounts the admin token as a volume
-# (kubelet), reads no Kubernetes API, and prints ids and aliases only. The two upper-case placeholders below are
+# (kubelet), reads no Kubernetes API, and prints ids and aliases only. The upper-case placeholders below are
 # substituted by ci/binding-e2e.sh.
 apiVersion: batch/v1
 kind: Job
@@ -37,9 +37,9 @@ spec:
             - name: KC_URL
               value: KC_URL_PLACEHOLDER
             - name: REALM
-              value: krateo
+              value: REALM_PLACEHOLDER
             - name: CLIENT_ID
-              value: stepup-test
+              value: CLIENT_PLACEHOLDER
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

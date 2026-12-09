@@ -619,8 +619,21 @@ for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], flows=F
                  ("a transport failure recorded as plain text", dict(clientError=["dial tcp: refused"], flows=FFX["flows"])),
                  ("a 404 next to a 500", dict(clientError=[{"code": 404}], flowsError=[{"code": 500}]))):
     check(f"observe: {desc} -> raises, never absent", raises(FOF, fx(**kw)))
-check("apply: resolution stages fail hard (no continueOnError before the mutation)",
-      all(not FA[n].get("continueOnError") for n in ("client", "flows")))
+FAF = fras["apply"]["spec"]["filter"]
+check("apply: every stage before the write tolerates failure, so the filter always decides (definite outcome)",
+      all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients"))
+      and not FA["bind"].get("continueOnError"))
+for desc, kw in (("realm missing (404 on both lookups)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}])),
+                 ("client lookup 404 only", dict(clientError=[{"code": 404}], flows=FFX["flows"]))):
+    check(f"apply: {desc} -> raises 'not found', and the bind stage emits nothing",
+          raises(FAF, fx(**kw)) and "not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
+          and jq(FA["bind"]["dependsOn"]["iterator"], fx(**kw)) == [])
+for desc, kw in (("client lookup 503", dict(clientError=[{"code": 503}], flows=FFX["flows"])),
+                 ("flows lookup 401", dict(client=FFX["client_unbound"], flowsError=[{"code": 401}])),
+                 ("a transport failure as plain text", dict(clientError=["dial tcp: refused"]))):
+    check(f"apply: {desc} -> raises (retried), and nothing is written",
+          raises(FAF, fx(**kw)) and "lookup failed" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
+          and jq(FA["bind"]["dependsOn"]["iterator"], fx(**kw)) == [])
 items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"]))
 check("bind: one PUT of ONLY clientId and the one override key, to the resolved client",
       items == [{"realm": "krateo", "cu": "c-step",

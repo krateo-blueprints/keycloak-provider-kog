@@ -216,11 +216,23 @@ kc -n krateo-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.sta
 export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
 if [ -n "${UPGRADE_FROM:-}" ]; then
   exec > >(tee -a $OUT/upgrade.log) 2>&1
-  step "UPGRADE $UPGRADE_FROM -> $KOGV: the demo as it was before this change, applied on $UPGRADE_FROM"
-  BASE=$(git -C "$DEMO" merge-base HEAD "${UPGRADE_BASE_REF:-origin/main}") || { fail "no merge base with ${UPGRADE_BASE_REF:-origin/main}"; exit 1; }
-  # The demo of the merge base: its apply is the two-step form that works on a chart without the binding kind.
-  mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
-  ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
+  step "UPGRADE $UPGRADE_FROM -> $KOGV: ${UPGRADE_DEMO:-the demo as it was before this change}, applied on $UPGRADE_FROM"
+  BINDING=keycloakclientflowbinding.keycloak.ogen.krateo.io/stepup-test-browser
+  if [ "${UPGRADE_DEMO:-}" = current ]; then
+    # UPGRADE_DEMO=current: the published chart already has KeycloakClientFlowBinding (0.19.0 on), so this commit's own demo,
+    # binding included, is applied BEFORE the upgrade; the path every real install takes to the next patch release.
+    ( cd "$DEMO" && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "this commit's demo applied on $UPGRADE_FROM" || { fail "demo apply on $UPGRADE_FROM"; exit 1; }
+    kc -n krateo-system wait --for=condition=Ready $BINDING --timeout=600s >/dev/null 2>&1 && pass "the binding is Ready on $UPGRADE_FROM" || { fail "the binding is not Ready on $UPGRADE_FROM"; exit 1; }
+    FLOW_BEFORE=$(kc -n krateo-system get $BINDING -o jsonpath='{.status.currentFlowId}')
+    [ -n "$FLOW_BEFORE" ] && echo "UPGRADE INFO the binding's override before the upgrade: $FLOW_BEFORE" || { fail "the binding reports no override before the upgrade"; exit 1; }
+  else
+    # The last demo that applies on a chart without KeycloakClientFlowBinding: the two-step apply, as it was on main just before
+    # the binding kind landed.
+    BASE=${UPGRADE_DEMO_REF:-19a863f1a15da3925a16fdccaaafb3a5df377f60}
+    git -C "$DEMO/../.." cat-file -e "$BASE^{commit}" 2>/dev/null || git -C "$DEMO/../.." fetch -q origin "$BASE" || { fail "fetch $BASE"; exit 1; }
+    mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
+    ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
+  fi
   step "snapshot (hack/check-version-move.sh --snapshot)"
   VM=$DEMO/../../hack/check-version-move.sh
   CTXN=kind-$NAME
@@ -236,13 +248,28 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   kc -n krateo-system wait --for=condition=Ready restdefinition/keycloak-config-kog-clientflowbinding --timeout=600s >/dev/null 2>&1 \
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
   "$VM" --context $CTXN --kubeconfig "$KCFG" --expect-chart-version $KOGV --verify $SNAP --namespace krateo-system --since $T0 \
-    --require krateo-system/stepup-test,krateo-system/stepup-browser 2>&1 | tee $OUT/upgrade-verify.log
-  # Exit 3 (NOT-EXERCISED) is expected: arm 6 (findby pagination) needs a NEW KeycloakUser beyond the first page, which an
-  # upgrade of an existing install cannot show. Arms 1 to 5 and 7 must PASS and nothing may FAIL or be REFUSED.
+    --require krateo-system/stepup-test,krateo-system/stepup-browser${UPGRADE_DEMO:+,krateo-system/stepup-test-browser} 2>&1 | tee $OUT/upgrade-verify.log
+  # Exit 3 (NOT-EXERCISED) is accepted for exactly ONE arm, by design: arm 6, the findby pagination arm. A KeycloakUser whose
+  # identifier is already in status is read by get, never by findby, so a read after the move cannot show whether a user
+  # beyond the first findby page would be adopted; only a NEW user could, and an upgrade of an existing install has none.
+  # Anything else (a different arm not exercised, a second one, a FAIL, a REFUSED, or exit 1 or 2) fails.
   VMRC=${PIPESTATUS[0]}
-  if { [ "$VMRC" = 0 ] || [ "$VMRC" = 3 ]; } && grep -q "REFUSED 0, FAIL 0" $OUT/upgrade-verify.log && grep -q "^PASS .*snapshot custom resources are present with unchanged identifiers" $OUT/upgrade-verify.log; then
-    echo "UPGRADE PASS hack/check-version-move.sh --verify (exit $VMRC): every snapshot CR still Ready with an unchanged identifier, all RestDefinitions Ready, no event regressions; the pagination arm is the one NOT-EXERCISED"
-  else echo "UPGRADE FAIL check-version-move --verify (exit $VMRC)"; FAILS=$((FAILS+1)); fi
+  NEX=$(grep -c "^NOT-EXERCISED " $OUT/upgrade-verify.log)
+  echo "UPGRADE INFO the NOT-EXERCISED line: $(grep "^NOT-EXERCISED " $OUT/upgrade-verify.log | cut -c1-160)"
+  if { [ "$VMRC" = 0 ] || { [ "$VMRC" = 3 ] && [ "$NEX" = 1 ] && grep -q "^NOT-EXERCISED KeycloakUser count read" $OUT/upgrade-verify.log; }; } \
+     && grep -q "REFUSED 0, FAIL 0" $OUT/upgrade-verify.log && grep -q "^PASS .*snapshot custom resources are present with unchanged identifiers" $OUT/upgrade-verify.log; then
+    echo "UPGRADE PASS hack/check-version-move.sh --verify (exit $VMRC): every snapshot CR still Ready with an unchanged identifier, all RestDefinitions Ready, no event regressions; the single NOT-EXERCISED arm is the findby pagination one"
+  else echo "UPGRADE FAIL check-version-move --verify (exit $VMRC, $NEX not-exercised arm(s))"; FAILS=$((FAILS+1)); fi
+  if [ "${UPGRADE_DEMO:-}" = current ]; then
+    kc -n krateo-system wait --for=condition=Ready $BINDING --timeout=300s >/dev/null 2>&1 \
+      && echo "UPGRADE PASS the binding is still Ready after the upgrade" || { echo "UPGRADE FAIL the binding is not Ready after the upgrade"; FAILS=$((FAILS+1)); }
+    sleep 90
+    FLOW_AFTER=$(kc -n krateo-system get $BINDING -o jsonpath='{.status.currentFlowId}')
+    BOUND=$(kc -n krateo-system get $BINDING -o jsonpath='{.status.bound}')
+    [ "$FLOW_AFTER" = "$FLOW_BEFORE" ] && [ "$BOUND" = true ] \
+      && echo "UPGRADE PASS the binding's override is unchanged after the upgrade and a further 90 s ($FLOW_AFTER, bound=$BOUND)" \
+      || { echo "UPGRADE FAIL the override moved or the binding is unbound: before $FLOW_BEFORE, after $FLOW_AFTER, bound=$BOUND"; FAILS=$((FAILS+1)); }
+  fi
   for t in keycloakclient keycloakauthenticationflow keycloakauthenticationexecution; do
     kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=300s >/dev/null 2>&1 \
       && echo "UPGRADE PASS $t still Ready after the upgrade" || { echo "UPGRADE FAIL $t not Ready after the upgrade"; FAILS=$((FAILS+1)); }
