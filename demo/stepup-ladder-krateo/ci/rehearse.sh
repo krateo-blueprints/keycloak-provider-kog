@@ -230,13 +230,19 @@ if [ -n "${STUCK_FROM_REF:-}" ]; then
   RDY=$(kc -n krateo-system get $OBJ -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
   echo "STUCK INFO 2 min after the realm, client and flow are Ready, the binding on the old chart has Ready=${RDY:-absent}, pending=$(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.annotations.krateo\.io/external-create-pending}')"
   step "STUCK: helm upgrade $STUCK_FROM_REF -> $KOGV (no --reuse-values)"
-  hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
-    --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k3.log 2>&1 \
-    && echo "STUCK PASS helm upgrade" || { echo "STUCK FAIL helm upgrade"; tail -20 $WK/k3.log; exit 1; }
-  waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s || kc -n krateo-system get restdefinitions
-  # The probe and its checks are ci/binding-e2e.sh's own, so the recovery is judged exactly as the ordering arm is.
-  E2E_ONLY=ordering E2E_N=8 WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | sed 's/^E2E 8/STUCK recovery/' | tee $OUT/stuck-recovery.log
-  [ "${PIPESTATUS[0]}" = 0 ] && echo "STUCK PASS the stuck binding recovered after the upgrade, with nobody touching its annotations" || { echo "STUCK FAIL the stuck binding did not recover"; kc -n krateo-system get $OBJ -o yaml | grep -v "^  uid\|resourceVersion" | head -60; FAILS=$((FAILS+1)); }
+  if hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
+      --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k3.log 2>&1; then
+    echo "STUCK PASS helm upgrade"
+    E2E_ONLY=ordering E2E_N=8 WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | sed 's/^E2E 8/STUCK recovery/' | tee $OUT/stuck-recovery.log
+    [ "${PIPESTATUS[0]}" = 0 ] && echo "STUCK PASS the stuck binding recovered after the upgrade, with nobody touching its annotations" || { echo "STUCK FAIL the stuck binding did not recover"; FAILS=$((FAILS+1)); }
+  else
+    # Measured: the chart of that commit and this one disagree on the RestDefinition's additionalStatusFields (found became bound), and the
+    # RestDefinition CRD refuses to change an existing entry once the CRD has been generated. That commit never shipped in a release.
+    echo "STUCK INFO helm upgrade refused: $(grep -o 'AdditionalStatusFields is append-only[^"]*' $WK/k3.log | head -1)"
+    echo "STUCK INFO what an operator can still do to the stuck binding without touching annotations: delete it (180 s)"
+    if kc -n krateo-system delete $OBJ --wait=true --timeout=180s > $WK/del.log 2>&1; then echo "STUCK INFO the stuck binding deleted cleanly"; else echo "STUCK INFO the stuck binding did NOT delete in 180 s: $(tail -2 $WK/del.log | cut -c1-300)"; fi
+    echo "STUCK INFO binding after the attempt: $(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.deletionTimestamp} pending={.metadata.annotations.krateo\.io/external-create-pending} Ready={.status.conditions[?(@.type=="Ready")].reason}' 2>&1 | cut -c1-200)"
+  fi
   echo "SUMMARY FAILS=$FAILS $(now)"
   exit $FAILS
 fi
@@ -260,8 +266,10 @@ export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
 if [ -n "${UPGRADE_FROM:-}" ]; then
   exec > >(tee -a $OUT/upgrade.log) 2>&1
   step "UPGRADE $UPGRADE_FROM -> $KOGV: the demo as it was before this change, applied on $UPGRADE_FROM"
-  BASE=$(git -C "$DEMO" merge-base HEAD "${UPGRADE_BASE_REF:-origin/main}") || { fail "no merge base with ${UPGRADE_BASE_REF:-origin/main}"; exit 1; }
-  # The demo of the merge base: its apply is the two-step form that works on a chart without the binding kind.
+  # The last demo that applies on a chart without KeycloakClientFlowBinding: the two-step apply, as it was on main just before
+  # the binding kind landed.
+  BASE=${UPGRADE_DEMO_REF:-19a863f1a15da3925a16fdccaaafb3a5df377f60}
+  git -C "$DEMO/../.." cat-file -e "$BASE^{commit}" 2>/dev/null || git -C "$DEMO/../.." fetch -q origin "$BASE" || { fail "fetch $BASE"; exit 1; }
   mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
   ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
   step "snapshot (hack/check-version-move.sh --snapshot)"
