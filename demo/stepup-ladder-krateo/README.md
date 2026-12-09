@@ -168,9 +168,19 @@ only, never a spec or an email; where there are none it reports NOT-APPLICABLE. 
 
 The acceptance Job does not read `/strategies`: it builds the authorization request from its own inputs (client id,
 redirect URI, `acr_values`, Keycloak's discovery document) and calls authn's `/oidc/stepup?name=stepup-demo` by name.
-Once the cluster runs authn >= 0.63.0 (authn#186), set `spec.listed: false` on the OIDCConfig, which leaves it out
-of `/strategies` while it is still served by name, and the bounded window above is no longer needed. Do not set it
-before: authn 0.61.0 does not know the field.
+`run.sh accept` reads the live OIDCConfig CRD (`oidcconfigs.oidc.authn.krateo.io`) and checks that every served
+version declares `spec.listed` (authn-crds >= 0.63.0, authn#186):
+
+* declared: the OIDCConfig is created with `listed: false` already in the applied object (no later patch, so no
+  visible window), and `accept` reads `.spec.listed` back; anything but `false` fails `accept` and the trap deletes
+  the object. `listed: false` only hides the option from `/strategies` and the login page; it is not access
+  control, the config is still served by name.
+* not declared: an older CRD would silently prune the field, so `accept` does not set it and prints a `WARN:` line:
+  the option WILL be visible on the login page for the duration of `accept`, as described above. Set
+  `REQUIRE_UNLISTED=1` to turn this case into a refusal: `accept` exits non-zero before creating anything.
+
+The CI rehearsal runs one arm on authn and authn-crds 0.63.0 (asserting the read-back) and the others on 0.61.0
+(asserting the WARN path).
 
 ## Timeouts: nothing here may assume seconds
 

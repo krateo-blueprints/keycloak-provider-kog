@@ -5,7 +5,9 @@ name: stepup-ladder-rehearsal
 #   b) keycloak-config-kog 0.17.2 + oasgen-provider / rest-dynamic-controller 1.11.0
 #   c) keycloak-config-kog 0.17.2 + oasgen-provider / rest-dynamic-controller 0.98.0 (the pairing while demo's oasgen
 #      override stays at 0.98.0 and the KOG moves on)
-# Both with krateo-keycloak-realm 0.7.5, snowplow 1.12.90, authn 0.61.0 and Keycloak 26.6.3 (the keycloak chart
+#   d) as b) with authn and authn-crds 0.63.0: the OIDCConfig is applied with spec.listed=false and read back
+# a) to c) run authn 0.61.0, whose CRD lacks spec.listed (the WARN path); d) the unlisted path. All with
+# krateo-keycloak-realm 0.7.5, snowplow 1.12.90 and Keycloak 26.6.3 (the keycloak chart
 # 0.4.2's default). No secrets: Keycloak runs in the cluster and every credential is generated inside it.
 # The job fails only if the stack or a CR does not settle, or an acceptance check fails. A Ready flap under edit
 # is recorded in the uploaded artifact, never a failure.
@@ -21,7 +23,7 @@ permissions:
 
 jobs:
   rehearse:
-    name: rehearse (kog ${{ matrix.kog }}, oasgen ${{ matrix.oasgen }})
+    name: rehearse (kog ${{ matrix.kog }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }})
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -30,10 +32,16 @@ jobs:
         include:
           - kog: "0.16.0"
             oasgen: "0.98.0"
+            authn: "0.61.0"
           - kog: "0.17.2"
             oasgen: "0.98.0"
+            authn: "0.61.0"
           - kog: "0.17.2"
             oasgen: "1.11.0"
+            authn: "0.61.0"
+          - kog: "0.17.2"
+            oasgen: "1.11.0"
+            authn: "0.63.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -48,6 +56,7 @@ jobs:
         env:
           KOG_VERSION: ${{ matrix.kog }}
           OASGEN_VERSION: ${{ matrix.oasgen }}
+          AUTHN_VERSION: ${{ matrix.authn }}
           OUT: ${{ runner.temp }}/out
         run: demo/stepup-ladder-krateo/ci/rehearse.sh
 
@@ -57,7 +66,7 @@ jobs:
           OUT: ${{ runner.temp }}/out
         run: |
           {
-            echo "### kog ${{ matrix.kog }} + oasgen ${{ matrix.oasgen }}"
+            echo "### kog ${{ matrix.kog }} + oasgen ${{ matrix.oasgen }} + authn ${{ matrix.authn }}"
             echo '```'
             grep -hE '^CHECK |^RESULT |id_token claims|authn step-up groups|issuer base' "$OUT/accept.log" 2>/dev/null || echo "no acceptance log"
             echo '--- Ready flap under edit'
@@ -68,6 +77,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: rehearsal-kog-${{ matrix.kog }}-oasgen-${{ matrix.oasgen }}
+          name: rehearsal-kog-${{ matrix.kog }}-oasgen-${{ matrix.oasgen }}-authn-${{ matrix.authn }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn

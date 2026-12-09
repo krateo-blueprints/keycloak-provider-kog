@@ -5,7 +5,7 @@
 #   KOG_VERSION=0.16.0 OASGEN_VERSION=0.98.0 ./ci/rehearse.sh
 #
 # Env: KOG_VERSION, OASGEN_VERSION (required); REALM_VERSION (0.7.5), SNOWPLOW_VERSION (1.12.90), AUTHN_VERSION
-# (0.61.0), KC_CHART_VERSION (0.4.2: Keycloak is that chart's default image), OUT (artifact dir, ./out).
+# (0.61.0; >= 0.63.0 exercises spec.listed), KC_CHART_VERSION (0.4.2: Keycloak is that chart's default image), OUT (artifact dir, ./out).
 # Needs kind, kubectl, helm, jq, openssl, docker. Every credential is generated inside the cluster and piped into a
 # Secret; nothing here prints or stores one.
 # Exit status: non-zero only if the stack or a CR does not settle or an acceptance check fails. A Ready flap under
@@ -205,6 +205,14 @@ export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
 grep -qE "^guard: recorded [1-9][0-9]* protected object" $OUT/apply.log && pass "guard recorded protected objects" || fail "guard did not record any protected object"
 step "DEMO SET: run.sh accept"
 ./run.sh accept 2>&1 | tee $OUT/accept.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh accept" || fail "run.sh accept"
+# authn >= 0.63.0 (chart and crds) must take the unlisted path; older must take the WARN path.
+if [ "$(printf '%s\n0.63.0\n' "$AUTHNV" | sort -V | head -1)" = 0.63.0 ]; then
+  grep -q '^unlisted: spec.listed=false read back' $OUT/accept.log && ! grep -q '^WARN: ' $OUT/accept.log \
+    && pass "OIDCConfig unlisted (read-back false)" || fail "authn $AUTHNV: expected the unlisted read-back"
+else
+  grep -q '^WARN: .*spec.listed' $OUT/accept.log && ! grep -q '^unlisted:' $OUT/accept.log \
+    && pass "WARN path (CRD lacks spec.listed)" || fail "authn $AUTHNV: expected the WARN path"
+fi
 
 step "READY-FLAP log (3 min)"
 ./scripts/ready-flap.sh 180 2 2>&1 | tee $OUT/ready-flap.log
