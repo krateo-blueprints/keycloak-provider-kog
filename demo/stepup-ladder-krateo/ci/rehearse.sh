@@ -82,6 +82,15 @@ fi
 # UPGRADE_FROM=<published version>: install THAT chart first, apply the demo as it was before this change (the two-step
 # apply), then helm upgrade to the chart above without --reuse-values and check nothing moved.
 INSTALLV=$KOGV
+# STUCK_FROM_REF=<git ref>: install the chart of THAT commit first (a chart whose binding could be left create-pending),
+# reproduce the stuck binding, then helm upgrade to the chart above and check that it recovers by itself.
+if [ -n "${STUCK_FROM_REF:-}" ]; then
+  INSTALLV=0.19.0-old
+  mkdir -p $WK/oldchart && git -C "$DEMO/../.." archive "$STUCK_FROM_REF:helm/keycloak-config-kog" | tar -x -C $WK/oldchart \
+    && sed -i "s/CHART_VERSION/$INSTALLV/g" $WK/oldchart/Chart.yaml && helm package $WK/oldchart -d $WK/pull > $WK/pkgold.log 2>&1 \
+    || { fail "package the chart of $STUCK_FROM_REF"; cat $WK/pkgold.log; exit 1; }
+  echo "keycloak-config-kog $INSTALLV packaged from $STUCK_FROM_REF" | tee -a $OUT/versions.txt
+fi
 if [ -n "${UPGRADE_FROM:-}" ]; then INSTALLV=$UPGRADE_FROM; pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $INSTALLV; fi
 pull oci://ghcr.io/krateo-blueprints/charts/krateo-keycloak-realm $REALMV
 pull oci://ghcr.io/krateo-blueprints/charts/keycloak-operator $KCCHARTV
@@ -197,6 +206,38 @@ hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-sys
 waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
 waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n krateo-system get restdefinitions; }
 waitfor 60 kc -n krateo-system wait --for=condition=Ready pods --all --timeout=5s || kc -n krateo-system get pods
+if [ -n "${STUCK_FROM_REF:-}" ]; then
+  exec > >(tee -a $OUT/stuck.log) 2>&1
+  export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
+  step "STUCK: the binding of $STUCK_FROM_REF applied BEFORE its realm exists"
+  OBJ=keycloakclientflowbinding.keycloak.ogen.krateo.io/ordering-e2e-binding
+  kc apply -f "$DEMO/ci/ordering-binding.yaml" >/dev/null || { fail "apply the binding"; exit 1; }
+  T0=$(date +%s); PEND=""
+  while [ $(( $(date +%s) - T0 )) -lt 300 ]; do
+    PEND=$(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.annotations.krateo\.io/external-create-pending}' 2>/dev/null)
+    [ -n "$PEND" ] && break; sleep 10
+  done
+  echo "binding on the old chart: pending=${PEND:-none}; $(kc -n krateo-system get $OBJ -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason} {.status.conditions[?(@.type=="Ready")].message}' | cut -c1-300)"
+  [ -n "$PEND" ] && echo "STUCK PASS reproduced: the binding carries krateo.io/external-create-pending ($PEND) on $STUCK_FROM_REF" || echo "STUCK FAIL not reproduced: no create-pending annotation within 5 min on $STUCK_FROM_REF"
+  kc apply -f "$DEMO/ci/ordering-rest.yaml" >/dev/null || { fail "apply the realm, client and flow"; exit 1; }
+  for t in keycloakrealm keycloakclient keycloakauthenticationflow; do
+    kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ordering-e2e --timeout=300s >/dev/null 2>&1 \
+      && echo "STUCK PASS $t Ready" || { echo "STUCK FAIL $t not Ready"; FAILS=$((FAILS+1)); }
+  done
+  sleep 120
+  RDY=$(kc -n krateo-system get $OBJ -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+  echo "STUCK INFO 2 min after the realm, client and flow are Ready, the binding on the old chart has Ready=${RDY:-absent}, pending=$(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.annotations.krateo\.io/external-create-pending}')"
+  step "STUCK: helm upgrade $STUCK_FROM_REF -> $KOGV (no --reuse-values)"
+  hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
+    --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k3.log 2>&1 \
+    && echo "STUCK PASS helm upgrade" || { echo "STUCK FAIL helm upgrade"; tail -20 $WK/k3.log; exit 1; }
+  waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s || kc -n krateo-system get restdefinitions
+  # The probe and its checks are ci/binding-e2e.sh's own, so the recovery is judged exactly as the ordering arm is.
+  E2E_ONLY=ordering E2E_N=8 WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | sed 's/^E2E 8/STUCK recovery/' | tee $OUT/stuck-recovery.log
+  [ "${PIPESTATUS[0]}" = 0 ] && echo "STUCK PASS the stuck binding recovered after the upgrade, with nobody touching its annotations" || { echo "STUCK FAIL the stuck binding did not recover"; kc -n krateo-system get $OBJ -o yaml | grep -v "^  uid\|resourceVersion" | head -60; FAILS=$((FAILS+1)); }
+  echo "SUMMARY FAILS=$FAILS $(now)"
+  exit $FAILS
+fi
 cat > $WK/realm-values.yaml <<'YAML'
 oidcConfig:
   enabled: false
@@ -237,12 +278,17 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
   "$VM" --context $CTXN --kubeconfig "$KCFG" --expect-chart-version $KOGV --verify $SNAP --namespace krateo-system --since $T0 \
     --require krateo-system/stepup-test,krateo-system/stepup-browser 2>&1 | tee $OUT/upgrade-verify.log
-  # Exit 3 (NOT-EXERCISED) is expected: arm 6 (findby pagination) needs a NEW KeycloakUser beyond the first page, which an
-  # upgrade of an existing install cannot show. Arms 1 to 5 and 7 must PASS and nothing may FAIL or be REFUSED.
+  # Exit 3 (NOT-EXERCISED) is accepted for exactly ONE arm, by design: arm 6, the findby pagination arm. A KeycloakUser whose
+  # identifier is already in status is read by get, never by findby, so a read after the move cannot show whether a user
+  # beyond the first findby page would be adopted; only a NEW user could, and an upgrade of an existing install has none.
+  # Anything else (a different arm not exercised, a second one, a FAIL, a REFUSED, or exit 1 or 2) fails.
   VMRC=${PIPESTATUS[0]}
-  if { [ "$VMRC" = 0 ] || [ "$VMRC" = 3 ]; } && grep -q "REFUSED 0, FAIL 0" $OUT/upgrade-verify.log && grep -q "^PASS .*snapshot custom resources are present with unchanged identifiers" $OUT/upgrade-verify.log; then
-    echo "UPGRADE PASS hack/check-version-move.sh --verify (exit $VMRC): every snapshot CR still Ready with an unchanged identifier, all RestDefinitions Ready, no event regressions; the pagination arm is the one NOT-EXERCISED"
-  else echo "UPGRADE FAIL check-version-move --verify (exit $VMRC)"; FAILS=$((FAILS+1)); fi
+  NEX=$(grep -c "^NOT-EXERCISED " $OUT/upgrade-verify.log)
+  echo "UPGRADE INFO the NOT-EXERCISED line: $(grep "^NOT-EXERCISED " $OUT/upgrade-verify.log | cut -c1-160)"
+  if { [ "$VMRC" = 0 ] || { [ "$VMRC" = 3 ] && [ "$NEX" = 1 ] && grep -q "^NOT-EXERCISED KeycloakUser count read" $OUT/upgrade-verify.log; }; } \
+     && grep -q "REFUSED 0, FAIL 0" $OUT/upgrade-verify.log && grep -q "^PASS .*snapshot custom resources are present with unchanged identifiers" $OUT/upgrade-verify.log; then
+    echo "UPGRADE PASS hack/check-version-move.sh --verify (exit $VMRC): every snapshot CR still Ready with an unchanged identifier, all RestDefinitions Ready, no event regressions; the single NOT-EXERCISED arm is the findby pagination one"
+  else echo "UPGRADE FAIL check-version-move --verify (exit $VMRC, $NEX not-exercised arm(s))"; FAILS=$((FAILS+1)); fi
   for t in keycloakclient keycloakauthenticationflow keycloakauthenticationexecution; do
     kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=300s >/dev/null 2>&1 \
       && echo "UPGRADE PASS $t still Ready after the upgrade" || { echo "UPGRADE FAIL $t not Ready after the upgrade"; FAILS=$((FAILS+1)); }

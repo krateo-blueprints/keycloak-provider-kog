@@ -16,6 +16,8 @@
 #      the override does not flap, and removing the key makes the binding Ready
 #   2  an override that points at another flow (what a recreated flow's new id looks like to the binding) is re-pointed
 #      with no manual step; and a flow lost from Keycloak and recreated by its CR is re-bound, and the ladder still works
+#   7  ordering: the binding applied before its realm, client and flow exist reaches Ready with the override written and no
+#      krateo.io/external-create-pending annotation
 #   3  deleting the binding clears ONLY its key: the client, the flow and the other override key remain
 set -uo pipefail
 DEMO=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,7 +44,7 @@ P=""
 probe() { # probe <args...>: runs the probe Job, sets P to its PROBE line (JSON), echoes the other lines
   "${K[@]}" delete job stepup-binding-probe --ignore-not-found --wait=true >/dev/null
   awk -v args="$*" '/^ +- PROBE_ARGS_PLACEHOLDER$/ { n = split(args, a, " "); for (i = 1; i <= n; i++) print "            - " a[i]; next } { print }' \
-      "$DEMO/ci/binding-probe-job.yaml" | sed "s|KC_URL_PLACEHOLDER|$KC_INTERNAL_URL|" | "${K[@]}" apply -f - >/dev/null || return 1
+      "$DEMO/ci/binding-probe-job.yaml" | sed -e "s|KC_URL_PLACEHOLDER|$KC_INTERNAL_URL|" -e "s|REALM_PLACEHOLDER|${PROBE_REALM:-krateo}|" -e "s|CLIENT_PLACEHOLDER|${PROBE_CLIENT:-stepup-test}|" | "${K[@]}" apply -f - >/dev/null || return 1
   "${K[@]}" wait --for=condition=complete job/stepup-binding-probe --timeout=180s >/dev/null 2>&1
   local rc=$?
   local logs; logs=$("${K[@]}" logs job/stepup-binding-probe 2>&1)
@@ -63,6 +65,37 @@ until_probe() {
   done
 }
 elapsed() { echo $(( $(date +%s) - $1 )); }
+why() { # why <name>: everything a user sees about why the binding is not Ready (status.reason + the Ready condition)
+  "${K[@]}" get "$B/$1" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null
+}
+want_reason() { # want_reason <name> <substring>
+  local t0; t0=$(date +%s)
+  while [ "$(elapsed "$t0")" -lt 300 ]; do
+    case "$(why "$1")" in *"$2"*) return 0 ;; esac
+    sleep 10
+  done
+  return 1
+}
+
+# ordering_outcome <n> <seconds-to-wait>: the ordering binding is Ready, has no create-pending annotation, and Keycloak shows
+# the override on the ordering client equal to the id of the ordering flow.
+ordering_outcome() {
+  local OB="$B/ordering-e2e-binding" t0 rc pending oid
+  t0=$(date +%s)
+  "${K[@]}" wait --for=condition=Ready "$OB" --timeout="${2}s" >/dev/null 2>&1
+  rc=$?
+  res "$1" "$rc" "the binding is Ready $(elapsed "$t0") s after the wait began, within $2 s"
+  pending=$("${K[@]}" get "$OB" -o jsonpath='{.metadata.annotations.krateo\.io/external-create-pending}')
+  [ -z "$pending" ]
+  res "$1" $? "no krateo.io/external-create-pending annotation on the binding (${pending:-none})"
+  PROBE_REALM=ordering-e2e PROBE_CLIENT=ordering-e2e-client probe show
+  echo "$P" | jq -e '(.overrides.browser // "") != "" and .overrides.browser == .flows["ordering-e2e-browser"]' >/dev/null
+  rc=$?; oid=$(pj '.overrides.browser // "none"')
+  res "$1" "$rc" "Keycloak reports the ordering client's browser override equal to the id of flow ordering-e2e-browser ($oid)"
+  echo "    binding status: $("${K[@]}" get "$OB" -o jsonpath="{.status}")"
+}
+
+if [ "${E2E_ONLY:-}" = ordering ]; then ordering_outcome "${E2E_N:-8}" "$WAIT_S"; echo "E2E SUMMARY FAILS=$FAILS"; exit "$FAILS"; fi
 
 echo "== $(now) 1: a binding declared by alias makes the client use the flow"
 "${K[@]}" wait --for=condition=Ready "$B/stepup-test-browser" --timeout="${WAIT_S}s" >/dev/null 2>&1
@@ -122,17 +155,6 @@ spec:
   type: direct_grant
   flowAlias: stepup-browser
 YAML
-why() { # why <name>: everything a user sees about why the binding is not Ready (status.reason + the Ready condition)
-  "${K[@]}" get "$B/$1" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null
-}
-want_reason() { # want_reason <name> <substring>
-  local t0; t0=$(date +%s)
-  while [ "$(elapsed "$t0")" -lt 300 ]; do
-    case "$(why "$1")" in *"$2"*) return 0 ;; esac
-    sleep 10
-  done
-  return 1
-}
 for c in "e2e-bad-alias|no-such-flow" "e2e-bad-client|no-such-client"; do
   n=${c%%|*}; w=${c##*|}
   want_reason "$n" "$w"
@@ -220,6 +242,17 @@ echo "$P" | jq -e ".overrides.direct_grant == \"$DG\"" >/dev/null
 res 3 $? "the other override key (direct_grant) is untouched"
 echo "$P" | jq -e ".clientExists == true and .flows[\"stepup-browser\"] == \"$FLOW1\"" >/dev/null
 res 3 $? "the client still exists, and flow stepup-browser still exists with the same id"
+
+echo "== $(now) 7: ordering. The binding is applied BEFORE its realm, client and flow exist (one chart install does this)"
+"${K[@]}" apply -f "$DEMO/ci/ordering-binding.yaml" >/dev/null && "${K[@]}" apply -f "$DEMO/ci/ordering-rest.yaml" >/dev/null
+res 7 $? "applied the binding first, then the realm, the client and the flow (a realm that Keycloak does not have yet at the binding's first reconcile)"
+sleep 3
+echo "    binding right after the apply: $(why ordering-e2e-binding)"
+ordering_outcome 7 "$WAIT_S"
+"${K[@]}" delete "$B/ordering-e2e-binding" "keycloakclient.$G/ordering-e2e-client" "keycloakauthenticationflow.$G/ordering-e2e-browser" "keycloakrealm.$G/ordering-e2e" \
+  --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 7 $? "the ordering objects delete cleanly (binding, client, flow, realm)"
+"${K[@]}" delete -f "$DEMO/ci/ordering-binding.yaml" -f "$DEMO/ci/ordering-rest.yaml" --ignore-not-found >/dev/null 2>&1
 
 echo "E2E SUMMARY FAILS=$FAILS"
 exit "$FAILS"

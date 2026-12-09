@@ -1,0 +1,97 @@
+# CI only (ci/binding-e2e.sh, ci/rehearse.sh). The realm, client and flow the binding of ordering-binding.yaml names, in a realm of their own, with their Configurations.
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakRealmConfiguration
+metadata:
+  name: e2e-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientConfiguration
+metadata:
+  name: e2e-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakAuthenticationFlowConfiguration
+metadata:
+  name: e2e-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealm
+metadata:
+  name: ordering-e2e
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  configurationRef:
+    name: e2e-admin
+    namespace: krateo-system
+  realm: ordering-e2e
+  enabled: true
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: ordering-e2e-client
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  configurationRef:
+    name: e2e-admin
+    namespace: krateo-system
+  realm: ordering-e2e
+  clientId: ordering-e2e-client
+  enabled: true
+  protocol: openid-connect
+  publicClient: true
+  standardFlowEnabled: true
+  redirectUris:
+    - https://ordering-e2e.invalid/callback
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationFlow
+metadata:
+  name: ordering-e2e-browser
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ordering-e2e
+spec:
+  configurationRef:
+    name: e2e-admin
+    namespace: krateo-system
+  realm: ordering-e2e
+  alias: ordering-e2e-browser
+  description: Flow of the ordering e2e
+  providerId: basic-flow
+  topLevel: true
+  builtIn: false
