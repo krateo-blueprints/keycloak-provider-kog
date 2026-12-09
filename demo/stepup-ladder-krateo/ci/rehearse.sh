@@ -203,8 +203,35 @@ cd "$DEMO"
 export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
 ./run.sh apply 2>&1 | tee $OUT/apply.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh apply" || fail "run.sh apply"
 grep -qE "^guard: recorded [1-9][0-9]* protected object" $OUT/apply.log && pass "guard recorded protected objects" || fail "guard did not record any protected object"
+step "control OIDCConfig (listed): the positive control of the /strategies check, removed after the second accept"
+kc -n krateo-system apply -f - >/dev/null <<YAML
+apiVersion: oidc.authn.krateo.io/v1alpha1
+kind: OIDCConfig
+metadata:
+  name: strategies-control
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-rehearsal-control
+spec:
+  issuer: $KC_PUBLIC_URL/realms/krateo
+  authorizationURL: $KC_PUBLIC_URL/realms/krateo/protocol/openid-connect/auth
+  tokenURL: $KC_URL/realms/krateo/protocol/openid-connect/token
+  userInfoURL: $KC_URL/realms/krateo/protocol/openid-connect/userinfo
+  clientID: strategies-control
+  clientSecret:
+    name: stepup-test-client
+    namespace: krateo-system
+    key: secret
+  redirectURI: https://strategies-control.invalid/callback
+  graphics:
+    displayName: Strategies control
+    icon: key
+YAML
+[ "$(kc -n krateo-system get oidcconfig strategies-control -o name 2>/dev/null)" ] && pass "control OIDCConfig created" || fail "control OIDCConfig not created"
 step "DEMO SET: run.sh accept"
 ./run.sh accept 2>&1 | tee $OUT/accept.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh accept" || fail "run.sh accept"
+grep -qE '^CHECK strategies PASS +controls present \(.*strategies-control' $OUT/accept.log \
+  && pass "GET /strategies lists the control OIDCConfig" || fail "authn $AUTHNV: the control OIDCConfig is not in /strategies"
 # authn >= 0.63.0 (chart and crds) must take the unlisted path; older must take the WARN path.
 if [ "$(printf '%s\n0.63.0\n' "$AUTHNV" | sort -V | head -1)" = 0.63.0 ]; then
   grep -q '^unlisted: spec.listed=false read back' $OUT/accept.log && ! grep -q '^WARN: ' $OUT/accept.log \
@@ -230,6 +257,7 @@ done
 echo "settled $(( $(date +%s) - T0 )) s after the end of the flap log" | tee -a $OUT/flap-summary.txt
 step "accept again after the flap (state still good?)"
 ./run.sh accept 2>&1 | tee $OUT/accept-after-flap.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "accept after flap" || fail "accept after flap"
+kc -n krateo-system delete oidcconfig -l app.kubernetes.io/part-of=stepup-rehearsal-control --ignore-not-found >/dev/null && pass "control OIDCConfig removed" || fail "control OIDCConfig not removed"
 step "cleanup via run.sh"
 ./run.sh cleanup 2>&1 | tee $OUT/cleanup.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh cleanup" || fail "run.sh cleanup"
 grep -q "^guard: keycloak-admin uid unchanged\|^guard: keycloakuserconfiguration/keycloak-admin uid unchanged" $OUT/cleanup.log && pass "guard: keycloak-admin uid unchanged after cleanup" || fail "guard did not confirm keycloak-admin"

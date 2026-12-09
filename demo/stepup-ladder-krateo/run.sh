@@ -15,6 +15,8 @@
 #                    assume seconds. Override with e.g. WAIT=15m.
 # REQUIRE_UNLISTED   1: accept REFUSES (exit non-zero, nothing created) when the live OIDCConfig CRD does not declare
 #                    spec.listed (authn-crds < 0.63.0), instead of showing the option on the login page. Default: warn and go on.
+# ALLOW_UNCONTROLLED_STRATEGIES  1: accept the /strategies check passing without a positive control, when no other listed
+#                    OIDCConfig exists (the platform's own normally is one). Default 0: that case FAILS accept on the unlisted path.
 # NS                 namespace of the Krateo control plane, authn and keycloak-config-kog. Default: krateo-system
 #                    (the manifests name krateo-system; another namespace needs them edited).
 set -euo pipefail
@@ -34,7 +36,7 @@ need_url() {
 }
 subst() { # subst file: fill the placeholders on stdout
   sed -e "s|KEYCLOAK_URL_PLACEHOLDER|$KEYCLOAK_URL|g" -e "s|KC_INTERNAL_URL_PLACEHOLDER|$KC_INTERNAL_URL|g" \
-      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" -e "s|^  # LISTED_FIELD\$|$LISTED_LINE|" -e "s|EXPECT_UNLISTED_PLACEHOLDER|$EXPECT_UNLISTED|" "$1"
+      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" -e "s|^  # LISTED_FIELD\$|$LISTED_LINE|" -e "s|EXPECT_UNLISTED_PLACEHOLDER|$EXPECT_UNLISTED|" -e "s|EXPECTED_LISTED_PLACEHOLDER|${EXPECTED_LISTED:-}|" -e "s|ALLOW_UNCONTROLLED_PLACEHOLDER|${ALLOW_UNCONTROLLED_STRATEGIES:-0}|" "$1"
 }
 LISTED_LINE="  # spec.listed not rendered"
 EXPECT_UNLISTED=0
@@ -158,6 +160,10 @@ accept() {
     [ "$got" = false ] || { echo "spec.listed read back as '${got}', not false: the option is visible" >&2; exit 1; }
     echo "unlisted: spec.listed=false read back"
   fi
+  # The positive control for the /strategies check: the names of the OIDCConfigs, other than ours, that authn must list
+  # (spec.listed absent or true). Names only. A control object is never created here: it would show a button.
+  EXPECTED_LISTED=$("${K[@]}" get oidcconfig.oidc.authn.krateo.io -o json | jq -r '[.items[] | select(.metadata.name != "stepup-demo") | select(.spec.listed != false) | .metadata.name] | join(",")') \
+    || { echo "REFUSING: could not list OIDCConfigs" >&2; exit 1; }
   subst 40-acceptance-job.yaml | "${K[@]}" apply -f -
   local rc=0
   for _ in $(seq 1 90); do

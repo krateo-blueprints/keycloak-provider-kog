@@ -189,6 +189,14 @@ other calls, as its first check, and prints `CHECK strategies PASS  stepup-demo 
 path: a listed entry fails accept and the trap deletes the object) or `... listed (expected on authn < 0.63.0)`
 (recorded only, on the warn path). The response is a JSON array of entries with `kind`, `path` and `name`.
 
+`absent` alone would prove nothing if authn failed to list at all (it still answers 200). So `run.sh accept` first
+lists, by name only, the other OIDCConfigs that should be listed (`spec.listed` absent or true; normally the
+platform's own) and passes them to the Job as `EXPECTED_LISTED`; every one must be in the response (entries of kind
+`oidc`) or the check fails. If there is none, the Job prints `CHECK strategies NOT-EXERCISED no listed OIDCConfig to
+control against` and, on the unlisted path, accept FAILS because the absence is unproven; set
+`ALLOW_UNCONTROLLED_STRATEGIES=1` to accept that. `run.sh` never creates a control object (it would show a button); the
+CI rehearsal creates a listed `strategies-control` OIDCConfig in its disposable cluster and removes it afterwards.
+
 The CI rehearsal runs one arm on authn and authn-crds 0.63.0 (asserting the read-back and `absent`) and the others on 0.61.0
 (asserting the WARN path and `listed`).
 
