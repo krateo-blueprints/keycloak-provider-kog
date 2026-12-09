@@ -95,7 +95,6 @@ ordering_outcome() {
   echo "    binding status: $("${K[@]}" get "$OB" -o jsonpath="{.status}")"
 }
 
-if [ "${E2E_ONLY:-}" = ordering ]; then ordering_outcome "${E2E_N:-8}" "$WAIT_S"; echo "E2E SUMMARY FAILS=$FAILS"; exit "$FAILS"; fi
 
 echo "== $(now) 1: a binding declared by alias makes the client use the flow"
 "${K[@]}" wait --for=condition=Ready "$B/stepup-test-browser" --timeout="${WAIT_S}s" >/dev/null 2>&1

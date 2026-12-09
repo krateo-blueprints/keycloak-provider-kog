@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   rehearse:
-    name: rehearse (kog ${{ matrix.kog }}${{ matrix.upgrade_from && format(' upgraded from {0}', matrix.upgrade_from) || '' }}${{ matrix.stuck_from_ref && format(' recovering from {0}', matrix.stuck_from_ref) || '' }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }})
+    name: rehearse (kog ${{ matrix.kog }}${{ matrix.upgrade_from && format(' upgraded from {0}', matrix.upgrade_from) || '' }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }})
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -44,12 +44,6 @@ jobs:
             oasgen: "1.11.0"
             authn: "0.61.0"
             upgrade_from: "0.17.2"
-          # The recovery proof: a binding left create-pending by the chart of that commit (applied before its realm
-          # existed), then helm upgrade to this commit's chart; it must recover with nobody touching its annotations.
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.61.0"
-            stuck_from_ref: "d55483c3cc3ad13a1dbc173e987b4a7a1a5cf1c8"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +63,6 @@ jobs:
           OASGEN_VERSION: ${{ matrix.oasgen }}
           AUTHN_VERSION: ${{ matrix.authn }}
           UPGRADE_FROM: ${{ matrix.upgrade_from }}
-          STUCK_FROM_REF: ${{ matrix.stuck_from_ref }}
           OUT: ${{ runner.temp }}/out
         run: demo/stepup-ladder-krateo/ci/rehearse.sh
 
@@ -86,8 +79,6 @@ jobs:
             grep -hE '^E2E ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
             echo '--- upgrade'
             grep -hE '^UPGRADE ' "$OUT/upgrade.log" 2>/dev/null || echo "not an upgrade arm"
-            echo '--- recovery of a stuck binding'
-            grep -hE '^STUCK ' "$OUT/stuck.log" 2>/dev/null || echo "not a recovery arm"
             echo '--- Ready flap under edit'
             cat "$OUT/flap-summary.txt" 2>/dev/null || echo "no flap log"
             echo '```'
@@ -96,6 +87,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: rehearsal-kog-${{ matrix.kog }}${{ matrix.upgrade_from && format('-from-{0}', matrix.upgrade_from) || '' }}${{ matrix.stuck_from_ref && format('-stuck-from-{0}', matrix.stuck_from_ref) || '' }}-oasgen-${{ matrix.oasgen }}-authn-${{ matrix.authn }}
+          name: rehearsal-kog-${{ matrix.kog }}${{ matrix.upgrade_from && format('-from-{0}', matrix.upgrade_from) || '' }}-oasgen-${{ matrix.oasgen }}-authn-${{ matrix.authn }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn

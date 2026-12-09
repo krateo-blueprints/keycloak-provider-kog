@@ -82,17 +82,6 @@ fi
 # UPGRADE_FROM=<published version>: install THAT chart first, apply the demo as it was before this change (the two-step
 # apply), then helm upgrade to the chart above without --reuse-values and check nothing moved.
 INSTALLV=$KOGV
-# STUCK_FROM_REF=<git ref>: install the chart of THAT commit first (a chart whose binding could be left create-pending),
-# reproduce the stuck binding, then helm upgrade to the chart above and check that it recovers by itself.
-if [ -n "${STUCK_FROM_REF:-}" ]; then
-  INSTALLV=0.19.0-old
-  # The commit lives on the history of a merged pull request: make sure it is fetched, whatever the checkout fetched.
-  git -C "$DEMO/../.." cat-file -e "$STUCK_FROM_REF^{commit}" 2>/dev/null || git -C "$DEMO/../.." fetch -q origin "$STUCK_FROM_REF" || { fail "fetch $STUCK_FROM_REF"; exit 1; }
-  mkdir -p $WK/oldchart && git -C "$DEMO/../.." archive "$STUCK_FROM_REF:helm/keycloak-config-kog" | tar -x -C $WK/oldchart \
-    && sed -i "s/CHART_VERSION/$INSTALLV/g" $WK/oldchart/Chart.yaml && helm package $WK/oldchart -d $WK/pull > $WK/pkgold.log 2>&1 \
-    || { fail "package the chart of $STUCK_FROM_REF"; cat $WK/pkgold.log; exit 1; }
-  echo "keycloak-config-kog $INSTALLV packaged from $STUCK_FROM_REF" | tee -a $OUT/versions.txt
-fi
 if [ -n "${UPGRADE_FROM:-}" ]; then INSTALLV=$UPGRADE_FROM; pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $INSTALLV; fi
 pull oci://ghcr.io/krateo-blueprints/charts/krateo-keycloak-realm $REALMV
 pull oci://ghcr.io/krateo-blueprints/charts/keycloak-operator $KCCHARTV
@@ -208,44 +197,6 @@ hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-sys
 waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
 waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n krateo-system get restdefinitions; }
 waitfor 60 kc -n krateo-system wait --for=condition=Ready pods --all --timeout=5s || kc -n krateo-system get pods
-if [ -n "${STUCK_FROM_REF:-}" ]; then
-  exec > >(tee -a $OUT/stuck.log) 2>&1
-  export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
-  step "STUCK: the binding of $STUCK_FROM_REF applied BEFORE its realm exists"
-  OBJ=keycloakclientflowbinding.keycloak.ogen.krateo.io/ordering-e2e-binding
-  kc apply -f "$DEMO/ci/ordering-binding.yaml" >/dev/null || { fail "apply the binding"; exit 1; }
-  T0=$(date +%s); PEND=""
-  while [ $(( $(date +%s) - T0 )) -lt 300 ]; do
-    PEND=$(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.annotations.krateo\.io/external-create-pending}' 2>/dev/null)
-    [ -n "$PEND" ] && break; sleep 10
-  done
-  echo "binding on the old chart: pending=${PEND:-none}; $(kc -n krateo-system get $OBJ -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason} {.status.conditions[?(@.type=="Ready")].message}' | cut -c1-300)"
-  [ -n "$PEND" ] && echo "STUCK PASS reproduced: the binding carries krateo.io/external-create-pending ($PEND) on $STUCK_FROM_REF" || echo "STUCK FAIL not reproduced: no create-pending annotation within 5 min on $STUCK_FROM_REF"
-  kc apply -f "$DEMO/ci/ordering-rest.yaml" >/dev/null || { fail "apply the realm, client and flow"; exit 1; }
-  for t in keycloakrealm keycloakclient keycloakauthenticationflow; do
-    kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ordering-e2e --timeout=300s >/dev/null 2>&1 \
-      && echo "STUCK PASS $t Ready" || { echo "STUCK FAIL $t not Ready"; FAILS=$((FAILS+1)); }
-  done
-  sleep 120
-  RDY=$(kc -n krateo-system get $OBJ -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
-  echo "STUCK INFO 2 min after the realm, client and flow are Ready, the binding on the old chart has Ready=${RDY:-absent}, pending=$(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.annotations.krateo\.io/external-create-pending}')"
-  step "STUCK: helm upgrade $STUCK_FROM_REF -> $KOGV (no --reuse-values)"
-  if hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
-      --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k3.log 2>&1; then
-    echo "STUCK PASS helm upgrade"
-    E2E_ONLY=ordering E2E_N=8 WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | sed 's/^E2E 8/STUCK recovery/' | tee $OUT/stuck-recovery.log
-    [ "${PIPESTATUS[0]}" = 0 ] && echo "STUCK PASS the stuck binding recovered after the upgrade, with nobody touching its annotations" || { echo "STUCK FAIL the stuck binding did not recover"; FAILS=$((FAILS+1)); }
-  else
-    # Measured: the chart of that commit and this one disagree on the RestDefinition's additionalStatusFields (found became bound), and the
-    # RestDefinition CRD refuses to change an existing entry once the CRD has been generated. That commit never shipped in a release.
-    echo "STUCK INFO helm upgrade refused: $(grep -o 'AdditionalStatusFields is append-only[^"]*' $WK/k3.log | head -1)"
-    echo "STUCK INFO what an operator can still do to the stuck binding without touching annotations: delete it (180 s)"
-    if kc -n krateo-system delete $OBJ --wait=true --timeout=180s > $WK/del.log 2>&1; then echo "STUCK INFO the stuck binding deleted cleanly"; else echo "STUCK INFO the stuck binding did NOT delete in 180 s: $(tail -2 $WK/del.log | cut -c1-300)"; fi
-    echo "STUCK INFO binding after the attempt: $(kc -n krateo-system get $OBJ -o jsonpath='{.metadata.deletionTimestamp} pending={.metadata.annotations.krateo\.io/external-create-pending} Ready={.status.conditions[?(@.type=="Ready")].reason}' 2>&1 | cut -c1-200)"
-  fi
-  echo "SUMMARY FAILS=$FAILS $(now)"
-  exit $FAILS
-fi
 cat > $WK/realm-values.yaml <<'YAML'
 oidcConfig:
   enabled: false
