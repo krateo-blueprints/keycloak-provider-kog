@@ -579,8 +579,6 @@ def fx(**stages):
     return d
 
 
-check("observe chain order client -> flows",
-      [s["name"] for s in fras["observe"]["spec"]["api"]] == ["client", "flows"])
 check("client lookup path is the exact clientId query",
       jq(unwrap(FO["client"]["path"]), fx()) == "/admin/realms/krateo/clients?clientId=stepup-test")
 check("flows path", jq(unwrap(FO["flows"]["path"]), fx()) == "/admin/realms/krateo/authentication/flows")
@@ -642,6 +640,28 @@ check("apply: a flow alias that does not exist -> raises, and the message names 
 check("apply: a client that does not exist -> raises, and the message names it",
       raises(FAF, fx(client=[], flows=FFX["flows"]))
       and "client stepup-test not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=[], flows=FFX["flows"]))).stderr)
+both_f = dict(client=FFX["client_unbound"], flows=FFX["flows"])
+check("observe chain order client -> flows -> kclients, the last reading the binding's namespace through the Kubernetes API (no endpointRef)",
+      [s_["name"] for s_ in fras["observe"]["spec"]["api"]] == ["client", "flows", "kclients"]
+      and "endpointRef" not in FO["kclients"] and jq(unwrap(FO["kclients"]["path"]), {"namespace": "kogns"}) == "/apis/keycloak.ogen.krateo.io/v1/namespaces/kogns/keycloakclients")
+st = jq(FOF, fx(**both_f, kclients=FFX["kclients_rival"]))
+check("second writer: a KeycloakClient of the same client declaring the same key -> bound:false, the reason names it",
+      st["bound"] is False and "KeycloakClient stepup-test also declares authenticationFlowBindingOverrides.browser" in st["reason"], st)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=FFX["kclients_rival"]))
+check("second writer: not bound even when the override already equals the flow (both would keep writing it)", st["bound"] is False, st)
+for desc, kc in (("another key", "kclients_other_key"), ("no override declared", "kclients_clean"), ("another realm", "kclients_other_realm")):
+    st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=FFX[kc]))
+    check(f"no second writer ({desc}) -> bound", st["bound"] is True and st["reason"] == "", st)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclientsError=[{"code": 403}]))
+check("the namespace list failed (403) -> the check is skipped, the binding is not wedged", st["bound"] is True, st)
+check("bind: a second writer -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_rival"])) == [])
+check("bind: no second writer -> one PUT", len(jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_clean"]))) == 1)
+check("apply: a second writer -> raises, naming the KeycloakClient",
+      raises(FAF, fx(**both_f, kclients=FFX["kclients_rival"]))
+      and "KeycloakClient stepup-test also declares" in sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, kclients=FFX["kclients_rival"]))).stderr)
+rbac_docs = [d for d in docs if d.get("kind") == "Role" and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
+check("RBAC: group krateo:rdc may only LIST keycloakclients, in this namespace",
+      len(rbac_docs) == 1 and rbac_docs[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakclients"], "verbs": ["list"]}])
 check("bind: client or flow missing -> skipped (no-op)",
       jq(FA["bind"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
       and jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])

@@ -12,6 +12,8 @@
 #   1  a binding declared by alias makes the client use the flow (read back from Keycloak)
 #   4  a KeycloakClient spec edit does not clear the override
 #   5  a binding to a missing flow alias or clientId is not Ready, says why, and no controller restarts
+#   6  a KeycloakClient declaring the same override key is a second writer: the binding is not Ready and names it,
+#      the override does not flap, and removing the key makes the binding Ready
 #   2  an override that points at another flow (what a recreated flow's new id looks like to the binding) is re-pointed
 #      with no manual step; and a flow lost from Keycloak and recreated by its CR is re-bound, and the ladder still works
 #   3  deleting the binding clears ONLY its key: the client, the flow and the other override key remain
@@ -149,6 +151,31 @@ echo "$P" | jq -e ".overrides.browser == \"$FLOW0\" and (.overrides | has(\"dire
 res 5 $? "the bad bindings wrote nothing: browser still the flow, no direct_grant key"
 "${K[@]}" delete "$B" e2e-bad-alias e2e-bad-client --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
 res 5 $? "both bad bindings delete cleanly (finalizer released with nothing to clear)"
+
+echo "== $(now) 6: a KeycloakClient that declares the same override key is a second writer: detected, not fought over"
+"${K[@]}" patch "keycloakclient.$G" stepup-test --type merge \
+  -p "{\"spec\":{\"authenticationFlowBindingOverrides\":{\"browser\":\"$FLOW0\"}}}" >/dev/null
+res 6 $? "the KeycloakClient now declares authenticationFlowBindingOverrides.browser (the same flow id)"
+want_reason stepup-test-browser "also declares authenticationFlowBindingOverrides.browser"
+res 6 $? "the binding's reason names the conflicting KeycloakClient ($(why stepup-test-browser | cut -c1-260))"
+rdy=$("${K[@]}" get "$B/stepup-test-browser" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+[ "$rdy" != True ]
+res 6 $? "the binding is not Ready while both declare the key (Ready=${rdy:-absent})"
+STABLE=0
+for n in 1 2 3; do
+  probe show
+  echo "    read $n at $(now): browser override $(pj '.overrides.browser // "(none)"')"
+  [ "$(pj '.overrides.browser // ""')" = "$FLOW0" ] || STABLE=1
+  [ "$n" = 3 ] || sleep 100
+done
+res 6 "$STABLE" "Keycloak's override did not move over three reads about 100 s apart (no flapping)"
+"${K[@]}" patch "keycloakclient.$G" stepup-test --type merge -p '{"spec":{"authenticationFlowBindingOverrides":null}}' >/dev/null
+res 6 $? "the key is removed from the KeycloakClient"
+"${K[@]}" wait --for=condition=Ready "$B/stepup-test-browser" --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 6 $? "the binding becomes Ready again"
+probe show
+echo "$P" | jq -e ".overrides.browser == \"$FLOW0\"" >/dev/null
+res 6 $? "and the override is still the flow"
 
 echo "== $(now) 2a: an override that points at another flow is re-pointed with no manual step"
 probe set-override browser browser

@@ -48,7 +48,7 @@ Two things are NOT in these manifests:
   override key. So the flow, the client and the binding can be applied together, in any order: the binding stays not
   Ready (`status.reason` says whether the client or the flow is missing) until both exist. A flow recreated with a
   new UUID is re-bound on the binding's next reconcile, within `WAIT`; deleting the binding clears only that override
-  key. The client CR must not also declare `authenticationFlowBindingOverrides.browser` (one writer per key).
+  key. If the client CR also declared `authenticationFlowBindingOverrides.browser`, the binding would report it (not Ready, reason naming the client) and write nothing.
 
 ## Versions
 

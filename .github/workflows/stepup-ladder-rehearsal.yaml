@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   rehearse:
-    name: rehearse (kog ${{ matrix.kog }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }})
+    name: rehearse (kog ${{ matrix.kog }}${{ matrix.upgrade_from && format(' upgraded from {0}', matrix.upgrade_from) || '' }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }})
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -38,8 +38,17 @@ jobs:
           - kog: local
             oasgen: "1.11.0"
             authn: "0.63.0"
+          # The upgrade proof: published 0.17.2 with the demo as it was (the two-step apply), then helm upgrade to this
+          # commit's chart without --reuse-values; hack/check-version-move.sh compares before and after.
+          - kog: local
+            oasgen: "1.11.0"
+            authn: "0.61.0"
+            upgrade_from: "0.17.2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The upgrade arm extracts the demo at the merge base with main.
+          fetch-depth: 0
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
@@ -53,6 +62,7 @@ jobs:
           KOG_VERSION: ${{ matrix.kog }}
           OASGEN_VERSION: ${{ matrix.oasgen }}
           AUTHN_VERSION: ${{ matrix.authn }}
+          UPGRADE_FROM: ${{ matrix.upgrade_from }}
           OUT: ${{ runner.temp }}/out
         run: demo/stepup-ladder-krateo/ci/rehearse.sh
 
@@ -67,6 +77,8 @@ jobs:
             grep -hE '^CHECK |^RESULT |id_token claims|authn step-up groups|issuer base' "$OUT/accept.log" 2>/dev/null || echo "no acceptance log"
             echo '--- KeycloakClientFlowBinding e2e'
             grep -hE '^E2E ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
+            echo '--- upgrade'
+            grep -hE '^UPGRADE ' "$OUT/upgrade.log" 2>/dev/null || echo "not an upgrade arm"
             echo '--- Ready flap under edit'
             cat "$OUT/flap-summary.txt" 2>/dev/null || echo "no flap log"
             echo '```'
@@ -75,6 +87,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: rehearsal-kog-${{ matrix.kog }}-oasgen-${{ matrix.oasgen }}-authn-${{ matrix.authn }}
+          name: rehearsal-kog-${{ matrix.kog }}${{ matrix.upgrade_from && format('-from-{0}', matrix.upgrade_from) || '' }}-oasgen-${{ matrix.oasgen }}-authn-${{ matrix.authn }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn

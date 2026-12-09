@@ -16,6 +16,14 @@ update), the client's other fields and other override keys are never sent, and t
 
 Request context (extras): the identifiers realm, clientId, type, flowAlias, and for create/update the whole `spec`.
 
+SECOND WRITER GUARD. A KeycloakClient that declares authenticationFlowBindingOverrides.<type> for the same client
+would write the same key (both controllers fight over it forever). The `kclients` stage lists the KeycloakClient CRs of
+the binding's namespace through the Kubernetes API (no endpointRef: snowplow then calls the API as the calling
+controller's authn identity, group krateo:rdc, which templates/delegation-identity.yaml lets `list keycloakclients` in
+this release's namespace). A rival with the same realm, clientId and key makes the observe report bound:false with a
+reason that names it, and makes the apply write nothing and raise. If the list fails (the binding lives in another
+namespace than the release, so the identity may not list there) the check is skipped, never fatal.
+
 Resolution chain (each stage dependsOn the previous one):
   client GET /clients?clientId=<clientId>   -> the client (exact clientId match in jq; the query is a substring search)
   flows  GET /authentication/flows          -> the realm's top-level flows (exact alias match in jq)
@@ -53,22 +61,34 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
+    - name: kclients
+      dependsOn:
+        name: flows
+        iterator: '[{namespace: .namespace}]'
+      path: '${ "/apis/keycloak.ogen.krateo.io/v1/namespaces/" + .namespace + "/keycloakclients" }'
+      continueOnError: true
+      errorKey: kclientsError
   filter: |-
     def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
     if hard(.clientError) or hard(.flowsError)
     then error("Keycloak lookup failed: the binding's state is unknown") else . end
-    | .realm as $realm
     | .clientId as $cid
-    | .flowAlias as $fa
+    | .realm as $realm
     | .type as $t
+    | ([(.kclients | objects | .items // [])[]
+        | select((.spec.clientId == $cid) and ((.spec.realm // $realm) == $realm)
+                 and ((.spec.authenticationFlowBindingOverrides // {}) | has($t)))
+        | .metadata.name]) as $rivals
+    | .flowAlias as $fa
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
     | ((($c.authenticationFlowBindingOverrides // {})[$t]) // "") as $cur
-    | {bound: (($c != null) and ($f != null) and ($cur == $f.id)),
+    | {bound: (($rivals | length) == 0 and ($c != null) and ($f != null) and ($cur == $f.id)),
        clientUuid: ($c.id // ""),
        flowId: ($f.id // ""),
        currentFlowId: $cur,
-       reason: (if $c == null then "client \($cid) not found in realm \($realm)"
+       reason: (if ($rivals | length) > 0 then "KeycloakClient \($rivals[0]) also declares authenticationFlowBindingOverrides.\($t) for client \($cid): two writers on one key, remove it from the KeycloakClient"
+                elif $c == null then "client \($cid) not found in realm \($realm)"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
                 elif $cur != $f.id then "binding to flow \($fa) not applied yet"
                 else "" end)}
@@ -98,16 +118,28 @@ spec:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
-    - name: bind
+    - name: kclients
       dependsOn:
         name: flows
+        iterator: '[{namespace: .namespace}]'
+      path: '${ "/apis/keycloak.ogen.krateo.io/v1/namespaces/" + .namespace + "/keycloakclients" }'
+      continueOnError: true
+      errorKey: kclientsError
+    - name: bind
+      dependsOn:
+        name: kclients
         iterator: >-
           .clientId as $cid
-          | .flowAlias as $fa
+          | .realm as $realm
           | .type as $t
+          | ([(.kclients | objects | .items // [])[]
+              | select((.spec.clientId == $cid) and ((.spec.realm // $realm) == $realm)
+                       and ((.spec.authenticationFlowBindingOverrides // {}) | has($t)))
+              | .metadata.name]) as $rivals
+          | .flowAlias as $fa
           | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
           | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-          | if ($c == null) or ($f == null) then []
+          | if ($c == null) or ($f == null) or (($rivals | length) > 0) then []
             else [{realm: .realm, cu: $c.id,
                    body: {clientId: $cid, authenticationFlowBindingOverrides: {($t): $f.id}}}] end
       endpointRef:
@@ -124,10 +156,17 @@ spec:
   # missing. (The delete path never goes through here, so a binding whose client or flow is gone can still be deleted.)
   filter: |-
     .clientId as $cid
+    | .realm as $realm
+    | .type as $t
+    | ([(.kclients | objects | .items // [])[]
+        | select((.spec.clientId == $cid) and ((.spec.realm // $realm) == $realm)
+                 and ((.spec.authenticationFlowBindingOverrides // {}) | has($t)))
+        | .metadata.name]) as $rivals
     | .flowAlias as $fa
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-    | if $c == null then error("client \($cid) not found in realm \(.realm)")
+    | if ($rivals | length) > 0 then error("KeycloakClient \($rivals[0]) also declares authenticationFlowBindingOverrides.\($t) for client \($cid): two writers on one key, remove it from the KeycloakClient")
+      elif $c == null then error("client \($cid) not found in realm \(.realm)")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \(.realm)")
       else {} end
 ---

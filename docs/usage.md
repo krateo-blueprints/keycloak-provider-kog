@@ -563,10 +563,16 @@ spec:
 - **How it writes.** One `PUT /clients/{uuid}` whose body is only `clientId` and the one override key. Keycloak's client
   update applies a representation field by field and each override key on its own (an empty value removes it), so there is
   no read-modify-write of the client, nothing to race a `KeycloakClient` update, and no other field is sent.
-- **One writer per key.** Do not also set the same key in a `KeycloakClient`'s `authenticationFlowBindingOverrides`: the two
-  CRs would fight over it. A `KeycloakClient` that omits the field leaves the override alone (its update merges that map with
-  what Keycloak holds, `partialFields`, and the CI e2e edits the client and checks the override survives). A `KeycloakClient`
-  that still declares the field keeps working as before; prefer the binding.
+- **One writer per key, detected.** If a `KeycloakClient` of the same realm and `clientId` also declares
+  `authenticationFlowBindingOverrides.<type>`, both controllers would write that key forever. The binding lists the
+  `KeycloakClient` CRs of its namespace (Kubernetes API, as the controller's authn identity, which this chart lets `list
+  keycloakclients` in the release namespace) and, when it finds one, reports `status.bound: false` with a `status.reason`
+  that names it, shows a not-Ready condition, and writes nothing; the `KeycloakClient` keeps its value. Remove the key from
+  the `KeycloakClient` and the binding becomes Ready. The check needs that list permission: for a binding in another
+  namespace than the release, or with `executionIdentity.enabled: false` and no equivalent grant, the list is refused and
+  the check is skipped (the binding still works). A `KeycloakClient` that omits the field leaves the override alone (its
+  update merges that map with what Keycloak holds, `partialFields`; the CI e2e edits the client and checks the override
+  survives).
 - Delegated to Snowplow RESTActions, so it needs what `KeycloakClientOptionalClientScope` needs.
 
 ## Verify the admin-token path

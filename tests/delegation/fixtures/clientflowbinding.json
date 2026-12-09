@@ -1,22 +1,151 @@
 {
-  "client_unbound": [
-    {"id": "c-step", "clientId": "stepup-test"},
-    {"id": "c-step2", "clientId": "stepup-test-2", "authenticationFlowBindingOverrides": {"browser": "f-other"}}
-  ],
-  "client_bound": [
-    {"id": "c-step", "clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": "f-step", "direct_grant": "f-dg"}}
-  ],
-  "client_stale": [
-    {"id": "c-step", "clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": "f-old"}}
-  ],
-  "client_only_dg": [
-    {"id": "c-step", "clientId": "stepup-test", "authenticationFlowBindingOverrides": {"direct_grant": "f-dg"}}
-  ],
-  "flows": [
-    {"id": "f-browser", "alias": "browser", "topLevel": true, "builtIn": true},
-    {"id": "f-step", "alias": "stepup-browser", "topLevel": true, "builtIn": false},
-    {"id": "f-step2", "alias": "stepup-browser-2", "topLevel": true, "builtIn": false}
-  ],
-  "verify_cleared": {"id": "c-step", "clientId": "stepup-test", "authenticationFlowBindingOverrides": {"direct_grant": "f-dg"}},
-  "verify_still_set": {"id": "c-step", "clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": "f-step", "direct_grant": "f-dg"}}
+ "client_unbound": [
+  {
+   "id": "c-step",
+   "clientId": "stepup-test"
+  },
+  {
+   "id": "c-step2",
+   "clientId": "stepup-test-2",
+   "authenticationFlowBindingOverrides": {
+    "browser": "f-other"
+   }
+  }
+ ],
+ "client_bound": [
+  {
+   "id": "c-step",
+   "clientId": "stepup-test",
+   "authenticationFlowBindingOverrides": {
+    "browser": "f-step",
+    "direct_grant": "f-dg"
+   }
+  }
+ ],
+ "client_stale": [
+  {
+   "id": "c-step",
+   "clientId": "stepup-test",
+   "authenticationFlowBindingOverrides": {
+    "browser": "f-old"
+   }
+  }
+ ],
+ "client_only_dg": [
+  {
+   "id": "c-step",
+   "clientId": "stepup-test",
+   "authenticationFlowBindingOverrides": {
+    "direct_grant": "f-dg"
+   }
+  }
+ ],
+ "flows": [
+  {
+   "id": "f-browser",
+   "alias": "browser",
+   "topLevel": true,
+   "builtIn": true
+  },
+  {
+   "id": "f-step",
+   "alias": "stepup-browser",
+   "topLevel": true,
+   "builtIn": false
+  },
+  {
+   "id": "f-step2",
+   "alias": "stepup-browser-2",
+   "topLevel": true,
+   "builtIn": false
+  }
+ ],
+ "verify_cleared": {
+  "id": "c-step",
+  "clientId": "stepup-test",
+  "authenticationFlowBindingOverrides": {
+   "direct_grant": "f-dg"
+  }
+ },
+ "verify_still_set": {
+  "id": "c-step",
+  "clientId": "stepup-test",
+  "authenticationFlowBindingOverrides": {
+   "browser": "f-step",
+   "direct_grant": "f-dg"
+  }
+ },
+ "kclients_rival": {
+  "items": [
+   {
+    "metadata": {
+     "name": "other"
+    },
+    "spec": {
+     "realm": "krateo",
+     "clientId": "someone-else",
+     "authenticationFlowBindingOverrides": {
+      "browser": "x"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "name": "stepup-test"
+    },
+    "spec": {
+     "realm": "krateo",
+     "clientId": "stepup-test",
+     "authenticationFlowBindingOverrides": {
+      "browser": "f-step"
+     }
+    }
+   }
+  ]
+ },
+ "kclients_other_key": {
+  "items": [
+   {
+    "metadata": {
+     "name": "stepup-test"
+    },
+    "spec": {
+     "realm": "krateo",
+     "clientId": "stepup-test",
+     "authenticationFlowBindingOverrides": {
+      "direct_grant": "f-dg"
+     }
+    }
+   }
+  ]
+ },
+ "kclients_clean": {
+  "items": [
+   {
+    "metadata": {
+     "name": "stepup-test"
+    },
+    "spec": {
+     "realm": "krateo",
+     "clientId": "stepup-test"
+    }
+   }
+  ]
+ },
+ "kclients_other_realm": {
+  "items": [
+   {
+    "metadata": {
+     "name": "stepup-test"
+    },
+    "spec": {
+     "realm": "other",
+     "clientId": "stepup-test",
+     "authenticationFlowBindingOverrides": {
+      "browser": "f-step"
+     }
+    }
+   }
+  ]
+ }
 }
