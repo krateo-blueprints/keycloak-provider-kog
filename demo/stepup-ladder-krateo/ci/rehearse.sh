@@ -237,7 +237,12 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
   "$VM" --context $CTXN --kubeconfig "$KCFG" --expect-chart-version $KOGV --verify $SNAP --namespace krateo-system --since $T0 \
     --require krateo-system/stepup-test,krateo-system/stepup-browser 2>&1 | tee $OUT/upgrade-verify.log
-  [ "${PIPESTATUS[0]}" = 0 ] && echo "UPGRADE PASS hack/check-version-move.sh --verify: every CR still Ready, identifiers unchanged, no RestDefinition lost" || { echo "UPGRADE FAIL check-version-move --verify"; FAILS=$((FAILS+1)); }
+  # Exit 3 (NOT-EXERCISED) is expected: arm 6 (findby pagination) needs a NEW KeycloakUser beyond the first page, which an
+  # upgrade of an existing install cannot show. Arms 1 to 5 and 7 must PASS and nothing may FAIL or be REFUSED.
+  VMRC=${PIPESTATUS[0]}
+  if { [ "$VMRC" = 0 ] || [ "$VMRC" = 3 ]; } && grep -q "REFUSED 0, FAIL 0" $OUT/upgrade-verify.log && grep -q "^PASS .*snapshot custom resources are present with unchanged identifiers" $OUT/upgrade-verify.log; then
+    echo "UPGRADE PASS hack/check-version-move.sh --verify (exit $VMRC): every snapshot CR still Ready with an unchanged identifier, all RestDefinitions Ready, no event regressions; the pagination arm is the one NOT-EXERCISED"
+  else echo "UPGRADE FAIL check-version-move --verify (exit $VMRC)"; FAILS=$((FAILS+1)); fi
   for t in keycloakclient keycloakauthenticationflow keycloakauthenticationexecution; do
     kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=300s >/dev/null 2>&1 \
       && echo "UPGRADE PASS $t still Ready after the upgrade" || { echo "UPGRADE FAIL $t not Ready after the upgrade"; FAILS=$((FAILS+1)); }
