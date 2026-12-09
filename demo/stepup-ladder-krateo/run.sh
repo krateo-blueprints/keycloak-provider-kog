@@ -34,9 +34,10 @@ need_url() {
 }
 subst() { # subst file: fill the placeholders on stdout
   sed -e "s|KEYCLOAK_URL_PLACEHOLDER|$KEYCLOAK_URL|g" -e "s|KC_INTERNAL_URL_PLACEHOLDER|$KC_INTERNAL_URL|g" \
-      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" -e "s|^  # LISTED_FIELD\$|$LISTED_LINE|" "$1"
+      -e "s|AUTHN_URL_PLACEHOLDER|$AUTHN_URL|g" -e "s|^  # LISTED_FIELD\$|$LISTED_LINE|" -e "s|EXPECT_UNLISTED_PLACEHOLDER|$EXPECT_UNLISTED|" "$1"
 }
 LISTED_LINE="  # spec.listed not rendered"
+EXPECT_UNLISTED=0
 OIDC_CRD=oidcconfigs.oidc.authn.krateo.io
 # Three-way: prints "yes" (every served version declares spec.listed), "no" (the CRD was read and a served version
 # lacks it: the apiserver would silently prune the field), and refuses (exit 1) if the CRD cannot be read or does not
@@ -143,7 +144,7 @@ accept() {
   local unlisted=0
   local declared; declared=$(crd_declares_listed) || exit 1
   if [ "$declared" = yes ]; then
-    unlisted=1; LISTED_LINE="  listed: false"
+    unlisted=1; EXPECT_UNLISTED=1; LISTED_LINE="  listed: false"
   elif [ "${REQUIRE_UNLISTED:-0}" = 1 ]; then
     echo "REFUSING: REQUIRE_UNLISTED=1 and the CRD $OIDC_CRD does not declare spec.listed (needs authn-crds >= 0.63.0); nothing was created" >&2
     exit 1

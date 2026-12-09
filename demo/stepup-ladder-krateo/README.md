@@ -182,8 +182,15 @@ version declares `spec.listed` (authn-crds >= 0.63.0, authn#186):
 If the CRD cannot be read (no permission, apiserver error, CRD absent) or has an unexpected shape, `accept`
 refuses before creating anything, whatever `REQUIRE_UNLISTED` says: failing to look is not the field being absent.
 
-The CI rehearsal runs one arm on authn and authn-crds 0.63.0 (asserting the read-back) and the others on 0.61.0
-(asserting the WARN path).
+The read-back proves only that the field is stored. During a roll the installer applies authn-crds before authn, and
+an authn roll can fail, so an old authn pod can still list every OIDCConfig while the CRD already has the field.
+The acceptance Job therefore also does an unauthenticated `GET /strategies` against the same authn base URL as its
+other calls, as its first check, and prints `CHECK strategies PASS  stepup-demo absent` (required on the unlisted
+path: a listed entry fails accept and the trap deletes the object) or `... listed (expected on authn < 0.63.0)`
+(recorded only, on the warn path). The response is a JSON array of entries with `kind`, `path` and `name`.
+
+The CI rehearsal runs one arm on authn and authn-crds 0.63.0 (asserting the read-back and `absent`) and the others on 0.61.0
+(asserting the WARN path and `listed`).
 
 ## Timeouts: nothing here may assume seconds
 

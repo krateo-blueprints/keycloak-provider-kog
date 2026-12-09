@@ -6,6 +6,8 @@ in memory, and sent to Keycloak / authn; nothing derived from them except the de
 named below is written to stdout.
 
 Checks (each prints PASS or FAIL; the exit code is non-zero if any FAIL):
+  strategies  unauthenticated GET <authn>/strategies: with EXPECT_UNLISTED=1 the OIDCConfig must NOT be named
+     (proves the running authn honours spec.listed, not only that the CRD stores it); with 0 it is only recorded
   1  every CR of the demo exists and is Ready
   2  Keycloak shows the ladder's flow bound as the browser-flow override of the test client
   3  a plain login (password only) yields acr=silver
@@ -40,6 +42,7 @@ REDIRECT = E["REDIRECT_URI"]
 AUTHN = E["AUTHN_URL"].rstrip("/")
 OIDC_CONFIG = E["OIDC_CONFIG"]
 SELECTOR = E.get("CR_SELECTOR", "app.kubernetes.io/part-of=stepup-ladder-krateo")
+EXPECT_UNLISTED = E.get("EXPECT_UNLISTED", "0") == "1"
 PLURALS = E["CR_PLURALS"].split(",")
 
 
@@ -228,10 +231,28 @@ def show(c):
     print("    id_token claims: " + json.dumps(out, sort_keys=True), flush=True)
 
 
+def check_strategies():
+    """authn's GET /strategies is a JSON array of {kind, path, name?, ...}; an OIDCConfig appears with its name."""
+    try:
+        s, _, b = call(urllib.request.build_opener(), "GET", AUTHN + "/strategies")
+        if s != 200:
+            raise RuntimeError("HTTP %d" % s)
+        names = [x.get("name") for x in json.loads(b)]
+    except Exception as e:
+        verdict("strategies", False, "GET /strategies: %s" % e)
+        return
+    listed = OIDC_CONFIG in names
+    if EXPECT_UNLISTED:
+        verdict("strategies", not listed, "%s %s" % (OIDC_CONFIG, "listed (the running authn ignores spec.listed)" if listed else "absent"))
+    else:
+        verdict("strategies", True, "%s %s" % (OIDC_CONFIG, "listed (expected on authn < 0.63.0)" if listed else "absent"))
+
+
 def run():
     global PUBLIC
     PUBLIC = discover_public_base()
     print("    issuer base (from discovery): %s; this pod reaches Keycloak at %s" % (PUBLIC, KC))
+    check_strategies()
     check_crs()
     check_binding()
 

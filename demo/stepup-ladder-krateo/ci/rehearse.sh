@@ -209,9 +209,13 @@ step "DEMO SET: run.sh accept"
 if [ "$(printf '%s\n0.63.0\n' "$AUTHNV" | sort -V | head -1)" = 0.63.0 ]; then
   grep -q '^unlisted: spec.listed=false read back' $OUT/accept.log && ! grep -q '^WARN: ' $OUT/accept.log \
     && pass "OIDCConfig unlisted (read-back false)" || fail "authn $AUTHNV: expected the unlisted read-back"
+  grep -qE '^CHECK strategies PASS +stepup-demo absent$' $OUT/accept.log \
+    && pass "GET /strategies does not name stepup-demo" || fail "authn $AUTHNV: expected /strategies to omit stepup-demo"
 else
   grep -q '^WARN: .*spec.listed' $OUT/accept.log && ! grep -q '^unlisted:' $OUT/accept.log \
     && pass "WARN path (CRD lacks spec.listed)" || fail "authn $AUTHNV: expected the WARN path"
+  grep -qE '^CHECK strategies PASS +stepup-demo listed' $OUT/accept.log \
+    && pass "GET /strategies names stepup-demo (expected before 0.63.0)" || fail "authn $AUTHNV: expected /strategies to name stepup-demo"
 fi
 
 step "READY-FLAP log (3 min)"
