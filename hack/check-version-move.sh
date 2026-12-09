@@ -376,10 +376,35 @@ else
               | if length==0 then "no-Ready-condition\u001f\u001f"
                 else .[0] | "\(.status)\u001f\(.reason // "")\u001f\((.message // "")|gsub("[\\n\\t]";" ")|.[0:200])" end) end' "$2"
   }
+  # LABELS for the not-Ready windows oasgen-provider reports. Every one of them is self-resolving, so the label never
+  # changes the verdict: a RestDefinition that does not settle within --rd-settle-timeout FAILs whatever its message.
+  # Each row is a stable message prefix (up to the first format verb) and its label. The strings are the observeDrift
+  # call sites of oasgen-provider 1.11.0, go/oasgen-provider/internal/controllers/restdefinition/restdefinition.go.
+  # No oasgen-provider test pins them yet (oasgen-provider#1267 asks for that), so an upstream reword shows up here as
+  # "unrecognised", not as a failure. The two RBAC rows are repaired by Update (syncAuthSecretRBAC, syncSecretRefRBAC).
+  RD_LABELS=(
+    "the OpenAPI document changed; regenerating the CRD|OpenAPI document changed, CRD regenerating"
+    "spec.resource changed; regenerating the CRD|spec.resource changed, CRD regenerating"
+    "the provider that generated this CRD has been upgraded; regenerating the CRD|oasgen-provider upgraded, CRD regenerating"
+    "the Configuration's authentication secret references changed; redeploying the controller|auth secret references changed, controller redeploying"
+    "the secretRef resolvers of this kind's instances reference a different|secretRef resolvers changed, RBAC reprovisioning"
+    "retiring served CRD versions that are no longer declared|retiring served versions (oasgen prune, by design)"
+    "the rendered resources changed; redeploying|rendered resources changed, redeploying"
+    "the deployed resources drifted from the render; redeploying|deployed resources drifted, redeploying"
+    "the auth-secret RBAC |auth-secret RBAC reprovisioning"
+    "the secretRef RBAC |secretRef RBAC reprovisioning"
+  )
+  rd_label() { # message -> known label, or nothing
+    local row
+    for row in "${RD_LABELS[@]}"; do
+      if [[ "$1" == "${row%%|*}"* ]]; then echo "${row#*|}"; return; fi
+    done
+  }
   rd_class() { # status reason message
-    if [ "$1" = "True" ]; then echo "Ready=True"
-    elif [[ "$3" == "$PRUNE_PREFIX"* ]]; then echo "retiring served versions (oasgen prune, by design)"
-    else echo "not Ready: ${2:-$1}${3:+: $3}"; fi
+    local l
+    if [ "$1" = "True" ]; then echo "Ready=True"; return; fi
+    l=$(rd_label "$3")
+    if [ -n "$l" ]; then echo "$l"; else echo "not Ready: ${2:-$1}${3:+: $3}"; fi
   }
   # eval_rds FILE: records transitions of every expected RD that was ever not Ready; sets NOTREADY to the count of
   # expected RDs not Ready=True in FILE
@@ -390,7 +415,13 @@ else
       IFS=$'\x1f' read -r st re msg < <(rd_state "$rd" "$f")
       if [ "$st" != "True" ]; then NOTREADY=$((NOTREADY+1)); [ -f "$WORK/rdw/$rd.first" ] || echo "$now" >"$WORK/rdw/$rd.first"; fi
       [ -f "$WORK/rdw/$rd.first" ] || continue
-      case "$msg" in "$PRUNE_PREFIX"*) : >"$WORK/rdw/$rd.prune" ;; esac
+      if [ "$st" != "True" ]; then
+        cls=$(rd_label "$msg")
+        if [ -n "$cls" ]; then echo "$cls" >"$WORK/rdw/$rd.label"
+        elif [ -n "$msg" ] && { [ ! -f "$WORK/rdw/$rd.label" ] || [[ "$(cat "$WORK/rdw/$rd.label")" == unrecognised* ]]; }; then
+          echo "unrecognised: $msg" >"$WORK/rdw/$rd.label"
+        fi
+      fi
       [ "$st" = "True" ] && [ ! -f "$WORK/rdw/$rd.end" ] && echo "$now" >"$WORK/rdw/$rd.end"
       [ "$st" != "True" ] && rm -f "$WORK/rdw/$rd.end"
       sig="$st|$re|$msg"
@@ -402,14 +433,13 @@ else
       fi
     done < <(jq -r '.[]|[.rd,.kind]|@tsv' "$WORK/expected.json")
   }
-  PRUNE_PREFIX="retiring served CRD versions"
   # the two reads taken above: the second one is the state at the start of the wait
   eval_rds "$WORK/rd1.json"; N1=$NOTREADY
   eval_rds "$WORK/rd2.json"; N2=$NOTREADY
   if [ "$N1" -eq 0 ] && [ "$N2" -eq 0 ]; then CONSEC=2; elif [ "$N2" -eq 0 ]; then CONSEC=1; else CONSEC=0; fi
   DEADLINE=$(( $(date +%s) + RD_TIMEOUT )); TIMEDOUT=0; UNREADABLE=0
   if [ "$CONSEC" -lt 2 ]; then
-    note "not every RestDefinition was Ready=True on both reads; waiting up to ${RD_TIMEOUT}s (--rd-settle-timeout) for Ready=True on two consecutive reads (a prune of a superseded served CRD version is by design, oasgen-provider#1267)"
+    note "not every RestDefinition was Ready=True on both reads; waiting up to ${RD_TIMEOUT}s (--rd-settle-timeout) for Ready=True on two consecutive reads (oasgen-provider regenerates, redeploys or prunes by design, oasgen-provider#1267)"
   fi
   while [ "$CONSEC" -lt 2 ]; do
     if [ "$CONSEC" -eq 1 ]; then sleep "$SETTLE"; else sleep "$RD_POLL"; fi
@@ -430,23 +460,24 @@ else
       rd=$(basename "$f" .first)
       [ -f "$WORK/rdw/$rd.end" ] && continue
       IFS=$'\x1f' read -r st re msg <"$WORK/rdw/$rd.last"
-      if [ -f "$WORK/rdw/$rd.prune" ]; then
-        fail "RestDefinition $rd did not settle within ${RD_TIMEOUT}s: last seen $(rd_class "$st" "$re" "$msg")"
-      else
-        fail "RestDefinition $rd stayed $(rd_class "$st" "$re" "$msg") for ${RD_TIMEOUT}s"
-      fi
+      fail "RestDefinition $rd did not settle within ${RD_TIMEOUT}s: last seen $(rd_class "$st" "$re" "$msg") (label: $(cat "$WORK/rdw/$rd.label" 2>/dev/null || echo "none, no message"))"
     done
   else
     pass "all $NRD expected RestDefinitions Ready=True on two consecutive reads (final confirmation ${SETTLE}s after the previous read)"
   fi
-  PRUNED=""
-  for f in "$WORK"/rdw/*.prune; do
+  WINDOWS=""
+  for f in "$WORK"/rdw/*.first; do
     [ -e "$f" ] || continue
-    rd=$(basename "$f" .prune)
-    if [ -f "$WORK/rdw/$rd.end" ]; then PRUNED="$PRUNED $rd=$(( $(cat "$WORK/rdw/$rd.end") - $(cat "$WORK/rdw/$rd.first") ))s"
-    else PRUNED="$PRUNED $rd=unsettled"; fi
+    rd=$(basename "$f" .first)
+    lab=$(cat "$WORK/rdw/$rd.label" 2>/dev/null || echo "not Ready without a message")
+    if [ -f "$WORK/rdw/$rd.end" ]; then WINDOWS="$WINDOWS
+              INFO: $rd was not Ready for $(( $(cat "$WORK/rdw/$rd.end") - $(cat "$f") ))s: $lab"
+    else WINDOWS="$WINDOWS
+              INFO: $rd had not settled: $lab"; fi
   done
-  [ -z "$PRUNED" ] || note "INFO: RestDefinitions that went through a served-version prune window (oasgen-provider#1267), first seen not Ready to Ready=True:$PRUNED"
+  if [ -n "$WINDOWS" ]; then
+    note "INFO: RestDefinitions that were not Ready during this check (first seen not Ready to Ready=True); the labels name oasgen-provider's own drift windows and do not change the verdict (oasgen-provider#1267):$WINDOWS"
+  fi
 fi
 
 echo "--- 4. findby-kind custom resources Ready with identifier set, two reads"
