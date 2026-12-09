@@ -165,7 +165,11 @@ What `apply` and `cleanup` touch: `apply` first REFUSES, creating nothing, if an
 exists without the label `app.kubernetes.io/part-of=stepup-ladder-krateo` (for example a `keycloak-admin`
 Configuration owned by a chart): the demo never adopts what is not its own. Everything it creates carries that label
 and `cleanup` deletes by that label, kind by kind. The only exceptions are authn's two Secrets for the test user,
-which authn creates without our label: `cleanup` deletes one only if authn's own annotation names `stepup-demo`.
+which authn creates without our label: `cleanup` deletes one only if its `authn.krateo.io/claim` annotation (authn's
+own record of whom the credential was issued to, a JSON array) is exactly `["oidc", "<KEYCLOAK_URL>/realms/krateo",
+"<the test user's Keycloak id>"]`, parsed with `jq`. The id is the KeycloakUser's `status.id`, recorded by `apply` and
+read again at the start of `cleanup`. A Secret that names someone else, or has no parsable claim, is never deleted, and
+if the id is unknown (the user is gone and nothing was recorded) nothing is deleted and `cleanup` says so.
 A before and after guard also records, at the start of `apply`, the uid of every KeycloakUser and
 KeycloakUserConfiguration this run did not create (those without the label), and `cleanup` ends by checking each
 still exists with the same uid, failing loudly with its kind and name otherwise. It prints names and "uid unchanged"
@@ -230,7 +234,9 @@ can flap under an edit; a flap is recorded, not a failure. Measured in CI after 
 ```
 
 Deletes, in this order and waiting for each: the Jobs, the OIDCConfig, the client (Keycloak refuses to delete a
-flow a client still binds), the executions, the flow, the user, the orphan-annotated required-action CR (the built-in action stays), the Configurations, the Secrets by name (`stepup-demo-user`, `stepup-test-client`, authn's
-`stepup-demo-clientconfig-stepup` and `stepup-demo-clientconfig`), and the scripts and RBAC. It ends by listing
-what carries the demo's label (nothing). Left in Keycloak by design: the built-in `CONFIGURE_TOTP` action. The realm attribute is owned by the realm
+flow a client still binds), the executions, the flow, the user, the orphan-annotated required-action CR (the built-in action stays), the Configurations, the labelled Secrets (`stepup-demo-user`, `stepup-test-client`), authn's
+`stepup-demo-clientconfig-stepup` and `stepup-demo-clientconfig` when their claim names the test user (see above),
+and the scripts and RBAC. It ends by listing what carries the demo's label and checking both authn Secrets, and
+FAILS (exit 1, with `left:` lines) if anything remains: it prints `nothing left` only when nothing does. Set
+`KEYCLOAK_URL` for a cleanup run without a recorded issuer. Left in Keycloak by design: the built-in `CONFIGURE_TOTP` action. The realm attribute is owned by the realm
 release's values and is not touched.

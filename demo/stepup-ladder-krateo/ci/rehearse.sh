@@ -55,6 +55,9 @@ cleanup() {
 trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
 
+step "unit test: the authn Secret ownership predicate"
+"$DEMO/ci/test-claim.sh" 2>&1 | tee "$OUT/test-claim.log"; [ "${PIPESTATUS[0]}" = 0 ] && pass "claim predicate unit test" || fail "claim predicate unit test"
+
 echo "start $(now) load: $(uptime); kind $(kind version); helm $(helm version --short)"
 kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
 kind create cluster --name $NAME --kubeconfig "$KCFG" --wait 180s || exit 1
@@ -271,7 +274,15 @@ step "KeycloakClientFlowBinding e2e (ci/binding-e2e.sh)"
 WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/binding-e2e.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "binding e2e" || fail "binding e2e"
 kc -n krateo-system delete oidcconfig -l app.kubernetes.io/part-of=stepup-rehearsal-control --ignore-not-found >/dev/null && pass "control OIDCConfig removed" || fail "control OIDCConfig not removed"
 step "cleanup via run.sh"
-./run.sh cleanup 2>&1 | tee $OUT/cleanup.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh cleanup" || fail "run.sh cleanup"
+# The authn Secrets exist before cleanup (accept made them; names only), else the assertion below proves nothing.
+kc -n krateo-system get secret stepup-demo-clientconfig-stepup -o name >/dev/null 2>&1 \
+  && pass "authn step-up Secret exists before cleanup" || fail "authn step-up Secret does not exist before cleanup"
+./run.sh cleanup 2>&1 | tee $OUT/cleanup.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "run.sh cleanup exits 0" || fail "run.sh cleanup exits non-zero"
+for sn in stepup-demo-clientconfig-stepup stepup-demo-clientconfig; do
+  kc -n krateo-system get secret $sn -o name >/dev/null 2>&1 && fail "authn Secret $sn still exists after cleanup" || pass "authn Secret $sn gone after cleanup"
+done
+grep -q "^deleted: secret/stepup-demo-clientconfig-stepup " $OUT/cleanup.log && pass "step-up Secret deleted by claim match" || fail "step-up Secret not deleted by claim match"
+grep -q '^nothing left: ' $OUT/cleanup.log && ! grep -q '^left: ' $OUT/cleanup.log && pass "cleanup reports nothing left" || fail "cleanup reports objects left"
 grep -q "^guard: keycloak-admin uid unchanged\|^guard: keycloakuserconfiguration/keycloak-admin uid unchanged" $OUT/cleanup.log && pass "guard: keycloak-admin uid unchanged after cleanup" || fail "guard did not confirm keycloak-admin"
 echo "SUMMARY FAILS=$FAILS $(now)"
 exit $FAILS
