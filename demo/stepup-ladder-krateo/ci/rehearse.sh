@@ -219,7 +219,7 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   step "UPGRADE $UPGRADE_FROM -> $KOGV: the demo as it was before this change, applied on $UPGRADE_FROM"
   BASE=$(git -C "$DEMO" merge-base HEAD "${UPGRADE_BASE_REF:-origin/main}") || { fail "no merge base with ${UPGRADE_BASE_REF:-origin/main}"; exit 1; }
   # The demo of the merge base: its apply is the two-step form that works on a chart without the binding kind.
-  mkdir -p $WK/olddemo && git -C "$DEMO" archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo || { fail "extract the demo at $BASE"; exit 1; }
+  mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
   ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
   step "snapshot (hack/check-version-move.sh --snapshot)"
   VM=$DEMO/../../hack/check-version-move.sh
