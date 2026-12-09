@@ -23,7 +23,8 @@ FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-co
 stages, so a stage failure alone never fails an observe or a delete. A FILTER that raises does: the observe and delete
 stages record their failures (continueOnError + errorKey) and the filters raise on any failure that is not a 404, so an
 unknown never reads as "absent". Only a 404 (the realm is gone) means "absent". A client or flow that does not exist
-is not a failure: it composes found:false with a status.reason that names it, and the apply is a no-op until it exists.
+is not a failure of the OBSERVE: it composes found:false (with a reason that names it). The APPLY then writes nothing and raises the same message, which is what
+the CR's Ready condition shows. The delete never raises for a missing client or flow.
 The delete RE-READS the client and raises while the override key is still set.
 */}}
 apiVersion: templates.krateo.io/v1
@@ -117,7 +118,18 @@ spec:
         - "Content-Type: application/json"
       path: '${ "/admin/realms/" + .realm + "/clients/" + .cu }'
       payload: '${ .body }'
-  filter: '{}'
+  # The observe composes found:false for a missing client or flow, so the controller invokes this apply; raising here is
+  # what puts the cause in the CR's Ready condition (reason ReconcileError, message = this text), with the controller's
+  # normal retry backoff. Nothing was written: the bind stage emits nothing when either is missing. (The delete path
+  # never goes through here, so a binding whose client or flow is gone can still be deleted.)
+  filter: |-
+    .clientId as $cid
+    | .flowAlias as $fa
+    | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
+    | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
+    | if $c == null then error("client \($cid) not found in realm \(.realm)")
+      elif $f == null then error("authentication flow with alias \($fa) not found in realm \(.realm)")
+      else {} end
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction

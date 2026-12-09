@@ -1,6 +1,6 @@
 # CI only: runs ci/binding-probe.py against Keycloak from inside the cluster. It mounts the admin token as a volume
-# (kubelet), reads no Kubernetes API, and prints ids and aliases only. PROBE_ARGS_PLACEHOLDER and KC_URL_PLACEHOLDER
-# are substituted by ci/binding-e2e.sh.
+# (kubelet), reads no Kubernetes API, and prints ids and aliases only. The two upper-case placeholders below are
+# substituted by ci/binding-e2e.sh.
 apiVersion: batch/v1
 kind: Job
 metadata:

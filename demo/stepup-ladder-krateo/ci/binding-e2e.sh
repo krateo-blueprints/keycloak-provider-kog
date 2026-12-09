@@ -38,7 +38,7 @@ trap '"${K[@]}" delete job,configmap -l app.kubernetes.io/part-of=stepup-binding
 P=""
 probe() { # probe <args...>: runs the probe Job, sets P to its PROBE line (JSON), echoes the other lines
   "${K[@]}" delete job stepup-binding-probe --ignore-not-found --wait=true >/dev/null
-  awk -v args="$*" '/PROBE_ARGS_PLACEHOLDER/ { n = split(args, a, " "); for (i = 1; i <= n; i++) print "            - " a[i]; next } { print }' \
+  awk -v args="$*" '/^ +- PROBE_ARGS_PLACEHOLDER$/ { n = split(args, a, " "); for (i = 1; i <= n; i++) print "            - " a[i]; next } { print }' \
       "$DEMO/ci/binding-probe-job.yaml" | sed "s|KC_URL_PLACEHOLDER|$KC_INTERNAL_URL|" | "${K[@]}" apply -f - >/dev/null || return 1
   "${K[@]}" wait --for=condition=complete job/stepup-binding-probe --timeout=180s >/dev/null 2>&1
   local rc=$?
@@ -50,9 +50,10 @@ probe() { # probe <args...>: runs the probe Job, sets P to its PROBE line (JSON)
 pj() { echo "$P" | jq -r "$@"; }
 # until_probe <jq-expression>: re-probes every 15 s until the expression is true on the probe JSON, up to WAIT_S.
 until_probe() {
-  local t0 t; t0=$(date +%s)
+  local t0 t bad=0; t0=$(date +%s)
   while :; do
-    probe show && echo "$P" | jq -e "$1" >/dev/null 2>&1 && return 0
+    if probe show; then bad=0; echo "$P" | jq -e "$1" >/dev/null 2>&1 && return 0; else bad=$((bad+1)); fi
+    [ "$bad" -ge 3 ] && { echo "    the probe itself failed 3 times in a row"; return 2; }
     t=$(( $(date +%s) - t0 ))
     [ "$t" -ge "$WAIT_S" ] && return 1
     sleep 15
@@ -118,11 +119,13 @@ spec:
   type: direct_grant
   flowAlias: stepup-browser
 YAML
+why() { # why <name>: everything a user sees about why the binding is not Ready (status.reason + the Ready condition)
+  "${K[@]}" get "$B/$1" -o jsonpath='{.status.reason} | {.status.conditions[?(@.type=="Ready")].reason} | {.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null
+}
 want_reason() { # want_reason <name> <substring>
-  local t0 r; t0=$(date +%s)
+  local t0; t0=$(date +%s)
   while [ "$(elapsed "$t0")" -lt 300 ]; do
-    r=$("${K[@]}" get "$B/$1" -o jsonpath='{.status.reason}' 2>/dev/null)
-    case "$r" in *"$2"*) return 0 ;; esac
+    case "$(why "$1")" in *"$2"*) return 0 ;; esac
     sleep 10
   done
   return 1
@@ -130,7 +133,7 @@ want_reason() { # want_reason <name> <substring>
 for c in "e2e-bad-alias|no-such-flow" "e2e-bad-client|no-such-client"; do
   n=${c%%|*}; w=${c##*|}
   want_reason "$n" "$w"
-  res 5 $? "$n: status.reason names the missing object ($("${K[@]}" get "$B/$n" -o jsonpath='{.status.reason}'))"
+  res 5 $? "$n: the not-Ready condition names the missing object ($(why "$n"))"
   rdy=$("${K[@]}" get "$B/$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
   echo "    $n Ready condition: $("${K[@]}" get "$B/$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")]}')"
   [ "$rdy" != True ]

@@ -631,6 +631,14 @@ check("bind: the key is the declared type", items[0]["body"]["authenticationFlow
 check("bind: a re-created flow (new id) is what gets written",
       jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_stale"], flows=[{"id": "f-new", "alias": "stepup-browser"}]))[0]
       ["body"]["authenticationFlowBindingOverrides"] == {"browser": "f-new"})
+FAF = fras["apply"]["spec"]["filter"]
+check("apply: both resolved -> {} (the PUT ran)", jq(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"])) == {})
+check("apply: a flow alias that does not exist -> raises, and the message names it",
+      raises(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))
+      and "authentication flow with alias nope not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))).stderr)
+check("apply: a client that does not exist -> raises, and the message names it",
+      raises(FAF, fx(client=[], flows=FFX["flows"]))
+      and "client stepup-test not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=[], flows=FFX["flows"]))).stderr)
 check("bind: client or flow missing -> skipped (no-op)",
       jq(FA["bind"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
       and jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
