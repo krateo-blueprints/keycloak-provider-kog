@@ -550,6 +550,10 @@ spec:
   flow recreated with a new id (a restored Keycloak, a re-imported realm), or an override changed by hand, is re-bound on the
   next reconcile, within the wait of the `KeycloakClient`/flow kinds (minutes on oasgen-provider 0.9x, seconds on 1.11.0).
   `status` carries `bound`, `flowId`, `currentFlowId`, `clientUuid` and `reason`.
+  Measured in CI on Keycloak 26.6.3: a flow deleted out of band and recreated by its `KeycloakAuthenticationFlow` CR came back
+  with the same id, so the new-id case is covered by pointing the override at another flow out of band, which the binding
+  re-points within about a minute; a flow lost and recreated is re-bound in about three minutes (oasgen-provider 1.11.0).
+  A missing client or flow shows in `status.reason` and in the Ready/Synced conditions (the apply's message).
 - **Delete clears only that key.** Deleting the CR empties `authenticationFlowBindingOverrides.<type>` and nothing else: the
   client, the flow and the client's other override key stay. The finalizer is held until Keycloak no longer shows the key.
   (Keycloak refuses to delete a flow that a client still binds, so delete the binding before the flow.)
