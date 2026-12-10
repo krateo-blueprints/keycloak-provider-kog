@@ -54,6 +54,18 @@ cleanup() {
 }
 trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+# oasgen types a status field it cannot find in the response schema as `string` anyway and reports it only as
+# StatusFieldsResolved=False, leaving Ready=True, so "every RestDefinition Ready" cannot see it. Prints the RestDefinitions
+# whose StatusFieldsResolved is present and not True (reason and message); exits 0 when none is, and 1 when one is or when
+# the list could not be read. A condition that is ABSENT is accepted (an oasgen that does not emit it).
+rd_status_fields_unresolved() {
+  local out
+  out=$(kc -n krateo-system get restdefinitions -o json) || { echo "could not list RestDefinitions"; return 1; }
+  echo "$out" | jq -e '(.items | length) > 0' >/dev/null || { echo "no RestDefinition listed"; return 1; }
+  local bad
+  bad=$(echo "$out" | jq -r '.items[] | .metadata.name as $n | (.status.conditions // [])[] | select(.type == "StatusFieldsResolved" and .status != "True") | "\($n): \(.reason): \(.message)"')
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
 
 step "unit test: the authn Secret ownership predicate"
 "$DEMO/ci/test-claim.sh" 2>&1 | tee "$OUT/test-claim.log"; [ "${PIPESTATUS[0]}" = 0 ] && pass "claim predicate unit test" || fail "claim predicate unit test"
@@ -196,6 +208,7 @@ hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-sys
   && pass "keycloak-config-kog $INSTALLV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
 waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
 waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n krateo-system get restdefinitions; }
+waitfor 36 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && pass "every RestDefinition has StatusFieldsResolved=True (or no such condition)" || { fail "a RestDefinition has unresolved status fields"; echo "$RDBAD"; }
 waitfor 60 kc -n krateo-system wait --for=condition=Ready pods --all --timeout=5s || kc -n krateo-system get pods
 cat > $WK/realm-values.yaml <<'YAML'
 oidcConfig:
@@ -247,6 +260,8 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   waitfor 120 kc get crd keycloakclientflowbindings.keycloak.ogen.krateo.io && echo "UPGRADE PASS the KeycloakClientFlowBinding CRD exists" || { echo "UPGRADE FAIL no KeycloakClientFlowBinding CRD"; FAILS=$((FAILS+1)); }
   kc -n krateo-system wait --for=condition=Ready restdefinition/keycloak-config-kog-clientflowbinding --timeout=600s >/dev/null 2>&1 \
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
+  waitfor 60 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && echo "UPGRADE PASS every RestDefinition has StatusFieldsResolved=True (or no such condition) after the upgrade" \
+    || { echo "UPGRADE FAIL a RestDefinition has unresolved status fields after the upgrade"; echo "$RDBAD"; FAILS=$((FAILS+1)); }
   "$VM" --context $CTXN --kubeconfig "$KCFG" --expect-chart-version $KOGV --verify $SNAP --namespace krateo-system --since $T0 \
     --require krateo-system/stepup-test,krateo-system/stepup-browser${UPGRADE_DEMO:+,krateo-system/stepup-test-browser} 2>&1 | tee $OUT/upgrade-verify.log
   # Exit 3 (NOT-EXERCISED) is accepted for exactly ONE arm, by design: arm 6, the findby pagination arm. A KeycloakUser whose

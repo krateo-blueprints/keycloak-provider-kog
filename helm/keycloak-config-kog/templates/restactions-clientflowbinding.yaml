@@ -80,6 +80,7 @@ spec:
                  and ((.spec.authenticationFlowBindingOverrides // {}) | has($t)))
         | .metadata.name]) as $rivals
     | .flowAlias as $fa
+    | {realm: $realm, clientId: $cid, type: $t, flowAlias: $fa} as $ids
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
     | ((($c.authenticationFlowBindingOverrides // {})[$t]) // "") as $cur
@@ -92,6 +93,7 @@ spec:
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
                 elif $cur != $f.id then "binding to flow \($fa) not applied yet"
                 else "" end)}
+    | . + $ids
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction

@@ -142,6 +142,21 @@ components:
         (index/level/found/configured) are declared here with their real types even
         though the live single-exec response does not return them.
       properties:
+        realm:
+          type: string
+          description: Synthetic typing entry - the identifier, composed by the observe RESTAction.
+        flowAlias:
+          type: string
+          description: Synthetic typing entry - the identifier, composed by the observe RESTAction.
+        provider:
+          type: string
+          description: Synthetic typing entry - the identifier, composed by the observe RESTAction.
+        alias:
+          type: string
+          description: Synthetic typing entry - the identifier, composed by the observe RESTAction.
+        subFlow:
+          type: boolean
+          description: Synthetic typing entry - the identifier, composed by the observe RESTAction.
         id:
           type: string
           readOnly: true
