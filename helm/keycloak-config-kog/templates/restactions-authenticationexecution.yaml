@@ -49,6 +49,7 @@ spec:
     (.subFlow // false) as $sub
     | (.alias // "") as $alias
     | (.provider // "") as $prov
+    | {realm: .realm, flowAlias: .flowAlias, provider: $prov, alias: $alias, subFlow: $sub} as $ids
     | ((.executions // [])
        | map(select(((.level // 0) == 0)
              and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
@@ -62,6 +63,7 @@ spec:
             priority: ($m[0].priority // -1),
             configured: (($m[0].authenticationConfig // null) != null)}
       end
+    | . + $ids
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction

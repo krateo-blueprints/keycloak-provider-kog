@@ -117,6 +117,13 @@ def extras(spec, include_spec):
     return e
 
 
+def exec_ids(spec):
+    """The identifiers the observe composes into status alongside the observed fields (typed by the OAS get response
+    schema; an identifier absent from it is defaulted to string and reported as StatusFieldsResolved=False)."""
+    return {"realm": spec.get("realm"), "flowAlias": spec.get("flowAlias"), "provider": spec.get("provider", ""),
+            "alias": spec.get("alias", ""), "subFlow": spec.get("subFlow", False)}
+
+
 def observe(spec, listing):
     d = extras(spec, include_spec=False)
     d["executions"] = listing              # 404-tolerant list stage output
@@ -150,7 +157,7 @@ print("\n== observe: select level-0 entry + compose status ==")
 s = observe(COOKIE, LISTING)
 check("execution match composes found+id+requirement+priority",
       s == {"found": True, "id": "exec-cookie", "requirement": "ALTERNATIVE",
-            "index": 0, "level": 0, "priority": 10, "configured": False}, s)
+            "index": 0, "level": 0, "priority": 10, "configured": False, **exec_ids(COOKIE)}, s)
 
 s = observe(FORMS, LISTING)
 check("subflow matched by authenticationFlow+displayName (not providerId)",
@@ -175,11 +182,12 @@ check("deeper-level row with same providerId is NOT selected (level-0 only)",
 
 # 404 / empty parent-flow listing composes {found:false} (create-gating)
 s = observe(COOKIE, [])
-check("empty listing composes {found:false}", s == {"found": False}, s)
+check("empty listing composes {found:false} and the identifiers", s == {"found": False, **exec_ids(COOKIE)}, s)
 
 # a provider not present composes {found:false}
-s = observe({"realm": "mfa-demo", "flowAlias": "browser-mfa", "provider": "nope"}, LISTING)
-check("absent provider composes {found:false}", s == {"found": False}, s)
+NOPE = {"realm": "mfa-demo", "flowAlias": "browser-mfa", "provider": "nope"}
+s = observe(NOPE, LISTING)
+check("absent provider composes {found:false} and the identifiers", s == {"found": False, **exec_ids(NOPE)}, s)
 
 
 # ===========================================================================
@@ -347,6 +355,9 @@ SA_ = {s["name"]: s for s in sras["apply"]["spec"]["api"]}
 SD = {s["name"]: s for s in sras["delete"]["spec"]["api"]}
 
 
+SIDS = {"realm": SSPEC["realm"], "clientId": SSPEC["clientId"], "roleClientId": SSPEC["roleClientId"]}
+
+
 def sx(**stages):
     """rdc extras (identifiers + whole spec) plus the given stage outputs."""
     d = {"name": "il-roles", "namespace": "kogns", "realm": SSPEC["realm"], "clientId": SSPEC["clientId"],
@@ -383,7 +394,7 @@ OF = sras["observe"]["spec"]["filter"]
 st = jq(OF, sx(client=SF["client"], rclient=SF["rclient"], sa=SF["sa"], mapping=SF["mapping_exact"]))
 check("observe composes found/userId/roleClientUuid and SORTED roles",
       st == {"found": True, "userId": "u-sa", "roleClientUuid": "c-rm",
-             "roles": ["manage-users", "query-groups", "view-users"]}, st)
+             "roles": ["manage-users", "query-groups", "view-users"], **SIDS}, st)
 check("exact set (any declared order) -> found and up to date",
       jq(S_NOT_FOUND, {"spec": SSPEC, "status": st}) is False and jq(S_UP_TO_DATE, {"spec": SSPEC, "status": st}) is True)
 st2 = jq(OF, sx(client=SF["client"], rclient=SF["rclient"], sa=SF["sa"], mapping=SF["mapping_partial_with_extra"]))
@@ -395,7 +406,7 @@ for desc, kw in (("client not created yet", dict(client=[], rclient=SF["rclient"
                  ("service accounts disabled (400)", dict(client=SF["client"], rclient=SF["rclient"], saError=[{"code": 400}])),
                  ("unknown roleClientId", dict(client=SF["client"], rclient=[], sa=SF["sa"]))):
     st4 = jq(OF, sx(**kw))
-    check(f"{desc} -> {{found:false}} -> notFound", st4 == {"found": False} and jq(S_NOT_FOUND, {"spec": SSPEC, "status": st4}) is True, st4)
+    check(f"{desc} -> {{found:false}} -> notFound", st4 == {"found": False, **SIDS} and jq(S_NOT_FOUND, {"spec": SSPEC, "status": st4}) is True, st4)
 
 # --- apply: add exactly the missing ones (with ids), remove exactly the extra ones, same snapshot
 check("apply: resolution stages fail hard (no continueOnError before any mutation)",
@@ -458,6 +469,9 @@ OA = {s["name"]: s for s in oras["apply"]["spec"]["api"]}
 OD = {s["name"]: s for s in oras["delete"]["spec"]["api"]}
 
 
+OIDS = dict(OSPEC)
+
+
 def ox(**stages):
     d = {"name": "ide-mcp", "namespace": "kogns", "realm": "krateo", "clientId": "krateo-ide", "clientScope": "mcp", "spec": OSPEC}
     d.update(stages)
@@ -474,7 +488,7 @@ check("assigned path", jq(unwrap(OO["assigned"]["path"]), items[0]) == "/admin/r
 OF2 = oras["observe"]["spec"]["filter"]
 st = jq(OF2, ox(client=OFX["client"], scope=OFX["scope"], assigned=OFX["assigned_with_mcp"]))
 check("assigned -> found with both ids, and up to date",
-      st == {"found": True, "clientUuid": "c-ide", "clientScopeId": "s-mcp"}
+      st == {"found": True, "clientUuid": "c-ide", "clientScopeId": "s-mcp", **OIDS}
       and jq(O_NOT_FOUND, {"spec": OSPEC, "status": st}) is False and jq(O_UP, {"spec": OSPEC, "status": st}) is True, st)
 st = jq(OF2, ox(client=OFX["client"], scope=OFX["scope"], assigned=OFX["assigned_without_mcp"]))
 check("not assigned (a similarly named scope is) -> notFound (create)",
@@ -483,7 +497,7 @@ for desc, kw in (("client not created yet", dict(client=[], scope=OFX["scope"]))
                  ("scope not created yet", dict(client=OFX["client"], scope=[OFX["scope"][2]], assigned=OFX["assigned_with_mcp"])),
                  ("realm not created yet (404 on every lookup)", dict(clientError=[{"code": 404}], scopeError=[{"code": 404}]))):
     st = jq(OF2, ox(**kw))
-    check(f"{desc} -> {{found:false}} -> notFound", st == {"found": False} and jq(O_NOT_FOUND, {"spec": OSPEC, "status": st}) is True, st)
+    check(f"{desc} -> {{found:false}} -> notFound", st == {"found": False, **OIDS} and jq(O_NOT_FOUND, {"spec": OSPEC, "status": st}) is True, st)
 
 
 def raises(program, data):
@@ -529,8 +543,9 @@ for desc, kw in (("realm gone (404s)", dict(clientError=[{"code": 404}], scopeEr
                  ("client deleted mid-way (404 on DELETE and re-read)", dict(**both, unassignError=[{"code": 404}], verifyError=[{"code": 404}]))):
     check(f"delete: {desc} -> released", jq(DF, ox(**kw)) == {})
 check("status is typed by statusSchema, covering exactly the composed fields",
-      ores["observeApiRef"].get("statusSchema") == {"found": "boolean", "clientUuid": "string", "clientScopeId": "string"}
-      and sorted(ores["additionalStatusFields"]) == sorted(ores["observeApiRef"]["statusSchema"]))
+      ores["observeApiRef"].get("statusSchema") == {"realm": "string", "clientId": "string", "clientScope": "string",
+                                                    "found": "boolean", "clientUuid": "string", "clientScopeId": "string"}
+      and sorted(ores["identifiers"] + ores["additionalStatusFields"]) == sorted(ores["observeApiRef"]["statusSchema"]))
 crp = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("-clientregistrationpolicy"))
 crpoas = yaml.safe_load(next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"].endswith("-clientregistrationpolicy"))["data"]["clientregistrationpolicy.yaml"])
 cfgkeys = crpoas["components"]["schemas"]["PolicyConfig"]["properties"]
@@ -585,7 +600,7 @@ check("flows path", jq(unwrap(FO["flows"]["path"]), fx()) == "/admin/realms/krat
 FOF = fras["observe"]["spec"]["filter"]
 st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"]))
 check("bound to the flow with this alias -> bound, up to date",
-      st == {"bound": True, "clientUuid": "c-step", "flowId": "f-step", "currentFlowId": "f-step", "reason": ""}
+      st == {"bound": True, "clientUuid": "c-step", "flowId": "f-step", "currentFlowId": "f-step", "reason": "", **FSPEC}
       and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is False and jq(F_UP, {"spec": FSPEC, "status": st}) is True, st)
 check("the observe never reports not-found (a failed create would block the deletion); drift is the update path",
       F_NOT_FOUND == "false" and all(jq(F_NOT_FOUND, {"spec": FSPEC, "status": x}) is False for x in ({}, {"bound": False}, {"bound": True})))
@@ -704,9 +719,10 @@ for desc, kw in (("realm gone (404)", dict(clientError=[{"code": 404}])), ("clie
                   dict(client=FFX["client_bound"], clearError=[{"code": 404}], verifyError=[{"code": 404}]))):
     check(f"delete: {desc} -> released", jq(FDF, fx(**kw)) == {})
 check("status is typed by statusSchema, covering exactly the composed fields",
-      fres["observeApiRef"].get("statusSchema") == {"bound": "boolean", "clientUuid": "string", "flowId": "string",
-                                                    "currentFlowId": "string", "reason": "string"}
-      and sorted(fres["additionalStatusFields"]) == sorted(fres["observeApiRef"]["statusSchema"]))
+      fres["observeApiRef"].get("statusSchema") == {"realm": "string", "clientId": "string", "type": "string",
+                                                    "flowAlias": "string", "bound": "boolean", "clientUuid": "string",
+                                                    "flowId": "string", "currentFlowId": "string", "reason": "string"}
+      and sorted(fres["identifiers"] + fres["additionalStatusFields"]) == sorted(fres["observeApiRef"]["statusSchema"]))
 check("the KeycloakClient update still merges authenticationFlowBindingOverrides (partialFields), "
       "so a client edit never drops a key it does not declare",
       "authenticationFlowBindingOverrides" in next(v for v in next(d for d in docs if d.get("kind") == "RestDefinition"

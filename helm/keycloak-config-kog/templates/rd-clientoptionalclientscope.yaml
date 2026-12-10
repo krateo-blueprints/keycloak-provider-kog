@@ -38,7 +38,12 @@ spec:
         inline: '(.status.found // false) | not'
       # Without a get/findby the generator types every additionalStatusFields entry as string and the status
       # write is refused (oasgen-provider #889); the observe's own shape is declared here.
+      # Typed from this map alone, so it names the identifiers as well (see rd-clientflowbinding.yaml); the observe
+      # RESTAction composes each of them.
       statusSchema:
+        realm: string
+        clientId: string
+        clientScope: string
         found: boolean
         clientUuid: string
         clientScopeId: string

@@ -73,6 +73,7 @@ spec:
     then error("Keycloak lookup failed: the assignment's existence is unknown") else . end
     | .clientId as $cid
     | .clientScope as $sn
+    | {realm: .realm, clientId: $cid, clientScope: $sn} as $ids
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.scope // [] | arrays | .[] | select(.name == $sn)])[0]) // null) as $s
     | if ($c == null) or ($s == null) or ((.assigned | type) != "array")
@@ -81,6 +82,7 @@ spec:
             clientUuid: $c.id,
             clientScopeId: $s.id}
       end
+    | . + $ids
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
