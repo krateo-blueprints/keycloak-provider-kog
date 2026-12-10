@@ -32,17 +32,20 @@ spec:
       - firstName
       - lastName
       - email
-    # `enabled` is CREATE-ONLY: sent on create, never compared and never sent again. Another owner may change the flag
+    # `enabled` and `requiredActions` are CREATE-ONLY: sent on create, never compared and never sent again. Another owner may change the flag
     # afterwards (identity-lifecycle deactivates a leaver through the admin API) and this resource must not revert it
-    # (krateo-blueprints/keycloak-provider-kog#111). This is the stack's own create-only mechanism, not a workaround:
-    #   - the OAS declares the update body (PUT) WITHOUT `enabled` (schema UserUpdateRepresentation in assets/user.yaml),
-    #     so rest-dynamic-controller has no destination for it in the update request and does not send it
+    # (krateo-blueprints/keycloak-provider-kog#111). `requiredActions` is the same: Keycloak clears an action once the
+    # user completes it, and a compared field was pushed back at every resync (the user was asked again).
+    # This is the stack's own create-only mechanism, not a workaround:
+    #   - the OAS declares the update body (PUT) WITHOUT those two fields (schema UserUpdateRepresentation in
+    #     assets/user.yaml), so rest-dynamic-controller has no destination for them in the update request and does not
+    #     send them
     #     (oasgen-provider 1.12.0 and later also report it on the informational RequestBodyAddressable condition,
     #     never on Ready);
     #   - `compareScope: updatable` narrows the drift comparison to the fields the update body can express
     #     (rest-dynamic-controller UpdatableBodyPaths, used by the compareScope branch of Observe), so a field the
     #     update cannot send is not compared: it would otherwise read as drift every poll with no update able to fix it.
-    # Every other field stays compared: the update body lists all of them but `enabled`. Mutable.
+    # Every other field stays compared: the update body lists all of them but those two. Mutable.
     compareScope: updatable
     # `exact` is sent on the findby as a constant from the Configuration CR (spec.configuration.query.findby.exact),
     # never a CR field, so a user cannot turn the exact match off. Without it the findby read only Keycloak's

@@ -45,8 +45,13 @@ components:
           type: boolean
         requiredActions:
           type: array
-          description: Pending required actions (e.g. CONFIGURE_TOTP, UPDATE_PASSWORD).
-            Set to [] to ensure the user can log in unattended.
+          description: >-
+            Required actions the user must complete at next login (e.g. CONFIGURE_TOTP, UPDATE_PASSWORD), set WHEN
+            CREATED. Set to [] to ensure the user can log in unattended. Create-only: the update request
+            (UserUpdateRepresentation) carries no `requiredActions` and the drift comparison does not consider it
+            (compareScope updatable). Keycloak removes an action once the user completes it, and a field that was
+            compared and re-sent would put it back at every poll. Editing it on the CR after create changes nothing in
+            Keycloak.
           items:
             type: string
         groups:
@@ -74,8 +79,8 @@ components:
           readOnly: true
     UserUpdateRepresentation:
       description: >-
-        The body of the update (PUT). The same as UserRepresentation WITHOUT `enabled`, which makes `enabled`
-        create-only (see its description there). hack/check-user-update-schema.py keeps the two in step.
+        The body of the update (PUT). The same as UserRepresentation WITHOUT `enabled` and `requiredActions`, which makes
+        them create-only (see their descriptions there). hack/check-user-update-schema.py keeps the two in step.
       type: object
       required:
       - username
@@ -91,12 +96,6 @@ components:
           type: string
         emailVerified:
           type: boolean
-        requiredActions:
-          type: array
-          description: Pending required actions (e.g. CONFIGURE_TOTP, UPDATE_PASSWORD).
-            Set to [] to ensure the user can log in unattended.
-          items:
-            type: string
         groups:
           type: array
           description: Group paths/names the user joins WHEN CREATED. Keycloak's user update ignores this field,

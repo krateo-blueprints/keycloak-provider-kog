@@ -521,6 +521,60 @@ spec:
 - `enabled: false` disables a client the same way. Do not also declare `enabled` on a `KeycloakClient` CR of the same
   client: the two CRs would undo each other.
 
+## Bind an authentication flow to a client by alias (0.19.0)
+
+Keycloak stores a client's flow binding as `authenticationFlowBindingOverrides.<browser|direct_grant> = <flow UUID>`, and a
+custom resource cannot reference another resource's status, so putting the UUID in `KeycloakClient` took two applies (apply
+the flow, read its `status.id`, apply the client). `KeycloakClientFlowBinding` names the flow by **alias** and the client by
+`clientId`; the controller resolves both at reconcile time and writes that one override key.
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: stepup-test-browser
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  clientId: stepup-test
+  type: browser            # browser | direct_grant
+  flowAlias: stepup-browser
+```
+
+- **One apply, any order.** The binding can sit in the same manifest (or Helm release) as the flow and the client. Until
+  both exist it is not Ready, and `status.reason` says which is missing (`client ... not found in realm ...`,
+  `authentication flow with alias ... not found in realm ...`); it converges when they do. Nothing crash-loops.
+- **Self-healing.** Each reconcile compares the client's current override with the id of the flow that has that alias. A
+  flow recreated with a new id (a restored Keycloak, a re-imported realm), or an override changed by hand, is re-bound on the
+  next reconcile, within the wait of the `KeycloakClient`/flow kinds (minutes on oasgen-provider 0.9x, seconds on 1.11.0).
+  `status` carries `bound`, `flowId`, `currentFlowId`, `clientUuid` and `reason`.
+  Measured in CI on Keycloak 26.6.3: a flow deleted out of band and recreated by its `KeycloakAuthenticationFlow` CR came back
+  with the same id, so the new-id case is covered by pointing the override at another flow out of band, which the binding
+  re-points within about a minute; a flow lost and recreated is re-bound in about three minutes (oasgen-provider 1.11.0).
+  A missing client or flow shows in `status.reason` and in the Ready/Synced conditions (the apply's message).
+- **Delete clears only that key.** Deleting the CR empties `authenticationFlowBindingOverrides.<type>` and nothing else: the
+  client, the flow and the client's other override key stay. The finalizer is held until Keycloak no longer shows the key.
+  (Keycloak refuses to delete a flow that a client still binds, so delete the binding before the flow.)
+- **Validation.** `type` is an enum, `clientId`, `type` and `flowAlias` are required, and `clientId` and `type` are
+  immutable after create (a change would bind the new target and leave the old override in place). `flowAlias` may be edited
+  to re-point the binding.
+- **How it writes.** One `PUT /clients/{uuid}` whose body is only `clientId` and the one override key. Keycloak's client
+  update applies a representation field by field and each override key on its own (an empty value removes it), so there is
+  no read-modify-write of the client, nothing to race a `KeycloakClient` update, and no other field is sent.
+- **One writer per key, detected.** If a `KeycloakClient` of the same realm and `clientId` also declares
+  `authenticationFlowBindingOverrides.<type>`, both controllers would write that key forever. The binding lists the
+  `KeycloakClient` CRs of its namespace (Kubernetes API, as the controller's authn identity, which this chart lets `list
+  keycloakclients` in the release namespace) and, when it finds one, reports `status.bound: false` with a `status.reason`
+  that names it, shows a not-Ready condition, and writes nothing; the `KeycloakClient` keeps its value. Remove the key from
+  the `KeycloakClient` and the binding becomes Ready. The check needs that list permission: for a binding in another
+  namespace than the release, or with `executionIdentity.enabled: false` and no equivalent grant, the list is refused and
+  the check is skipped (the binding still works). A `KeycloakClient` that omits the field leaves the override alone (its
+  update merges that map with what Keycloak holds, `partialFields`; the CI e2e edits the client and checks the override
+  survives).
+- Delegated to Snowplow RESTActions, so it needs what `KeycloakClientOptionalClientScope` needs.
+
 ## Verify the admin-token path
 
 ESO mints a fresh admin bearer token from Keycloak's token endpoint into

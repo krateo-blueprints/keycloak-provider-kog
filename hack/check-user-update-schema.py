@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KeycloakUser.enabled is create-only: the update body must be the create body minus `enabled`, with compareScope updatable.
+"""KeycloakUser.enabled and requiredActions are create-only: the update body must be the create body minus them, with compareScope updatable.
 
 WHY: `enabled` is sent on create and then left alone, so identity-lifecycle can deactivate a leaver without this
 chart's controller re-enabling the account (krateo-blueprints/keycloak-provider-kog#111). The mechanism is the
@@ -24,7 +24,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 ASSET = ROOT / "helm/keycloak-config-kog/assets/user.yaml"
 RD = ROOT / "helm/keycloak-config-kog/templates/rd-user.yaml"
-CREATE_ONLY = {"enabled"}
+CREATE_ONLY = {"enabled", "requiredActions"}
 
 
 def ref(op):
@@ -51,8 +51,9 @@ def main():
             errs.append(f"create schema lost the create-only property {name}")
         if name in up:
             errs.append(f"update schema carries {name}: it is create-only, so it would be compared and re-sent")
-    if not cp.get("enabled", {}).get("description"):
-        errs.append("create schema's `enabled` has no description saying it is create-only")
+    for name in sorted(CREATE_ONLY):
+        if "reate-only" not in cp.get(name, {}).get("description", ""):
+            errs.append(f"create schema's `{name}` has no description saying it is create-only")
     for name in sorted(set(cp) | set(up)):
         if name in CREATE_ONLY:
             continue

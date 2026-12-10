@@ -1,0 +1,19 @@
+# Binds the ladder's flow to the test client by the flow's ALIAS (not its Keycloak-generated UUID), so this file can be
+# applied in the same `kubectl apply` as the flow and the client, in any order: until both exist the CR is not Ready
+# and status.reason says which is missing. A flow recreated with a new UUID is re-bound with no manual step.
+# Needs keycloak-config-kog >= 0.19.0 (krateo-blueprints/keycloak-provider-kog#110).
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: stepup-test-browser
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-ladder-krateo
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: krateo
+  clientId: stepup-test
+  type: browser
+  flowAlias: stepup-browser

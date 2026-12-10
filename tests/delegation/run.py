@@ -541,6 +541,177 @@ check("KeycloakClientRegistrationPolicy: an empty list stays legal (the only way
 check("unassign: client or scope already gone -> no-op",
       jq(OD["unassign"]["dependsOn"]["iterator"], ox(client=[], scope=OFX["scope"])) == [])
 
+# ===========================================================================
+# KeycloakClientFlowBinding (observe / apply / delete RESTActions, NO get verb)
+# ===========================================================================
+print()
+print("KeycloakClientFlowBinding")
+fras = {d["metadata"]["name"].split("-clientflowbinding-")[-1]: d
+        for d in docs if d.get("kind") == "RESTAction" and "clientflowbinding" in d["metadata"]["name"]}
+check("rendered RESTActions observe/apply/delete", set(fras) == {"observe", "apply", "delete"}, sorted(fras))
+frd = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("clientflowbinding"))
+fres = frd["spec"]["resource"]
+check("no get verb (a client GET always answers 200, which would hold the delete finalizer forever)",
+      [v["action"] for v in fres["verbsDescription"]] == ["create"], [v["action"] for v in fres["verbsDescription"]])
+check("create and update both delegate to the apply RESTAction",
+      fres["createApiRef"]["name"] == fres["updateApiRef"]["name"] == "kog-clientflowbinding-apply")
+check("identifiers carry everything the observe needs (it is handed only the identifiers)",
+      fres["identifiers"] == ["realm", "clientId", "type", "flowAlias"], fres["identifiers"])
+fbasset = yaml.safe_load(next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"].endswith("-clientflowbinding"))["data"]["clientflowbinding.yaml"])
+fin = fbasset["components"]["schemas"]["ClientFlowBindingInput"]
+check("schema: clientId, type, flowAlias required; type is an enum of browser|direct_grant",
+      sorted(fin["required"]) == ["clientId", "flowAlias", "type"] and fin["properties"]["type"]["enum"] == ["browser", "direct_grant"])
+check("schema: clientId and type are immutable (self == oldSelf), flowAlias is not (editing it re-points)",
+      all(fin["properties"][k]["x-kubernetes-validations"][0]["rule"] == "self == oldSelf" for k in ("clientId", "type"))
+      and "x-kubernetes-validations" not in fin["properties"]["flowAlias"])
+F_NOT_FOUND = fres["observeApiRef"]["notFoundExpr"]["inline"]; F_UP = fres["observeApiRef"]["upToDateExpr"]["inline"]
+FFX = json.load(open(os.path.join(FIXTURES, "clientflowbinding.json")))
+FSPEC = {"realm": "krateo", "clientId": "stepup-test", "type": "browser", "flowAlias": "stepup-browser"}
+FO = {s["name"]: s for s in fras["observe"]["spec"]["api"]}
+FA = {s["name"]: s for s in fras["apply"]["spec"]["api"]}
+FD = {s["name"]: s for s in fras["delete"]["spec"]["api"]}
+
+
+def fx(**stages):
+    d = {"name": "stepup-bind", "namespace": "kogns", "realm": "krateo", "clientId": "stepup-test", "type": "browser",
+         "flowAlias": "stepup-browser", "spec": FSPEC}
+    d.update(stages)
+    return d
+
+
+check("client lookup path is the exact clientId query",
+      jq(unwrap(FO["client"]["path"]), fx()) == "/admin/realms/krateo/clients?clientId=stepup-test")
+check("flows path", jq(unwrap(FO["flows"]["path"]), fx()) == "/admin/realms/krateo/authentication/flows")
+FOF = fras["observe"]["spec"]["filter"]
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"]))
+check("bound to the flow with this alias -> bound, up to date",
+      st == {"bound": True, "clientUuid": "c-step", "flowId": "f-step", "currentFlowId": "f-step", "reason": ""}
+      and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is False and jq(F_UP, {"spec": FSPEC, "status": st}) is True, st)
+check("the observe never reports not-found (a failed create would block the deletion); drift is the update path",
+      F_NOT_FOUND == "false" and all(jq(F_NOT_FOUND, {"spec": FSPEC, "status": x}) is False for x in ({}, {"bound": False}, {"bound": True})))
+st = jq(FOF, fx(client=FFX["client_unbound"], flows=FFX["flows"]))
+check("override unset -> not bound (update), reason says so",
+      st["bound"] is False and st["flowId"] == "f-step" and st["currentFlowId"] == ""
+      and "not applied yet" in st["reason"] and jq(F_UP, {"spec": FSPEC, "status": st}) is False, st)
+st = jq(FOF, fx(client=FFX["client_stale"], flows=FFX["flows"]))
+check("override points at another flow id (the flow was recreated) -> not bound (re-point)",
+      st["bound"] is False and st["currentFlowId"] == "f-old" and st["flowId"] == "f-step"
+      and jq(F_UP, {"spec": FSPEC, "status": st}) is False, st)
+st = jq(FOF, fx(client=FFX["client_only_dg"], flows=FFX["flows"]))
+check("another override key set (direct_grant) does not count as the browser binding",
+      st["bound"] is False and st["currentFlowId"] == "", st)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], flowAlias="stepup-browser-2"))
+check("a similarly named alias is not matched (exact alias)", st["bound"] is False and st["flowId"] == "f-step2", st)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], clientId="stepup"))
+check("a clientId prefix is not matched (the query is a substring search, the match is exact)",
+      st["bound"] is False and st["clientUuid"] == "" and "client stepup not found" in st["reason"], st)
+for desc, kw, want in (("flow alias that does not exist", dict(client=FFX["client_bound"], flows=FFX["flows"], flowAlias="nope"),
+                        "authentication flow with alias nope not found in realm krateo"),
+                       ("client that does not exist", dict(client=[], flows=FFX["flows"]), "client stepup-test not found in realm krateo"),
+                       ("realm not created yet (404 on every lookup)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}]),
+                        "client stepup-test not found in realm krateo")):
+    st = jq(FOF, fx(**kw))
+    check(f"{desc} -> bound:false with a reason that names it, still not reported as not-found",
+          st["bound"] is False and st["reason"] == want and jq(F_UP, {"spec": FSPEC, "status": st}) is False
+          and jq(F_NOT_FOUND, {"spec": FSPEC, "status": st}) is False, st)
+for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], flows=FFX["flows"])),
+                 ("flows lookup 503", dict(client=FFX["client_bound"], flowsError=[{"code": 503}])),
+                 ("a transport failure recorded as plain text", dict(clientError=["dial tcp: refused"], flows=FFX["flows"])),
+                 ("a 404 next to a 500", dict(clientError=[{"code": 404}], flowsError=[{"code": 500}]))):
+    check(f"observe: {desc} -> raises, never absent", raises(FOF, fx(**kw)))
+FAF = fras["apply"]["spec"]["filter"]
+check("apply: every stage before the write tolerates failure, so the filter always decides (definite outcome)",
+      all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients"))
+      and not FA["bind"].get("continueOnError"))
+for desc, kw in (("realm missing (404 on both lookups)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}])),
+                 ("client lookup 404 only", dict(clientError=[{"code": 404}], flows=FFX["flows"]))):
+    check(f"apply: {desc} -> raises 'not found', and the bind stage emits nothing",
+          raises(FAF, fx(**kw)) and "not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
+          and jq(FA["bind"]["dependsOn"]["iterator"], fx(**kw)) == [])
+for desc, kw in (("client lookup 503", dict(clientError=[{"code": 503}], flows=FFX["flows"])),
+                 ("flows lookup 401", dict(client=FFX["client_unbound"], flowsError=[{"code": 401}])),
+                 ("a transport failure as plain text", dict(clientError=["dial tcp: refused"]))):
+    check(f"apply: {desc} -> raises (retried), and nothing is written",
+          raises(FAF, fx(**kw)) and "lookup failed" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
+          and jq(FA["bind"]["dependsOn"]["iterator"], fx(**kw)) == [])
+items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"]))
+check("bind: one PUT of ONLY clientId and the one override key, to the resolved client",
+      items == [{"realm": "krateo", "cu": "c-step",
+                 "body": {"clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": "f-step"}}}]
+      and FA["bind"].get("verb") == "PUT" and unwrap(FA["bind"]["payload"]) == ".body"
+      and jq(unwrap(FA["bind"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-step", items)
+items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], type="direct_grant"))
+check("bind: the key is the declared type", items[0]["body"]["authenticationFlowBindingOverrides"] == {"direct_grant": "f-step"}, items)
+check("bind: a re-created flow (new id) is what gets written",
+      jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_stale"], flows=[{"id": "f-new", "alias": "stepup-browser"}]))[0]
+      ["body"]["authenticationFlowBindingOverrides"] == {"browser": "f-new"})
+FAF = fras["apply"]["spec"]["filter"]
+check("apply: both resolved -> {} (the PUT ran)", jq(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"])) == {})
+check("apply: a flow alias that does not exist -> raises, and the message names it",
+      raises(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))
+      and "authentication flow with alias nope not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))).stderr)
+check("apply: a client that does not exist -> raises, and the message names it",
+      raises(FAF, fx(client=[], flows=FFX["flows"]))
+      and "client stepup-test not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=[], flows=FFX["flows"]))).stderr)
+both_f = dict(client=FFX["client_unbound"], flows=FFX["flows"])
+check("observe chain order client -> flows -> kclients, the last reading the binding's namespace through the Kubernetes API (no endpointRef)",
+      [s_["name"] for s_ in fras["observe"]["spec"]["api"]] == ["client", "flows", "kclients"]
+      and "endpointRef" not in FO["kclients"] and jq(unwrap(FO["kclients"]["path"]), {"namespace": "kogns"}) == "/apis/keycloak.ogen.krateo.io/v1/namespaces/kogns/keycloakclients")
+st = jq(FOF, fx(**both_f, kclients=FFX["kclients_rival"]))
+check("second writer: a KeycloakClient of the same client declaring the same key -> bound:false, the reason names it",
+      st["bound"] is False and "KeycloakClient stepup-test also declares authenticationFlowBindingOverrides.browser" in st["reason"], st)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=FFX["kclients_rival"]))
+check("second writer: not bound even when the override already equals the flow (both would keep writing it)", st["bound"] is False, st)
+for desc, kc in (("another key", "kclients_other_key"), ("no override declared", "kclients_clean"), ("another realm", "kclients_other_realm")):
+    st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=FFX[kc]))
+    check(f"no second writer ({desc}) -> bound", st["bound"] is True and st["reason"] == "", st)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclientsError=[{"code": 403}]))
+check("the namespace list failed (403) -> the check is skipped, the binding is not wedged", st["bound"] is True, st)
+check("bind: a second writer -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_rival"])) == [])
+check("bind: no second writer -> one PUT", len(jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_clean"]))) == 1)
+check("apply: a second writer -> raises, naming the KeycloakClient",
+      raises(FAF, fx(**both_f, kclients=FFX["kclients_rival"]))
+      and "KeycloakClient stepup-test also declares" in sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, kclients=FFX["kclients_rival"]))).stderr)
+rbac_docs = [d for d in docs if d.get("kind") == "Role" and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
+check("RBAC: group krateo:rdc may only LIST keycloakclients, in this namespace",
+      len(rbac_docs) == 1 and rbac_docs[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakclients"], "verbs": ["list"]}])
+check("bind: client or flow missing -> skipped (no-op)",
+      jq(FA["bind"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
+      and jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
+check("delete chain: client -> clear -> verify",
+      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "clear", "verify"]
+      and FD["verify"]["dependsOn"]["name"] == "clear" and "verb" not in FD["verify"])
+items = jq(FD["clear"]["dependsOn"]["iterator"], fx(client=FFX["client_bound"]))
+check("clear: one PUT that empties ONLY this key (client, flow and other keys untouched)",
+      items == [{"realm": "krateo", "cu": "c-step",
+                 "body": {"clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": ""}}}]
+      and FD["clear"].get("verb") == "PUT" and unwrap(FD["clear"]["payload"]) == ".body"
+      and jq(unwrap(FD["clear"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-step", items)
+check("clear: key not set, or client already gone -> no write",
+      jq(FD["clear"]["dependsOn"]["iterator"], fx(client=FFX["client_only_dg"])) == []
+      and jq(FD["clear"]["dependsOn"]["iterator"], fx(client=[])) == [])
+items = jq(FD["verify"]["dependsOn"]["iterator"], fx(client=FFX["client_bound"]))
+check("verify: re-reads the client", items == [{"realm": "krateo", "id": "c-step"}]
+      and jq(unwrap(FD["verify"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-step", items)
+FDF = fras["delete"]["spec"]["filter"]
+check("delete: the key is gone (another key stays) -> released", jq(FDF, fx(client=FFX["client_bound"], verify=FFX["verify_cleared"])) == {})
+check("delete: the key is STILL set -> raises (finalizer held)", raises(FDF, fx(client=FFX["client_bound"], verify=FFX["verify_still_set"])))
+for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}])),
+                 ("verification read 503", dict(client=FFX["client_bound"], verifyError=[{"code": 503}]))):
+    check(f"delete: {desc} -> raises (finalizer held)", raises(FDF, fx(**kw)))
+for desc, kw in (("realm gone (404)", dict(clientError=[{"code": 404}])), ("client gone", dict(client=[])),
+                 ("client deleted mid-way (404 on the PUT and the re-read)",
+                  dict(client=FFX["client_bound"], clearError=[{"code": 404}], verifyError=[{"code": 404}]))):
+    check(f"delete: {desc} -> released", jq(FDF, fx(**kw)) == {})
+check("status is typed by statusSchema, covering exactly the composed fields",
+      fres["observeApiRef"].get("statusSchema") == {"bound": "boolean", "clientUuid": "string", "flowId": "string",
+                                                    "currentFlowId": "string", "reason": "string"}
+      and sorted(fres["additionalStatusFields"]) == sorted(fres["observeApiRef"]["statusSchema"]))
+check("the KeycloakClient update still merges authenticationFlowBindingOverrides (partialFields), "
+      "so a client edit never drops a key it does not declare",
+      "authenticationFlowBindingOverrides" in next(v for v in next(d for d in docs if d.get("kind") == "RestDefinition"
+          and d["metadata"]["name"].endswith("-client"))["spec"]["resource"]["verbsDescription"] if v["action"] == "update")["partialFields"])
+
 # ---------------------------------------------------------------------------
 print()
 if FAILS:

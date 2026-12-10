@@ -11,7 +11,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## 2026-12-09 — unreleased: `KeycloakUser.enabled` is create-only (#111)
+## 2026-12-09 — unreleased: `KeycloakUser.enabled` and `requiredActions` are create-only (#111)
 
 **Why.** Two owners wrote a user's `enabled`: this chart's controller and identity-lifecycle, which deactivates a leaver
 through the admin API. With `enabled: true` declared the controller re-enabled the account at its next poll (measured on
@@ -19,12 +19,45 @@ through the admin API. With `enabled: true` declared the controller re-enabled t
 `enabled: true`, wait for Ready, re-apply without the field.
 
 **What.** The mechanism is the one rest-dynamic-controller already has for a field its update cannot send, not new code:
-`assets/user.yaml` declares the update body as `UserUpdateRepresentation` (the create body without `enabled`) and
+`assets/user.yaml` declares the update body as `UserUpdateRepresentation` (the create body without `enabled` and `requiredActions`) and
 `rd-user.yaml` sets `compareScope: updatable`, so `enabled` is sent on create and neither compared nor sent afterwards.
 The generated CRD is unchanged (the spec comes from the create body), so existing users and manifests keep working. A
 manifest that declared `enabled` on an existing user now has the declaration ignored after create; one that relied on the
 controller re-enabling a disabled account no longer gets that. identity-lifecycle's two-step can be removed once this ships.
 Gate: `hack/check-user-update-schema.py`. Proof: `tests/user-enabled/run.sh`, fresh and 0.17.2 -> this chart.
+
+**Also create-only: `requiredActions`.** Keycloak removes a required action once the user completes it, and a compared
+field was re-sent at every resync, so a user who had set a new password was asked to change it again. It is sent on
+create only and later edits of the field are ignored, by the same mechanism.
+
+## 2026-12-10 — flow binding: definite apply, and the status-field rule
+
+The apply's client and flows lookups tolerate failure (`continueOnError` + `errorKey`) so the filter always decides: a
+realm, client or flow that does not exist yet raises a retryable "not found" before any write. The observe never reports
+not-found, so the controller only ever updates a binding, and an update error is simply retried.
+
+**Maintainer rule.** A RestDefinition's `additionalStatusFields` is append-only: once the CRD has been generated, existing
+entries cannot be removed, renamed, reordered or changed, and `helm upgrade` is refused when they are
+("AdditionalStatusFields is append-only"). Never rename or remove a status field; add a new one at the end. The upgrade arm
+of the rehearsal (published 0.19.0 with the binding demo applied, then this chart) guards the path every install takes.
+
+## 2026-12-09 — KeycloakClientFlowBinding, bind a flow to a client by alias (0.19.0, #110)
+
+**Why.** A client's flow override takes the flow's server-generated UUID, which a CR cannot reference, so binding a flow
+to a client needed two applies, and a flow recreated with a new UUID left the client pointing at a stale one.
+
+**What.** `KeycloakClientFlowBinding` (spec: `realm`, `clientId`, `type` browser|direct_grant, `flowAlias`), lifecycle
+delegated to three RESTActions like `KeycloakClientOptionalClientScope`: observe (resolve client by `clientId`, flow by
+alias, compare the client's override with the flow's id, compose `bound`, `clientUuid`, `flowId`, `currentFlowId`,
+`reason`), apply (PUT `/clients/{uuid}` with `clientId` and the one override key), delete (PUT the key empty, re-read, raise
+while it is still set). No get verb. The observe never reports not-found (a binding is a declaration, and a create that cannot be confirmed would also block its
+deletion), so the work is the update path: a missing client or flow composes `bound:false` with a reason, and the apply
+writes nothing and raises a message that names it.
+
+**Single writer.** The PUT body carries only that key, and Keycloak applies override keys one by one, so the write never
+reads or sends the rest of the client. `KeycloakClient` keeps its `authenticationFlowBindingOverrides` field for existing
+users (removing a spec field would break them); documented as one writer per key. The step-up demo moved to the new kind,
+its two-step apply is gone, and its rehearsal now builds the chart from the commit and runs `ci/binding-e2e.sh`.
 
 ## 2026-12-06 — `KeycloakUser` adopting a user that lacks firstName, lastName or email (#102)
 

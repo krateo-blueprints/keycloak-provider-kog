@@ -11,6 +11,8 @@
 #     controller poll intervals (the interval is read from the controller's start-up log line and printed);
 #   - a profile field (firstName) changed out of band is still reverted, twice, which both proves the controller polled
 #     twice after the disable (a positive control for the drift loop) and that other fields keep reconciling;
+#   - requiredActions is create-only too: [UPDATE_PASSWORD] cleared out of band stays [] for 2.5 polls with no update PUT in
+#     the controller log (verbose on that CR), and a firstName drift IS repaired by a PUT the same probe sees (the control);
 #   - editing spec.enabled on the CR after create changes nothing in Keycloak while another field edit is applied;
 #   - upgrade mode: on published 0.17.2 the same out-of-band disable IS reverted (the control that this test detects
 #     the conflict), the upgrade to this checkout (no --reuse-values) keeps the user, its id and its state, and the new
@@ -49,8 +51,8 @@ cleanup() {
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
     kc -n $NS get restdefinition,keycloakuser -o yaml > "$OUT/crs.yaml" 2>&1
-    for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -i 'keycloakuser'); do
-      kc -n $NS logs "$d" --tail=400 > "$OUT/log-$(basename "$d").txt" 2>&1
+    for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-user-controller$'); do
+      kc -n $NS logs "$d" --tail=-1 > "$OUT/log-$(basename "$d").txt" 2>&1
     done
     kc -n $NS logs deploy/oasgen-provider --tail=300 > "$OUT/oasgen.log" 2>&1
     kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -100 > "$OUT/events.txt"
@@ -212,7 +214,7 @@ spec:
         namespace: $NS
         key: token
 YAML
-user_cr() { # user_cr NAME ENABLED FIRSTNAME
+user_cr() { # user_cr NAME ENABLED FIRSTNAME [REQUIREDACTIONS as a flow sequence, default empty]
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakUser
@@ -229,7 +231,7 @@ spec:
   firstName: $3
   lastName: Test
   email: $1@example.invalid
-  requiredActions: []
+  requiredActions: ${4:-[]}
 YAML
 }
 USERCRD=keycloakusers.keycloak.ogen.krateo.io
@@ -237,7 +239,11 @@ waitfor 60 kc get crd $USERCRD && pass "KeycloakUser CRD served" || { fail "no K
 user_cr uon true before | kc apply -f - >/dev/null
 user_cr uoff false before | kc apply -f - >/dev/null
 user_cr uedit true before | kc apply -f - >/dev/null
-for u in uon uoff uedit; do waitfor 60 ready $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get keycloakuser $u -o yaml | tail -40; exit 1; }; done
+user_cr ureq true before '[UPDATE_PASSWORD]' | kc apply -f - >/dev/null
+# verbose: the controller dumps this resource's HTTP exchanges, so an update PUT is visible in its log
+kc -n $NS annotate keycloakuser ureq krateo.io/connector-verbose=true >/dev/null
+for u in uon uoff uedit ureq; do waitfor 60 ready $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get keycloakuser $u -o yaml | tail -40; exit 1; }; done
+[ "$(kc_user ureq | jq -c .requiredActions)" = '["UPDATE_PASSWORD"]' ] && pass "ureq (requiredActions [UPDATE_PASSWORD]) holds it in Keycloak" || fail "ureq does not hold [UPDATE_PASSWORD]: $(kc_user ureq | jq -c .requiredActions)"
 UON_ID=$(kc_field uon id); UON_UID=$(kc -n $NS get keycloakuser uon -o jsonpath='{.metadata.uid}')
 [ "$(kc_field uon enabled)" = true ] && pass "uon (enabled:true) is enabled in Keycloak" || fail "uon is not enabled in Keycloak"
 [ "$(kc_field uoff enabled)" = false ] && pass "uoff (enabled:false) is disabled in Keycloak" || fail "uoff is not disabled in Keycloak"
@@ -246,7 +252,7 @@ UON_ID=$(kc_field uon id); UON_UID=$(kc -n $NS get keycloakuser uon -o jsonpath=
 # The interval comes from the controller itself: the rest-dynamic-controller logs its flags at start-up.
 interval_secs() {
   local dep line v num unit total=0
-  dep=$(kc -n $NS get deploy -o name | grep -i keycloakuser | grep -vi configuration | head -1)
+  dep=$(kc -n $NS get deploy -o name | grep -E -- '-user-controller$' | head -1)
   [ -n "$dep" ] || { echo "no keycloakuser controller deployment: $(kc -n $NS get deploy -o name | tr '\n' ' ')" >&2; return 1; }
   line=$(kc -n $NS logs "$dep" --tail=-1 2>/dev/null | grep -m1 'resyncInterval') || true
   [ -n "$line" ] || { echo "no resyncInterval line in the log of $dep" >&2; return 1; }
@@ -295,6 +301,32 @@ leaver_window() { # leaver_window TAG EXPECT(stays|reverted)
   ready uon && pass "$tag: uon is Ready while disabled out of band (no drift reported on enabled)" || fail "$tag: uon is not Ready"
 }
 
+# requiredActions is sent on create only: Keycloak clears an action when the user completes it, and the controller must
+# not push it back (the user would be asked again at every resync).
+required_actions_arm() {
+  local iv id t0 t1 puts
+  iv=$(interval_secs) || { fail "requiredActions: cannot read the controller poll interval from its log"; return 1; }
+  dep=$(kc -n $NS get deploy -o name | grep -E -- '-user-controller$' | head -1)
+  id=$(kc_field ureq id)
+  t0=$(now)
+  echo "requiredActions: poll interval ${iv}s; clearing ureq's required actions out of band, as Keycloak does on completion: HTTP $(kc_set ureq '.requiredActions=[]') at $t0"
+  [ "$(kc_user ureq | jq -c .requiredActions)" = '[]' ] && pass "requiredActions: Keycloak holds [] after the clear" || fail "requiredActions: the clear did not take"
+  sleep $(( iv * 5 / 2 ))
+  [ "$(kc_user ureq | jq -c .requiredActions)" = '[]' ] && pass "requiredActions: still [] after 2.5 poll intervals ($(( iv * 5 / 2 ))s)" || fail "requiredActions: the controller pushed $(kc_user ureq | jq -c .requiredActions) back"
+  puts=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F "$id" | grep -ciE 'PUT' || true)
+  echo "requiredActions: update PUT lines for ureq ($id) in the controller log since $t0: $puts"
+  [ "$puts" = 0 ] && pass "requiredActions: the controller log shows no update PUT for ureq across 2.5 polls" || fail "requiredActions: $puts PUT line(s) for ureq in the controller log"
+  ready ureq && pass "requiredActions: ureq is Ready with the field cleared (no drift reported on it)" || fail "requiredActions: ureq is not Ready"
+  # Positive control: a compared field drifted the same way IS repaired, by a PUT the same log probe sees.
+  t1=$(now)
+  echo "requiredActions: control: setting firstName=drift out of band: HTTP $(kc_set ureq '.firstName="drift"') at $t1"
+  until_val $(( (iv * 5 / 2) / 10 + 1 )) ureq firstName before && pass "requiredActions: control: firstName drift repaired by the controller" || fail "requiredActions: control: firstName drift was not repaired"
+  puts=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F "$id" | grep -ciE 'PUT' || true)
+  echo "requiredActions: control: update PUT lines for ureq since $t1: $puts"
+  [ "$puts" -ge 1 ] && pass "requiredActions: control: the log probe sees the repairing PUT, so the earlier 0 is a real 0" || fail "requiredActions: control: the repairing PUT is not visible in the log, the probe proves nothing"
+  [ "$(kc_user ureq | jq -c .requiredActions)" = '[]' ] && pass "requiredActions: the repairing update did not re-send the cleared actions" || fail "requiredActions: the repairing update re-sent $(kc_user ureq | jq -c .requiredActions)"
+}
+
 if [ "$MODE" = upgrade ]; then
   step "BEFORE the upgrade: published $PUBLISHED re-enables the user (the conflict)"
   leaver_window "published-$PUBLISHED" reverted
@@ -303,8 +335,8 @@ if [ "$MODE" = upgrade ]; then
   waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "RestDefinition Ready after the upgrade" || fail "RD not Ready after the upgrade"
   # the RD's resource hash changes with the OAS: wait for the controller to be rolled and Ready
   sleep 20
-  kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -i keycloakuser | grep -vi configuration | head -1) --timeout=300s >/dev/null && pass "KeycloakUser controller rolled out" || fail "controller not rolled out"
-  for u in uon uoff uedit; do waitfor 60 ready $u && pass "KeycloakUser $u Ready after the upgrade" || fail "KeycloakUser $u not Ready after the upgrade"; done
+  kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -E -- '-user-controller$' | head -1) --timeout=300s >/dev/null && pass "KeycloakUser controller rolled out" || fail "controller not rolled out"
+  for u in uon uoff uedit ureq; do waitfor 60 ready $u && pass "KeycloakUser $u Ready after the upgrade" || fail "KeycloakUser $u not Ready after the upgrade"; done
   [ "$(kc -n $NS get keycloakuser uon -o jsonpath='{.metadata.uid}')" = "$UON_UID" ] && [ "$(kc_field uon id)" = "$UON_ID" ] \
     && pass "the upgrade kept the CR (uid) and the Keycloak user (id)" || fail "the CR or the Keycloak user changed across the upgrade"
   [ "$(kc_field uon enabled)" = true ] && pass "uon is enabled after the upgrade (state kept)" || fail "uon changed across the upgrade"
@@ -315,19 +347,20 @@ else
   step "the leaver window (fresh install of this checkout)"
   leaver_window "fresh" stays
 fi
+step "requiredActions is create-only"
+required_actions_arm
 
 step "editing spec.enabled after create changes nothing in Keycloak, while another edit is applied"
 kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"enabled":false,"firstName":"edited"}}' >/dev/null
 if until_val 24 uedit firstName edited; then pass "uedit: the firstName edit reached Keycloak (an update ran)"; else fail "uedit: the firstName edit never reached Keycloak"; fi
 [ "$(kc_field uedit enabled)" = true ] && pass "uedit: spec.enabled=false on the CR after create left Keycloak's enabled=true alone" || fail "uedit: Keycloak's enabled changed from a CR edit"
-sleep 20
-ready uedit && pass "uedit: Ready" || fail "uedit: not Ready"
+waitfor 24 ready uedit && pass "uedit: Ready again within 2 min of the edit" || fail "uedit: not Ready 2 min after the edit"
 
 step "conditions on the user (informational)"
 kc -n $NS get keycloakuser uon -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' | tee $OUT/uon-conditions.txt
 
 step "cleanup users"
-kc -n $NS delete keycloakuser uon uoff uedit --wait --timeout=120s >/dev/null 2>&1
-for u in uon uoff uedit; do [ "$(kc_user $u)" = null ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
+kc -n $NS delete keycloakuser uon uoff uedit ureq --wait --timeout=120s >/dev/null 2>&1
+for u in uon uoff uedit ureq; do [ "$(kc_user $u)" = null ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
 echo "SUMMARY MODE=$MODE oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS

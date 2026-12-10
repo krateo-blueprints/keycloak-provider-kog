@@ -58,6 +58,7 @@ rules:
       - keycloakauthenticationexecutions
       - keycloakusers
       - keycloakclients
+      - keycloakclientflowbindings
     verbs:
       - list
   # authn's step-up credential Secret: the Job only checks that it exists (the response body is discarded).

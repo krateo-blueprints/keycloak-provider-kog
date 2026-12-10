@@ -5,7 +5,7 @@
 {{- /*
 What each RESTAction-delegated kind needs beyond its RestDefinition and RESTActions, so nobody
 applies it by hand. The delegated kinds are KeycloakAuthenticationExecution (four RESTActions:
-observe/create/update/delete), KeycloakServiceAccountRoleMapping and KeycloakClientOptionalClientScope
+observe/create/update/delete), KeycloakServiceAccountRoleMapping and KeycloakClientOptionalClientScope and KeycloakClientFlowBinding
 (three each: observe/apply/delete).
 For every enabled one:
 
@@ -30,6 +30,9 @@ keeps them.
 {{- end }}
 {{- if $kogRD.clientoptionalclientscope.enabled }}
 {{- $delegated = append $delegated (dict "key" "clientoptionalclientscope" "kind" $kogRD.clientoptionalclientscope.kind "actions" (list "observe" "apply" "delete")) }}
+{{- end }}
+{{- if $kogRD.clientflowbinding.enabled }}
+{{- $delegated = append $delegated (dict "key" "clientflowbinding" "kind" $kogRD.clientflowbinding.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}
 {{- if and $delegated (ne (toString $ei.enabled) "false") }}
 {{- $group := $ei.group | default "krateo:rdc" }}
@@ -83,6 +86,39 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: {{ $group }}
+{{- end }}
+{{- if $kogRD.clientflowbinding.enabled }}
+---
+{{- /* KeycloakClientFlowBinding lists the KeycloakClient CRs of its namespace to detect a second writer of the same
+override key (restactions-clientflowbinding.yaml). Read-only, one resource, this namespace. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-clientflowbinding-list-clients
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - {{ .Values.resourceGroup }}
+    resources:
+      - keycloakclients
+    verbs:
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-clientflowbinding-list-clients
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-clientflowbinding-list-clients
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: {{ $ei.group | default "krateo:rdc" }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

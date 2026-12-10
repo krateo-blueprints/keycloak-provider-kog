@@ -28,7 +28,7 @@ NS="${NS:-krateo-system}"
 AUTHN_URL="${AUTHN_URL:-http://authn.${NS}.svc.cluster.local:8082}"
 WAIT="${WAIT:-10m}"
 K=(kubectl -n "$NS")
-CRS=(keycloakauthenticationflow.keycloak.ogen.krateo.io keycloakauthenticationexecution.keycloak.ogen.krateo.io keycloakrequiredaction.keycloak.ogen.krateo.io keycloakuser.keycloak.ogen.krateo.io keycloakclient.keycloak.ogen.krateo.io)
+CRS=(keycloakauthenticationflow.keycloak.ogen.krateo.io keycloakauthenticationexecution.keycloak.ogen.krateo.io keycloakrequiredaction.keycloak.ogen.krateo.io keycloakuser.keycloak.ogen.krateo.io keycloakclient.keycloak.ogen.krateo.io keycloakclientflowbinding.keycloak.ogen.krateo.io)
 LABEL=app.kubernetes.io/part-of=stepup-ladder-krateo
 
 need_url() {
@@ -73,7 +73,7 @@ REALM=krateo   # the realm of 14-user.yaml and 30-oidcconfig.yaml
 IDENT_FILE="${IDENT_FILE:-${TMPDIR:-/tmp}/stepup-ladder-user.ident}"
 
 # Everything this run creates, as manifests (the CRs are rendered with placeholders: only kind and name matter here).
-manifests() { kubectl kustomize . ; for f in 01-configurations 02-seed-job 11-required-action 12-flow 13-executions 14-user 20-client 30-oidcconfig; do echo "---"; cat "$f.yaml"; done; }
+manifests() { kubectl kustomize . ; for f in 01-configurations 02-seed-job 11-required-action 12-flow 13-executions 14-user 20-client 21-flow-binding 30-oidcconfig; do echo "---"; cat "$f.yaml"; done; }
 
 # REFUSE, creating nothing, if an object this run would create already exists without our label: it belongs to
 # someone else (a chart, a hand apply) and must never be adopted, labelled or deleted by this demo.
@@ -131,7 +131,7 @@ apply() {
   preflight
   guard_record
   echo "== scripts and RBAC"; "${K[@]}" apply -k .
-  echo "== Configurations for the flow, execution and required-action kinds"; "${K[@]}" apply -f 01-configurations.yaml
+  echo "== Configurations for the flow, execution, required-action and flow-binding kinds"; "${K[@]}" apply -f 01-configurations.yaml
   echo "== per-run credentials, generated inside the cluster (names only are printed)"
   "${K[@]}" delete job -l "$LABEL" --ignore-not-found --wait=true
   "${K[@]}" apply -f 02-seed-job.yaml
@@ -144,11 +144,10 @@ apply() {
   "${K[@]}" apply -f 13-executions.yaml
   ready keycloakauthenticationexecution.keycloak.ogen.krateo.io stepup-cookie stepup-forms stepup-loa1 stepup-loa1-condition \
     stepup-loa1-password stepup-loa2 stepup-loa2-condition stepup-loa2-otp
-  echo "== the test client, bound to the flow (the flow's UUID is its status.id)"
-  local fid; fid=$("${K[@]}" get keycloakauthenticationflow.keycloak.ogen.krateo.io stepup-browser -o jsonpath='{.status.id}')
-  [ -n "$fid" ] || { echo "the flow has no status.id yet" >&2; exit 1; }
-  sed "s|FLOW_ID_PLACEHOLDER|$fid|" 20-client.yaml | "${K[@]}" apply -f -
+  echo "== the test client, and its binding to the flow BY ALIAS (one apply, no read of the flow's id)"
+  "${K[@]}" apply -f 20-client.yaml -f 21-flow-binding.yaml
   ready keycloakclient.keycloak.ogen.krateo.io stepup-test
+  ready keycloakclientflowbinding.keycloak.ogen.krateo.io stepup-test-browser
   ready keycloakuser.keycloak.ogen.krateo.io stepup-demo
   ident_record "$KEYCLOAK_URL/realms/$REALM"
   [ -s "$IDENT_FILE" ] || { echo "the KeycloakUser has no status.id after Ready" >&2; exit 1; }
@@ -206,13 +205,14 @@ cleanup() {
   if [ -s "$IDENT_FILE" ]; then { read -r rec_iss; read -r rec_id; } < "$IDENT_FILE" || true; fi
   uid=$rec_id; [ -n "$issuer" ] || issuer=$rec_iss
   # Only what carries our label, kind by kind, in dependency order; never by name, never `delete -k`.
-  # The client first: Keycloak refuses to delete a flow that a client still binds.
-  for t in job oidcconfig.oidc.authn.krateo.io "keycloakclient.$G" "keycloakauthenticationexecution.$G" \
+  # The binding first, then the client: Keycloak refuses to delete a flow that a client still binds, and deleting the
+  # binding is what clears that override.
+  for t in job oidcconfig.oidc.authn.krateo.io "keycloakclientflowbinding.$G" "keycloakclient.$G" "keycloakauthenticationexecution.$G" \
            "keycloakauthenticationflow.$G" "keycloakuser.$G" "keycloakrequiredaction.$G"; do
     "${K[@]}" delete "$t" -l "$LABEL" --ignore-not-found --wait=true --timeout="$WAIT"
   done
   # The Configurations last: the CRs above delete their Keycloak objects through them.
-  "${K[@]}" delete "keycloakauthenticationflowconfiguration.$G,keycloakauthenticationexecutionconfiguration.$G,keycloakrequiredactionconfiguration.$G" \
+  "${K[@]}" delete "keycloakauthenticationflowconfiguration.$G,keycloakauthenticationexecutionconfiguration.$G,keycloakrequiredactionconfiguration.$G,keycloakclientflowbindingconfiguration.$G" \
     -l "$LABEL" --ignore-not-found
   # authn's Secrets for the test user: deleted only when authn's own claim annotation names this user's identity
   # (strategy oidc, the realm's issuer, the user's Keycloak id). Annotations are read, never data.
