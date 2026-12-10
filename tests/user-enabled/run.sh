@@ -84,6 +84,11 @@ kc_set() { # kc_set NAME JQ-FILTER: read-modify-write through the admin API, as 
   body=$(api GET "/users/$id" | jq -c "$2")
   api PUT "/users/$id" -d "$body" -o /dev/null -w '%{http_code}'
 }
+KU=keycloakuser.keycloak.ogen.krateo.io
+cr_patch() { # cr_patch NAME JSON: a rejected or lost patch is a FAIL with the apiserver's own message, never silent
+  local out; out=$(kc -n $NS patch $KU "$1" --type merge -p "$2" 2>&1) || { fail "patch of $1 $2 was rejected: $out"; return 1; }
+  echo "patched $1 $2 -> $out (generation $(kc -n $NS get $KU "$1" -o jsonpath='{.metadata.generation}'), firstName '$(kc -n $NS get $KU "$1" -o jsonpath='{.spec.firstName}')')"
+}
 ready() { [ "$(kc -n $NS get keycloakuser.keycloak.ogen.krateo.io "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
 until_val() { # until_val TRIES NAME FIELD WANT: poll the admin API every 10 s
   local t=$1 n=$2 f=$3 w=$4 v
@@ -333,8 +338,8 @@ if [ "$MODE" = upgrade ]; then
   user_cr upre true before '[UPDATE_PASSWORD]' | kc apply -f - >/dev/null
   user_cr upen true before | kc apply -f - >/dev/null
   for u in upre upen; do waitfor 60 ready $u && pass "$u Ready (created on $PUBLISHED)" || fail "$u not Ready"; done
-  kc -n $NS patch keycloakuser upre --type merge -p '{"spec":{"requiredActions":[]}}' >/dev/null
-  kc -n $NS patch keycloakuser upen --type merge -p '{"spec":{"enabled":false}}' >/dev/null
+  cr_patch upre '{"spec":{"requiredActions":[]}}'
+  cr_patch upen '{"spec":{"enabled":false}}'
   until_val 36 upre requiredActions '[]' >/dev/null 2>&1
   [ "$(kc_user upre | jq -c .requiredActions)" = '[]' ] && pass "upre: the edit to [] was applied by $PUBLISHED" || fail "upre: the edit was not applied before the upgrade"
   until_val 36 upen enabled false && pass "upen: the edit to enabled:false was applied by $PUBLISHED" || fail "upen: the edit was not applied before the upgrade"
@@ -379,10 +384,10 @@ step "editing the CR after create"
 # A: an edit of a compared field is applied. B: an edit of the create-only field changes nothing in Keycloak, and oasgen
 # >= 1.8.1 (issue 1050) says so loudly: Ready=False/SpecChangeOutsideCompareScope naming the field, until it is reverted.
 dump_uedit() { kc -n $NS get keycloakuser uedit -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; kc -n $NS get keycloakuser uedit -o jsonpath='{.metadata.generation} {.metadata.annotations}{"\n"}'; }
-kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"firstName":"edited"}}' >/dev/null
+cr_patch uedit '{"spec":{"firstName":"edited"}}'
 until_val 30 uedit firstName edited && pass "uedit: the firstName edit reached Keycloak (an update ran)" || { fail "uedit: the firstName edit never reached Keycloak"; dump_uedit; }
 waitfor 24 ready uedit && pass "uedit: Ready after the applied edit" || { fail "uedit: not Ready after the applied edit"; dump_uedit; }
-kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"enabled":false}}' >/dev/null
+cr_patch uedit '{"spec":{"enabled":false}}'
 sleep 30
 [ "$(kc_field uedit enabled)" = true ] && pass "uedit: spec.enabled=false on the CR after create left Keycloak's enabled=true alone" || fail "uedit: Keycloak's enabled changed from a CR edit"
 if [ "$(printf '%s\n1.8.1\n' "$OASGENV" | sort -V | head -1)" = 1.8.1 ]; then
@@ -396,14 +401,16 @@ if [ "$(printf '%s\n1.8.1\n' "$OASGENV" | sort -V | head -1)" = 1.8.1 ]; then
 else
   echo "uedit: oasgen $OASGENV predates the spec-change report (1.8.1): the ignored edit is silent here"
 fi
-kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"enabled":true}}' >/dev/null
+cr_patch uedit '{"spec":{"enabled":true}}'
 waitfor 36 ready uedit && pass "uedit: reverting spec.enabled makes it Ready again" || { fail "uedit: not Ready after reverting spec.enabled"; dump_uedit; }
 
 step "conditions on the user (informational)"
 kc -n $NS get keycloakuser uon -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' | tee $OUT/uon-conditions.txt
 
 step "cleanup users"
-kc -n $NS delete keycloakuser uon uoff uedit ureq upre upen --ignore-not-found --wait --timeout=120s >/dev/null 2>&1
+out=$(kc -n $NS delete $KU uon uoff uedit ureq upre upen --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
+# deletion may wait for the controller's next resync (3 min) on an older oasgen: give it two
+waitfor 72 sh -c "[ -z \"\$(kubectl --kubeconfig $KCFG -n $NS get $KU -o name)\" ]" || { echo "still present after 6 min:"; kc -n $NS get $KU -o jsonpath='{range .items[*]}{.metadata.name} deletionTimestamp={.metadata.deletionTimestamp} finalizers={.metadata.finalizers}{"\n"}{end}'; }
 for u in uon uoff uedit ureq $([ "$MODE" = upgrade ] && echo upre upen); do [ "$(kc_user $u)" = null ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
 echo "SUMMARY MODE=$MODE oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS
