@@ -208,7 +208,13 @@ hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-sys
   && pass "keycloak-config-kog $INSTALLV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
 waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
 waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n krateo-system get restdefinitions; }
-waitfor 36 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && pass "every RestDefinition has StatusFieldsResolved=True (or no such condition)" || { fail "a RestDefinition has unresolved status fields"; echo "$RDBAD"; }
+# Asserted on the chart under test only. An upgrade arm installs the PUBLISHED chart first, and that one is allowed to fail
+# this (0.19.0 does, which is the live negative control); its verdict is read after the upgrade below.
+if [ "$INSTALLV" = "$KOGV" ]; then
+  waitfor 36 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && pass "every RestDefinition has StatusFieldsResolved=True (or no such condition)" || { fail "a RestDefinition has unresolved status fields"; echo "$RDBAD"; }
+else
+  echo "INFO StatusFieldsResolved not asserted on the pre-upgrade chart $INSTALLV: $(rd_status_fields_unresolved 2>&1 | cut -c1-80 | head -3 | tr '\n' ' ')"
+fi
 waitfor 60 kc -n krateo-system wait --for=condition=Ready pods --all --timeout=5s || kc -n krateo-system get pods
 cat > $WK/realm-values.yaml <<'YAML'
 oidcConfig:
