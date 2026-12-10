@@ -217,6 +217,7 @@ body can express, so a field the update cannot send is not compared (comparing i
 update could fix). `hack/check-user-update-schema.py` (a lint gate) keeps `UserUpdateRepresentation` equal to
 `UserRepresentation` minus those two fields. Informational only: from oasgen-provider 1.12.0 an update also sets the
 `RequestBodyAddressable` condition to `False` naming them, and `UpdateBodyComplete` to `False`; neither is `Ready`.
+Upgrading from a release where both fields were compared is safe for CRs already edited: oasgen records the applied value of each spec field in the `krateo.io/applied-spec-digest` annotation when it sends it (a CR without the annotation is baselined on its first observe), so an edit the old chart already applied is not read as a dropped one. The upgrade arm of the proof checks this.
 Proof on kind with a real Keycloak: `tests/user-enabled/run.sh` (workflow `user-enabled-create-only`).
 
 ## `KeycloakClient.protocolMappers`

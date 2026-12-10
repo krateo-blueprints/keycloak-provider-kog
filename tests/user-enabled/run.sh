@@ -326,6 +326,20 @@ required_actions_arm() {
 }
 
 if [ "$MODE" = upgrade ]; then
+  step "BEFORE the upgrade: CRs already edited on the published chart (a live cluster is in this state)"
+  # upre: created with [UPDATE_PASSWORD], then edited to [] (generation 2). upen: created enabled:true, then edited to false.
+  # On the published chart both fields are compared and sent, so the edit is applied and recorded; after the upgrade
+  # they are outside compareScope, and oasgen must NOT read the already-applied edit as a dropped one.
+  user_cr upre true before '[UPDATE_PASSWORD]' | kc apply -f - >/dev/null
+  user_cr upen true before | kc apply -f - >/dev/null
+  for u in upre upen; do waitfor 60 ready $u && pass "$u Ready (created on $PUBLISHED)" || fail "$u not Ready"; done
+  kc -n $NS patch keycloakuser upre --type merge -p '{"spec":{"requiredActions":[]}}' >/dev/null
+  kc -n $NS patch keycloakuser upen --type merge -p '{"spec":{"enabled":false}}' >/dev/null
+  until_val 36 upre requiredActions '[]' >/dev/null 2>&1
+  [ "$(kc_user upre | jq -c .requiredActions)" = '[]' ] && pass "upre: the edit to [] was applied by $PUBLISHED" || fail "upre: the edit was not applied before the upgrade"
+  until_val 36 upen enabled false && pass "upen: the edit to enabled:false was applied by $PUBLISHED" || fail "upen: the edit was not applied before the upgrade"
+  for u in upre upen; do waitfor 60 ready $u && pass "$u Ready after its edit (generation $(kc -n $NS get keycloakuser $u -o jsonpath='{.metadata.generation}'))" || fail "$u not Ready after its edit"; done
+  echo "annotations before the upgrade: $(kc -n $NS get keycloakuser upre -o jsonpath='{.metadata.annotations.krateo\.io/applied-spec-digest}')"
   step "BEFORE the upgrade: published $PUBLISHED re-enables the user (the conflict)"
   leaver_window "published-$PUBLISHED" reverted
   step "upgrade $PUBLISHED -> this checkout, without --reuse-values"
@@ -339,6 +353,19 @@ if [ "$MODE" = upgrade ]; then
     && pass "the upgrade kept the CR (uid) and the Keycloak user (id)" || fail "the CR or the Keycloak user changed across the upgrade"
   [ "$(kc_field uon enabled)" = true ] && pass "uon is enabled after the upgrade (state kept)" || fail "uon changed across the upgrade"
   [ "$(kc_field uoff enabled)" = false ] && pass "uoff is still disabled after the upgrade (state kept)" || fail "uoff changed across the upgrade"
+  step "AFTER the upgrade: the CRs edited before it stay Ready, with no spec-change condition, and Keycloak is unchanged"
+  iv=$(interval_secs) || fail "cannot read the poll interval"
+  for phase in "right after the upgrade" "after one full poll interval (${iv}s)"; do
+    [ "$phase" != "right after the upgrade" ] && sleep $(( iv + 20 ))
+    for u in upre upen; do
+      waitfor 36 ready $u && pass "$u Ready $phase" || { fail "$u not Ready $phase"; kc -n $NS get keycloakuser $u -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
+      r=$(kc -n $NS get keycloakuser $u -o jsonpath='{.status.conditions[?(@.reason=="SpecChangeOutsideCompareScope")].reason}')
+      [ -z "$r" ] && pass "$u has no SpecChangeOutsideCompareScope condition $phase" || fail "$u carries SpecChangeOutsideCompareScope $phase"
+    done
+    [ "$(kc_user upre | jq -c .requiredActions)" = '[]' ] && pass "upre: Keycloak requiredActions unchanged ($phase)" || fail "upre: Keycloak requiredActions changed $phase"
+    [ "$(kc_field upen enabled)" = false ] && pass "upen: Keycloak enabled unchanged ($phase)" || fail "upen: Keycloak enabled changed $phase"
+  done
+  echo "annotation after the upgrade (digests only): $(kc -n $NS get keycloakuser upre -o jsonpath='{.metadata.annotations.krateo\.io/applied-spec-digest}')"
   step "AFTER the upgrade: the new semantics"
   leaver_window "after-upgrade" stays
 else
@@ -376,7 +403,7 @@ step "conditions on the user (informational)"
 kc -n $NS get keycloakuser uon -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' | tee $OUT/uon-conditions.txt
 
 step "cleanup users"
-kc -n $NS delete keycloakuser uon uoff uedit ureq --wait --timeout=120s >/dev/null 2>&1
-for u in uon uoff uedit ureq; do [ "$(kc_user $u)" = null ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
+kc -n $NS delete keycloakuser uon uoff uedit ureq upre upen --ignore-not-found --wait --timeout=120s >/dev/null 2>&1
+for u in uon uoff uedit ureq $([ "$MODE" = upgrade ] && echo upre upen); do [ "$(kc_user $u)" = null ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
 echo "SUMMARY MODE=$MODE oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS
