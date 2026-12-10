@@ -50,7 +50,7 @@ cleanup() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
-    kc -n $NS get restdefinition,keycloakuser -o yaml > "$OUT/crs.yaml" 2>&1
+    kc -n $NS get restdefinition,$KU -o yaml > "$OUT/crs.yaml" 2>&1
     for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-user-controller$'); do
       kc -n $NS logs "$d" --tail=-1 > "$OUT/log-$(basename "$d").txt" 2>&1
     done
@@ -245,9 +245,9 @@ user_cr uon true before | kc apply -f - >/dev/null
 user_cr uoff false before | kc apply -f - >/dev/null
 user_cr uedit true before | kc apply -f - >/dev/null
 user_cr ureq true before '[UPDATE_PASSWORD]' | kc apply -f - >/dev/null
-for u in uon uoff uedit ureq; do waitfor 60 ready $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get keycloakuser $u -o yaml | tail -40; exit 1; }; done
+for u in uon uoff uedit ureq; do waitfor 60 ready $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get $KU $u -o yaml | tail -40; exit 1; }; done
 [ "$(kc_user ureq | jq -c .requiredActions)" = '["UPDATE_PASSWORD"]' ] && pass "ureq (requiredActions [UPDATE_PASSWORD]) holds it in Keycloak" || fail "ureq does not hold [UPDATE_PASSWORD]: $(kc_user ureq | jq -c .requiredActions)"
-UON_ID=$(kc_field uon id); UON_UID=$(kc -n $NS get keycloakuser uon -o jsonpath='{.metadata.uid}')
+UON_ID=$(kc_field uon id); UON_UID=$(kc -n $NS get $KU uon -o jsonpath='{.metadata.uid}')
 [ "$(kc_field uon enabled)" = true ] && pass "uon (enabled:true) is enabled in Keycloak" || fail "uon is not enabled in Keycloak"
 [ "$(kc_field uoff enabled)" = false ] && pass "uoff (enabled:false) is disabled in Keycloak" || fail "uoff is not disabled in Keycloak"
 [ "$(kc_field uedit enabled)" = true ] && pass "uedit (enabled:true) is enabled in Keycloak" || fail "uedit is not enabled in Keycloak"
@@ -343,8 +343,8 @@ if [ "$MODE" = upgrade ]; then
   until_val 36 upre requiredActions '[]' >/dev/null 2>&1
   [ "$(kc_user upre | jq -c .requiredActions)" = '[]' ] && pass "upre: the edit to [] was applied by $PUBLISHED" || fail "upre: the edit was not applied before the upgrade"
   until_val 36 upen enabled false && pass "upen: the edit to enabled:false was applied by $PUBLISHED" || fail "upen: the edit was not applied before the upgrade"
-  for u in upre upen; do waitfor 60 ready $u && pass "$u Ready after its edit (generation $(kc -n $NS get keycloakuser $u -o jsonpath='{.metadata.generation}'))" || fail "$u not Ready after its edit"; done
-  echo "annotations before the upgrade: $(kc -n $NS get keycloakuser upre -o jsonpath='{.metadata.annotations.krateo\.io/applied-spec-digest}')"
+  for u in upre upen; do waitfor 60 ready $u && pass "$u Ready after its edit (generation $(kc -n $NS get $KU $u -o jsonpath='{.metadata.generation}'))" || fail "$u not Ready after its edit"; done
+  echo "annotations before the upgrade: $(kc -n $NS get $KU upre -o jsonpath='{.metadata.annotations.krateo\.io/applied-spec-digest}')"
   step "BEFORE the upgrade: published $PUBLISHED re-enables the user (the conflict)"
   leaver_window "published-$PUBLISHED" reverted
   step "upgrade $PUBLISHED -> this checkout, without --reuse-values"
@@ -354,7 +354,7 @@ if [ "$MODE" = upgrade ]; then
   sleep 20
   kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -E -- '-user-controller$' | head -1) --timeout=300s >/dev/null && pass "KeycloakUser controller rolled out" || fail "controller not rolled out"
   for u in uon uoff uedit ureq; do waitfor 60 ready $u && pass "KeycloakUser $u Ready after the upgrade" || fail "KeycloakUser $u not Ready after the upgrade"; done
-  [ "$(kc -n $NS get keycloakuser uon -o jsonpath='{.metadata.uid}')" = "$UON_UID" ] && [ "$(kc_field uon id)" = "$UON_ID" ] \
+  [ "$(kc -n $NS get $KU uon -o jsonpath='{.metadata.uid}')" = "$UON_UID" ] && [ "$(kc_field uon id)" = "$UON_ID" ] \
     && pass "the upgrade kept the CR (uid) and the Keycloak user (id)" || fail "the CR or the Keycloak user changed across the upgrade"
   [ "$(kc_field uon enabled)" = true ] && pass "uon is enabled after the upgrade (state kept)" || fail "uon changed across the upgrade"
   [ "$(kc_field uoff enabled)" = false ] && pass "uoff is still disabled after the upgrade (state kept)" || fail "uoff changed across the upgrade"
@@ -363,14 +363,14 @@ if [ "$MODE" = upgrade ]; then
   for phase in "right after the upgrade" "after one full poll interval (${iv}s)"; do
     [ "$phase" != "right after the upgrade" ] && sleep $(( iv + 20 ))
     for u in upre upen; do
-      waitfor 36 ready $u && pass "$u Ready $phase" || { fail "$u not Ready $phase"; kc -n $NS get keycloakuser $u -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
-      r=$(kc -n $NS get keycloakuser $u -o jsonpath='{.status.conditions[?(@.reason=="SpecChangeOutsideCompareScope")].reason}')
+      waitfor 36 ready $u && pass "$u Ready $phase" || { fail "$u not Ready $phase"; kc -n $NS get $KU $u -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
+      r=$(kc -n $NS get $KU $u -o jsonpath='{.status.conditions[?(@.reason=="SpecChangeOutsideCompareScope")].reason}')
       [ -z "$r" ] && pass "$u has no SpecChangeOutsideCompareScope condition $phase" || fail "$u carries SpecChangeOutsideCompareScope $phase"
     done
     [ "$(kc_user upre | jq -c .requiredActions)" = '[]' ] && pass "upre: Keycloak requiredActions unchanged ($phase)" || fail "upre: Keycloak requiredActions changed $phase"
     [ "$(kc_field upen enabled)" = false ] && pass "upen: Keycloak enabled unchanged ($phase)" || fail "upen: Keycloak enabled changed $phase"
   done
-  echo "annotation after the upgrade (digests only): $(kc -n $NS get keycloakuser upre -o jsonpath='{.metadata.annotations.krateo\.io/applied-spec-digest}')"
+  echo "annotation after the upgrade (digests only): $(kc -n $NS get $KU upre -o jsonpath='{.metadata.annotations.krateo\.io/applied-spec-digest}')"
   step "AFTER the upgrade: the new semantics"
   leaver_window "after-upgrade" stays
 else
@@ -383,7 +383,7 @@ required_actions_arm
 step "editing the CR after create"
 # A: an edit of a compared field is applied. B: an edit of the create-only field changes nothing in Keycloak, and oasgen
 # >= 1.8.1 (issue 1050) says so loudly: Ready=False/SpecChangeOutsideCompareScope naming the field, until it is reverted.
-dump_uedit() { kc -n $NS get keycloakuser uedit -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; kc -n $NS get keycloakuser uedit -o jsonpath='{.metadata.generation} {.metadata.annotations}{"\n"}'; }
+dump_uedit() { kc -n $NS get $KU uedit -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; kc -n $NS get $KU uedit -o jsonpath='{.metadata.generation} {.metadata.annotations}{"\n"}'; }
 cr_patch uedit '{"spec":{"firstName":"edited"}}'
 until_val 30 uedit firstName edited && pass "uedit: the firstName edit reached Keycloak (an update ran)" || { fail "uedit: the firstName edit never reached Keycloak"; dump_uedit; }
 waitfor 24 ready uedit && pass "uedit: Ready after the applied edit" || { fail "uedit: not Ready after the applied edit"; dump_uedit; }
@@ -392,9 +392,9 @@ sleep 30
 [ "$(kc_field uedit enabled)" = true ] && pass "uedit: spec.enabled=false on the CR after create left Keycloak's enabled=true alone" || fail "uedit: Keycloak's enabled changed from a CR edit"
 if [ "$(printf '%s\n1.8.1\n' "$OASGENV" | sort -V | head -1)" = 1.8.1 ]; then
   for _ in $(seq 1 36); do
-    r=$(kc -n $NS get keycloakuser uedit -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'); [ "$r" = SpecChangeOutsideCompareScope ] && break; sleep 5
+    r=$(kc -n $NS get $KU uedit -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'); [ "$r" = SpecChangeOutsideCompareScope ] && break; sleep 5
   done
-  m=$(kc -n $NS get keycloakuser uedit -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')
+  m=$(kc -n $NS get $KU uedit -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')
   [ "$r" = SpecChangeOutsideCompareScope ] && echo "$m" | grep -q 'spec.enabled' \
     && pass "uedit: oasgen $OASGENV reports the ignored edit: Ready=False/SpecChangeOutsideCompareScope naming spec.enabled" \
     || { fail "uedit: expected Ready=False/SpecChangeOutsideCompareScope naming spec.enabled, got reason '$r'"; dump_uedit; }
@@ -405,7 +405,7 @@ cr_patch uedit '{"spec":{"enabled":true}}'
 waitfor 36 ready uedit && pass "uedit: reverting spec.enabled makes it Ready again" || { fail "uedit: not Ready after reverting spec.enabled"; dump_uedit; }
 
 step "conditions on the user (informational)"
-kc -n $NS get keycloakuser uon -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' | tee $OUT/uon-conditions.txt
+kc -n $NS get $KU uon -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' | tee $OUT/uon-conditions.txt
 
 step "cleanup users"
 out=$(kc -n $NS delete $KU uon uoff uedit ureq upre upen --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
