@@ -386,7 +386,10 @@ step "editing the CR after create"
 dump_uedit() { kc -n $NS get $KU uedit -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; kc -n $NS get $KU uedit -o jsonpath='{.metadata.generation} {.metadata.annotations}{"\n"}'; }
 cr_patch uedit '{"spec":{"firstName":"edited"}}'
 until_val 30 uedit firstName edited && pass "uedit: the firstName edit reached Keycloak (an update ran)" || { fail "uedit: the firstName edit never reached Keycloak"; dump_uedit; }
-waitfor 24 ready uedit && pass "uedit: Ready after the applied edit" || { fail "uedit: not Ready after the applied edit"; dump_uedit; }
+# After an update the CR reads Ready=False/Updating until the controller's next observe, which is the next resync (measured on 0.98.0:
+# update at 09:57:25, Ready again at the 10:00:21 observe), so allow one full interval plus a minute.
+iv=$(interval_secs) || iv=180
+waitfor $(( (iv + 60) / 5 )) ready uedit && pass "uedit: Ready after the applied edit (within one resync interval)" || { fail "uedit: not Ready after the applied edit"; dump_uedit; }
 cr_patch uedit '{"spec":{"enabled":false}}'
 sleep 30
 [ "$(kc_field uedit enabled)" = true ] && pass "uedit: spec.enabled=false on the CR after create left Keycloak's enabled=true alone" || fail "uedit: Keycloak's enabled changed from a CR edit"
