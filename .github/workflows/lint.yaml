@@ -207,6 +207,12 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-values-declared.py
 
+      - name: Gate KeycloakUser.enabled as create-only (update body = create body minus enabled, compareScope updatable)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-user-update-schema.py
+
       - name: Gate the bundled OAS assets against Keycloak's own OpenAPI (type shape per property)
         run: |
           set -euo pipefail

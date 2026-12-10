@@ -193,6 +193,33 @@ renders the controller's authn allowlist CR and least-privilege RBAC (`execution
   `KeycloakClient.attributes` (set `default.acr.values` for the default level), so
   issued tokens carry the `acr` claim per level. See `samples/20-authentication-mfa.yaml`.
 
+## `KeycloakUser.enabled` and `requiredActions` are create-only
+
+`spec.enabled` is sent when the user is created and never again. Keycloak creates a user **disabled** when the create
+body omits it, so declare `enabled: true` for an account that must be able to sign in. After create the controller does
+not compare the field and does not send it, so another owner can change it: identity-lifecycle deactivates a leaver by
+disabling the account through the admin API, and that stays in force across polls. Editing `spec.enabled` on the CR after
+create changes nothing in Keycloak, and oasgen-provider 1.8.1 and later says so: the user reads `Ready=False` with reason
+`SpecChangeOutsideCompareScope` naming the field until the edit is reverted (older releases ignore it silently). Disable or re-enable a user after create outside this resource. Every other field
+(`firstName`, `lastName`, `email`, `emailVerified`, `credentials`) is still reconciled.
+
+`spec.requiredActions` follows the same rule, so an initial-only action such as `UPDATE_PASSWORD` has a declarative shape:
+it is sent on create, Keycloak removes it when the user completes it, and the controller does not put it back. Later
+changes of the field on the CR are ignored (and reported the same way); to give an existing user a new required action, set it outside this resource.
+
+This is a single manifest, so the two-step stopgap (create with `enabled: true`, wait for Ready, re-apply without the
+field) is no longer needed: identity-lifecycle's leaver runbook can drop it once this ships.
+
+How it works, with no custom code: the OAS asset declares the update request (`PUT /users/{id}`) as
+`UserUpdateRepresentation`, the create body without `enabled` and `requiredActions`, so rest-dynamic-controller has no destination for the field
+in an update. The RestDefinition sets `compareScope: updatable`, which narrows the drift comparison to the fields the update
+body can express, so a field the update cannot send is not compared (comparing it would report drift every poll that no
+update could fix). `hack/check-user-update-schema.py` (a lint gate) keeps `UserUpdateRepresentation` equal to
+`UserRepresentation` minus those two fields. Informational only: from oasgen-provider 1.12.0 an update also sets the
+`RequestBodyAddressable` condition to `False` naming them, and `UpdateBodyComplete` to `False`; neither is `Ready`.
+Upgrading from a release where both fields were compared is safe for CRs already edited: oasgen records the applied value of each spec field in the `krateo.io/applied-spec-digest` annotation when it sends it (a CR without the annotation is baselined on its first observe), so an edit the old chart already applied is not read as a dropped one. The upgrade arm of the proof checks this.
+Proof on kind with a real Keycloak: `tests/user-enabled/run.sh` (workflow `user-enabled-create-only`).
+
 ## `KeycloakClient.protocolMappers`
 
 The list is a Kubernetes list-map keyed by `name` (`x-kubernetes-list-type: map`), and `name` is
