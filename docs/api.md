@@ -199,12 +199,13 @@ renders the controller's authn allowlist CR and least-privilege RBAC (`execution
 body omits it, so declare `enabled: true` for an account that must be able to sign in. After create the controller does
 not compare the field and does not send it, so another owner can change it: identity-lifecycle deactivates a leaver by
 disabling the account through the admin API, and that stays in force across polls. Editing `spec.enabled` on the CR after
-create changes nothing in Keycloak. Disable or re-enable a user after create outside this resource. Every other field
+create changes nothing in Keycloak, and oasgen-provider 1.8.1 and later says so: the user reads `Ready=False` with reason
+`SpecChangeOutsideCompareScope` naming the field until the edit is reverted (older releases ignore it silently). Disable or re-enable a user after create outside this resource. Every other field
 (`firstName`, `lastName`, `email`, `emailVerified`, `credentials`) is still reconciled.
 
 `spec.requiredActions` follows the same rule, so an initial-only action such as `UPDATE_PASSWORD` has a declarative shape:
 it is sent on create, Keycloak removes it when the user completes it, and the controller does not put it back. Later
-changes of the field on the CR are ignored; to give an existing user a new required action, set it outside this resource.
+changes of the field on the CR are ignored (and reported the same way); to give an existing user a new required action, set it outside this resource.
 
 This is a single manifest, so the two-step stopgap (create with `enabled: true`, wait for Ready, re-apply without the
 field) is no longer needed: identity-lifecycle's leaver runbook can drop it once this ships.

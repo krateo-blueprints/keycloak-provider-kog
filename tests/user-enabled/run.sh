@@ -11,8 +11,8 @@
 #     controller poll intervals (the interval is read from the controller's start-up log line and printed);
 #   - a profile field (firstName) changed out of band is still reverted, twice, which both proves the controller polled
 #     twice after the disable (a positive control for the drift loop) and that other fields keep reconciling;
-#   - requiredActions is create-only too: [UPDATE_PASSWORD] cleared out of band stays [] for 2.5 polls with no update PUT in
-#     the controller log (verbose on that CR), and a firstName drift IS repaired by a PUT the same probe sees (the control);
+#   - requiredActions is create-only too: [UPDATE_PASSWORD] cleared out of band stays [] for 2.5 polls with no update call in
+#     the controller log, and a firstName drift IS repaired by an update the same probe sees (the control);
 #   - editing spec.enabled on the CR after create changes nothing in Keycloak while another field edit is applied;
 #   - upgrade mode: on published 0.17.2 the same out-of-band disable IS reverted (the control that this test detects
 #     the conflict), the upgrade to this checkout (no --reuse-values) keeps the user, its id and its state, and the new
@@ -240,8 +240,6 @@ user_cr uon true before | kc apply -f - >/dev/null
 user_cr uoff false before | kc apply -f - >/dev/null
 user_cr uedit true before | kc apply -f - >/dev/null
 user_cr ureq true before '[UPDATE_PASSWORD]' | kc apply -f - >/dev/null
-# verbose: the controller dumps this resource's HTTP exchanges, so an update PUT is visible in its log
-kc -n $NS annotate keycloakuser ureq krateo.io/connector-verbose=true >/dev/null
 for u in uon uoff uedit ureq; do waitfor 60 ready $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get keycloakuser $u -o yaml | tail -40; exit 1; }; done
 [ "$(kc_user ureq | jq -c .requiredActions)" = '["UPDATE_PASSWORD"]' ] && pass "ureq (requiredActions [UPDATE_PASSWORD]) holds it in Keycloak" || fail "ureq does not hold [UPDATE_PASSWORD]: $(kc_user ureq | jq -c .requiredActions)"
 UON_ID=$(kc_field uon id); UON_UID=$(kc -n $NS get keycloakuser uon -o jsonpath='{.metadata.uid}')
@@ -313,17 +311,17 @@ required_actions_arm() {
   [ "$(kc_user ureq | jq -c .requiredActions)" = '[]' ] && pass "requiredActions: Keycloak holds [] after the clear" || fail "requiredActions: the clear did not take"
   sleep $(( iv * 5 / 2 ))
   [ "$(kc_user ureq | jq -c .requiredActions)" = '[]' ] && pass "requiredActions: still [] after 2.5 poll intervals ($(( iv * 5 / 2 ))s)" || fail "requiredActions: the controller pushed $(kc_user ureq | jq -c .requiredActions) back"
-  puts=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F "$id" | grep -ciE 'PUT' || true)
-  echo "requiredActions: update PUT lines for ureq ($id) in the controller log since $t0: $puts"
-  [ "$puts" = 0 ] && pass "requiredActions: the controller log shows no update PUT for ureq across 2.5 polls" || fail "requiredActions: $puts PUT line(s) for ureq in the controller log"
+  puts=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F '"name":"ureq"' | grep -c '"event":"update"' || true)
+  echo "requiredActions: update calls for ureq in the controller log since $t0 (the INFO line \"Successfully requested update\"): $puts"
+  [ "$puts" = 0 ] && pass "requiredActions: the controller log shows no update call for ureq across 2.5 polls" || fail "requiredActions: $puts update call(s) for ureq in the controller log"
   ready ureq && pass "requiredActions: ureq is Ready with the field cleared (no drift reported on it)" || fail "requiredActions: ureq is not Ready"
   # Positive control: a compared field drifted the same way IS repaired, by a PUT the same log probe sees.
   t1=$(now)
   echo "requiredActions: control: setting firstName=drift out of band: HTTP $(kc_set ureq '.firstName="drift"') at $t1"
   until_val $(( (iv * 5 / 2) / 10 + 1 )) ureq firstName before && pass "requiredActions: control: firstName drift repaired by the controller" || fail "requiredActions: control: firstName drift was not repaired"
-  puts=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F "$id" | grep -ciE 'PUT' || true)
-  echo "requiredActions: control: update PUT lines for ureq since $t1: $puts"
-  [ "$puts" -ge 1 ] && pass "requiredActions: control: the log probe sees the repairing PUT, so the earlier 0 is a real 0" || fail "requiredActions: control: the repairing PUT is not visible in the log, the probe proves nothing"
+  puts=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F '"name":"ureq"' | grep -c '"event":"update"' || true)
+  echo "requiredActions: control: update calls for ureq since $t1: $puts"
+  [ "$puts" -ge 1 ] && pass "requiredActions: control: the log probe sees the repairing update, so the earlier 0 is a real 0" || fail "requiredActions: control: the repairing update is not visible in the log, the probe proves nothing"
   [ "$(kc_user ureq | jq -c .requiredActions)" = '[]' ] && pass "requiredActions: the repairing update did not re-send the cleared actions" || fail "requiredActions: the repairing update re-sent $(kc_user ureq | jq -c .requiredActions)"
 }
 
@@ -350,11 +348,29 @@ fi
 step "requiredActions is create-only"
 required_actions_arm
 
-step "editing spec.enabled after create changes nothing in Keycloak, while another edit is applied"
-kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"enabled":false,"firstName":"edited"}}' >/dev/null
-if until_val 24 uedit firstName edited; then pass "uedit: the firstName edit reached Keycloak (an update ran)"; else fail "uedit: the firstName edit never reached Keycloak"; fi
+step "editing the CR after create"
+# A: an edit of a compared field is applied. B: an edit of the create-only field changes nothing in Keycloak, and oasgen
+# >= 1.8.1 (issue 1050) says so loudly: Ready=False/SpecChangeOutsideCompareScope naming the field, until it is reverted.
+dump_uedit() { kc -n $NS get keycloakuser uedit -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; kc -n $NS get keycloakuser uedit -o jsonpath='{.metadata.generation} {.metadata.annotations}{"\n"}'; }
+kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"firstName":"edited"}}' >/dev/null
+until_val 30 uedit firstName edited && pass "uedit: the firstName edit reached Keycloak (an update ran)" || { fail "uedit: the firstName edit never reached Keycloak"; dump_uedit; }
+waitfor 24 ready uedit && pass "uedit: Ready after the applied edit" || { fail "uedit: not Ready after the applied edit"; dump_uedit; }
+kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"enabled":false}}' >/dev/null
+sleep 30
 [ "$(kc_field uedit enabled)" = true ] && pass "uedit: spec.enabled=false on the CR after create left Keycloak's enabled=true alone" || fail "uedit: Keycloak's enabled changed from a CR edit"
-waitfor 24 ready uedit && pass "uedit: Ready again within 2 min of the edit" || fail "uedit: not Ready 2 min after the edit"
+if [ "$(printf '%s\n1.8.1\n' "$OASGENV" | sort -V | head -1)" = 1.8.1 ]; then
+  for _ in $(seq 1 36); do
+    r=$(kc -n $NS get keycloakuser uedit -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'); [ "$r" = SpecChangeOutsideCompareScope ] && break; sleep 5
+  done
+  m=$(kc -n $NS get keycloakuser uedit -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')
+  [ "$r" = SpecChangeOutsideCompareScope ] && echo "$m" | grep -q 'spec.enabled' \
+    && pass "uedit: oasgen $OASGENV reports the ignored edit: Ready=False/SpecChangeOutsideCompareScope naming spec.enabled" \
+    || { fail "uedit: expected Ready=False/SpecChangeOutsideCompareScope naming spec.enabled, got reason '$r'"; dump_uedit; }
+else
+  echo "uedit: oasgen $OASGENV predates the spec-change report (1.8.1): the ignored edit is silent here"
+fi
+kc -n $NS patch keycloakuser uedit --type merge -p '{"spec":{"enabled":true}}' >/dev/null
+waitfor 36 ready uedit && pass "uedit: reverting spec.enabled makes it Ready again" || { fail "uedit: not Ready after reverting spec.enabled"; dump_uedit; }
 
 step "conditions on the user (informational)"
 kc -n $NS get keycloakuser uon -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' | tee $OUT/uon-conditions.txt

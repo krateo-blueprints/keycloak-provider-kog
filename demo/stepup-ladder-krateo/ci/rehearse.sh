@@ -54,6 +54,33 @@ cleanup() {
 }
 trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+# status.subFlow of every KeycloakAuthenticationExecution, one line each: name, spec.subFlow, the jq TYPE of status.subFlow
+# ("null" = absent), Ready, and generation/observedGeneration/resourceVersion. subFlow is an identifier whose status type
+# moved from the generated default (string) to boolean, so the type a stored object holds BEFORE the upgrade is the fact
+# that decides whether the CRD change is safe. Prints the table, and a summary line "SUBFLOW-SUMMARY key=value ...".
+exec_subflow_report() {
+  local j
+  j=$(kc -n krateo-system get keycloakauthenticationexecutions.keycloak.ogen.krateo.io -o json) || { echo "could not list executions"; return 1; }
+  echo "$j" | jq -r '.items[] | [.metadata.name, ("spec.subFlow=" + ((.spec.subFlow // false)|tostring)), ("status.subFlow=" + ((.status.subFlow)|tostring) + "(" + (.status.subFlow|type) + ")"),
+    ("Ready=" + (([(.status.conditions // [])[] | select(.type == "Ready") | .status][0]) // "-")), ("gen=" + (.metadata.generation|tostring)), ("obsGen=" + ((.status.observedGeneration // "-")|tostring)), ("rv=" + .metadata.resourceVersion)] | join("  ")'
+  echo "$j" | jq -r '"SUBFLOW-SUMMARY total=\(.items|length) subflow=\([.items[]|select(.spec.subFlow==true)]|length) plain=\([.items[]|select((.spec.subFlow // false)==false)]|length) status_string=\([.items[]|select((.status.subFlow|type)=="string")]|length) status_boolean=\([.items[]|select((.status.subFlow|type)=="boolean")]|length) status_absent=\([.items[]|select((.status.subFlow|type)=="null")]|length) not_ready=\([.items[]|select((([(.status.conditions // [])[]|select(.type=="Ready")|.status][0]) // "")!="True")]|length) stale_obsgen=\([.items[]|select((.status.observedGeneration // 0) != .metadata.generation)]|length)"'
+}
+exec_subflow_booleans_settled() {
+  kc -n krateo-system get keycloakauthenticationexecutions.keycloak.ogen.krateo.io -o json \
+    | jq -e '(.items|length) > 0 and ([.items[] | select((.status.subFlow|type) != "boolean" or (.status.subFlow != (.spec.subFlow // false)))] | length) == 0'
+}
+# oasgen types a status field it cannot find in the response schema as `string` anyway and reports it only as
+# StatusFieldsResolved=False, leaving Ready=True, so "every RestDefinition Ready" cannot see it. Prints the RestDefinitions
+# whose StatusFieldsResolved is present and not True (reason and message); exits 0 when none is, and 1 when one is or when
+# the list could not be read. A condition that is ABSENT is accepted (an oasgen that does not emit it).
+rd_status_fields_unresolved() {
+  local out
+  out=$(kc -n krateo-system get restdefinitions -o json) || { echo "could not list RestDefinitions"; return 1; }
+  echo "$out" | jq -e '(.items | length) > 0' >/dev/null || { echo "no RestDefinition listed"; return 1; }
+  local bad
+  bad=$(echo "$out" | jq -r '.items[] | .metadata.name as $n | (.status.conditions // [])[] | select(.type == "StatusFieldsResolved" and .status != "True") | "\($n): \(.reason): \(.message)"')
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
 
 step "unit test: the authn Secret ownership predicate"
 "$DEMO/ci/test-claim.sh" 2>&1 | tee "$OUT/test-claim.log"; [ "${PIPESTATUS[0]}" = 0 ] && pass "claim predicate unit test" || fail "claim predicate unit test"
@@ -196,6 +223,13 @@ hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-sys
   && pass "keycloak-config-kog $INSTALLV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
 waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
 waitfor 180 kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n krateo-system get restdefinitions; }
+# Asserted on the chart under test only. An upgrade arm installs the PUBLISHED chart first, and that one is allowed to fail
+# this (0.19.0 does, which is the live negative control); its verdict is read after the upgrade below.
+if [ "$INSTALLV" = "$KOGV" ]; then
+  waitfor 36 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && pass "every RestDefinition has StatusFieldsResolved=True (or no such condition)" || { fail "a RestDefinition has unresolved status fields"; echo "$RDBAD"; }
+else
+  echo "INFO StatusFieldsResolved not asserted on the pre-upgrade chart $INSTALLV: $(rd_status_fields_unresolved 2>&1 | cut -c1-80 | head -3 | tr '\n' ' ')"
+fi
 waitfor 60 kc -n krateo-system wait --for=condition=Ready pods --all --timeout=5s || kc -n krateo-system get pods
 cat > $WK/realm-values.yaml <<'YAML'
 oidcConfig:
@@ -233,6 +267,14 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
     ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
   fi
+  step "status.subFlow of every KeycloakAuthenticationExecution BEFORE the upgrade (published chart $UPGRADE_FROM)"
+  exec_subflow_report | tee $OUT/subflow-before.txt
+  SFB=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-before.txt)
+  # The type a stored object holds decides whether the boolean CRD type is safe: a string here would make a status write that
+  # carries it fail validation. Required: both kinds of execution exist, and NONE holds a string or a boolean (all absent).
+  if echo "$SFB" | grep -Eq 'subflow=[1-9]' && echo "$SFB" | grep -Eq 'plain=[1-9]' && echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; then
+    echo "UPGRADE PASS before the upgrade there are subflow and plain executions and none stores status.subFlow ($SFB)"
+  else echo "UPGRADE FAIL before the upgrade status.subFlow is stored (string or boolean) or a kind of execution is missing: $SFB"; FAILS=$((FAILS+1)); fi
   step "snapshot (hack/check-version-move.sh --snapshot)"
   VM=$DEMO/../../hack/check-version-move.sh
   CTXN=kind-$NAME
@@ -247,6 +289,17 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   waitfor 120 kc get crd keycloakclientflowbindings.keycloak.ogen.krateo.io && echo "UPGRADE PASS the KeycloakClientFlowBinding CRD exists" || { echo "UPGRADE FAIL no KeycloakClientFlowBinding CRD"; FAILS=$((FAILS+1)); }
   kc -n krateo-system wait --for=condition=Ready restdefinition/keycloak-config-kog-clientflowbinding --timeout=600s >/dev/null 2>&1 \
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
+  step "status.subFlow of every KeycloakAuthenticationExecution AFTER the upgrade"
+  # The upgraded observe writes status.subFlow as a boolean; that write is the status update this waits for.
+  waitfor 60 exec_subflow_booleans_settled
+  exec_subflow_report | tee $OUT/subflow-after.txt
+  SFA=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-after.txt)
+  if echo "$SFA" | grep -q 'status_string=0' && echo "$SFA" | grep -q 'status_absent=0' && echo "$SFA" | grep -q 'not_ready=0 stale_obsgen=0' \
+     && exec_subflow_booleans_settled && ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; then
+    echo "UPGRADE PASS after the upgrade every execution is Ready, observedGeneration is current, status.subFlow is a boolean equal to spec.subFlow, and the objects were written after the upgrade (resourceVersions moved): $SFA"
+  else echo "UPGRADE FAIL after the upgrade: $SFA"; FAILS=$((FAILS+1)); fi
+  waitfor 60 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && echo "UPGRADE PASS every RestDefinition has StatusFieldsResolved=True (or no such condition) after the upgrade" \
+    || { echo "UPGRADE FAIL a RestDefinition has unresolved status fields after the upgrade"; echo "$RDBAD"; FAILS=$((FAILS+1)); }
   "$VM" --context $CTXN --kubeconfig "$KCFG" --expect-chart-version $KOGV --verify $SNAP --namespace krateo-system --since $T0 \
     --require krateo-system/stepup-test,krateo-system/stepup-browser${UPGRADE_DEMO:+,krateo-system/stepup-test-browser} 2>&1 | tee $OUT/upgrade-verify.log
   # Exit 3 (NOT-EXERCISED) is accepted for exactly ONE arm, by design: arm 6, the findby pagination arm. A KeycloakUser whose

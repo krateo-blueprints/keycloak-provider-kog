@@ -50,7 +50,14 @@ spec:
       # the missing client or flow for the last.
       notFoundExpr:
         inline: 'false'
+      # The status is typed from THIS map alone (oasgen reads no response schema when it is declared), so it names
+      # the identifiers too: an identifier missing here is generated as a string all the same, but reported on the
+      # RestDefinition as StatusFieldsResolved=False. The observe RESTAction composes each of them.
       statusSchema:
+        realm: string
+        clientId: string
+        type: string
+        flowAlias: string
         bound: boolean
         clientUuid: string
         flowId: string

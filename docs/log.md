@@ -30,6 +30,20 @@ Gate: `hack/check-user-update-schema.py`. Proof: `tests/user-enabled/run.sh`, fr
 field was re-sent at every resync, so a user who had set a new password was asked to change it again. It is sent on
 create only and later edits of the field are ignored, by the same mechanism.
 
+## 2026-12-10 — status fields resolve for every delegated kind (0.19.1)
+
+oasgen types the generated status from one source. A kind with `observeApiRef.statusSchema` is typed from that map alone, so
+an identifier missing from it (KeycloakClientFlowBinding's `realm`, `clientId`, `type`, `flowAlias`, and
+KeycloakClientOptionalClientScope's three) is generated as a string all the same and reported only as
+`StatusFieldsResolved=False`, with `Ready=True`. A kind with a get or findby verb is typed from that response schema, which
+lacked the identifiers of KeycloakAuthenticationExecution and KeycloakServiceAccountRoleMapping. All four now declare their
+identifiers where oasgen reads (`statusSchema`, or a synthetic typing entry in the response schema), and each observe
+RESTAction composes them, so the schema never names a field nothing fills. The CRD types are unchanged, except
+KeycloakAuthenticationExecution `status.subFlow`, now `boolean` (it mirrors the spec field; it was never written before).
+`hack/check-status-fields-resolved.py` runs oasgen's own generator over every RestDefinition the chart installs and fails on
+any `StatusFieldNotFound`; the stepup-ladder rehearsal asserts `StatusFieldsResolved` on the live RestDefinitions, after the
+install and after the upgrade.
+
 ## 2026-12-10 — flow binding: definite apply, and the status-field rule
 
 The apply's client and flows lookups tolerate failure (`continueOnError` + `errorKey`) so the filter always decides: a

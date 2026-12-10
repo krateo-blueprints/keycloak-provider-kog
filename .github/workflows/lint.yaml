@@ -125,6 +125,31 @@ jobs:
           helm template release helm/keycloak-config-kog > "$RUNNER_TEMP/rendered.yaml"
           python3 hack/validate-chart.py helm/keycloak-config-kog "$RUNNER_TEMP/rendered.yaml" .
 
+      # Gating. oasgen-provider generates a status field it cannot find in the response schema as `type: string`
+      # anyway, and reports it only as StatusFieldsResolved=False on a RestDefinition that stays Ready=True: 0.19.0
+      # shipped four such identifiers on KeycloakClientFlowBinding that no check saw. This runs oasgen's OWN
+      # generator (cmd/oasgen-render, the code the controller runs; no cluster) over every RestDefinition the chart
+      # installs and fails on any StatusFieldNotFound, the code behind that condition. The self-test is the
+      # negative control: it sends a field its response schema lacks and fails unless oasgen reports it.
+      # The tag is a version the chart is measured on (requires-oasgen-provider is >= 1.11.0).
+      - name: Gate StatusFieldsResolved (every status field resolves against oasgen's own generator)
+        env:
+          OASGEN_TAG: 1.15.0
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          git clone --quiet --depth 1 --branch "$OASGEN_TAG" https://github.com/krateo-platformops/oasgen-provider.git "$RUNNER_TEMP/oasgen"
+          (cd "$RUNNER_TEMP/oasgen/go/oasgen-provider" && GOTOOLCHAIN=auto go build -o "$RUNNER_TEMP/oasgen-render" ./cmd/oasgen-render)
+          "$RUNNER_TEMP/oasgen-render" -addr 127.0.0.1:18081 > "$RUNNER_TEMP/oasgen-render.log" 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18081/healthz > /dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18081/healthz > /dev/null || { cat "$RUNNER_TEMP/oasgen-render.log"; exit 1; }
+          python3 hack/check-status-fields-resolved.py --selftest http://127.0.0.1:18081
+          helm template release helm/keycloak-config-kog > "$RUNNER_TEMP/rendered-oasgen.yaml"
+          python3 hack/check-status-fields-resolved.py "$RUNNER_TEMP/rendered-oasgen.yaml" http://127.0.0.1:18081
+
       # Gating. A release upgraded with `helm upgrade --reuse-values` keeps its OLD values, so keys added
       # since that release are ABSENT (nil), not defaulted. Templates must tolerate that: 0.5.0 crashed
       # with a nil pointer on .Values.auth.bootstrap.enabled for exactly this upgrade. Nulling the keys
