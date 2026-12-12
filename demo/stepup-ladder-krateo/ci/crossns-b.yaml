@@ -1,0 +1,40 @@
+# CI only (ci/binding-e2e.sh section 8b). In e2e-tenant-b, applied once the flow of crossns-b-flow.yaml is Ready; the line
+# FLOW_ID_PLACEHOLDER is replaced by that flow's id. The client's own KeycloakClient declares the override key (the second
+# writer), and the binding is applied AFTER it, so the guard's first list of the namespace already holds the rival.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: xns-b-client
+  namespace: e2e-tenant-b
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client-b
+  enabled: true
+  protocol: openid-connect
+  publicClient: true
+  standardFlowEnabled: true
+  redirectUris:
+    - https://xns-e2e-b.invalid/callback
+  authenticationFlowBindingOverrides:
+    browser: FLOW_ID_PLACEHOLDER
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: xns-b-binding
+  namespace: e2e-tenant-b
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client-b
+  type: browser
+  flowAlias: browser

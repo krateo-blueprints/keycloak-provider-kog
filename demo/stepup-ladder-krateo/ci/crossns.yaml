@@ -1,6 +1,6 @@
 # CI only (ci/binding-e2e.sh, ci/rehearse.sh). Section 8: the second-writer guard in namespaces other than the chart's release
 # namespace. The realm, client, flow and binding live in e2e-tenant-a; the Configurations (and the Keycloak admin token Secret
-# they name) stay in krateo-system, as in a multi-tenant install. The rival KeycloakClient lives next to the binding, in e2e-tenant-a.
+# they name) stay in krateo-system, as in a multi-tenant install. The rival scenario lives in crossns-rival.yaml (e2e-tenant-b).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -135,23 +135,3 @@ spec:
   clientId: xns-e2e-client
   type: browser
   flowAlias: xns-e2e-browser
----
-# The rival: a KeycloakClient of the same client in the binding's namespace. It starts WITHOUT the override key (so it is
-# not a second writer, and the binding must bind next to it); ci/binding-e2e.sh adds the key by an update. Its
-# configurationRef names a Configuration that does not exist, so its controller can never reach Keycloak: it cannot
-# adopt, change or delete the real client.
-apiVersion: keycloak.ogen.krateo.io/v1
-kind: KeycloakClient
-metadata:
-  name: xns-rival
-  namespace: e2e-tenant-a
-  labels:
-    app.kubernetes.io/part-of: stepup-xns-e2e
-spec:
-  configurationRef:
-    name: xns-no-such-configuration
-    namespace: krateo-system
-  realm: xns-e2e
-  clientId: xns-e2e-client
-  enabled: true
-  protocol: openid-connect
