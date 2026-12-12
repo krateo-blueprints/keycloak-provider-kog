@@ -1,17 +1,10 @@
 # CI only (ci/binding-e2e.sh, ci/rehearse.sh). Section 8: the second-writer guard in namespaces other than the chart's release
 # namespace. The realm, client, flow and binding live in e2e-tenant-a; the Configurations (and the Keycloak admin token Secret
-# they name) stay in krateo-system, as in a multi-tenant install. The rival KeycloakClient (xns-rival.yaml) lives in e2e-tenant-b.
+# they name) stay in krateo-system, as in a multi-tenant install. The rival KeycloakClient (xns-rival.yaml) lives next to the binding, in e2e-tenant-a.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: e2e-tenant-a
-  labels:
-    app.kubernetes.io/part-of: stepup-xns-e2e
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: e2e-tenant-b
   labels:
     app.kubernetes.io/part-of: stepup-xns-e2e
 ---

@@ -28,7 +28,7 @@ delete does not use the list, so a failed list never blocks a deletion. Upgradin
 
 **Evidence.** tests/delegation covers the filters, the iterator and the RBAC objects (rendered when enabled, absent when
 disabled, subject is the User). The stepup-ladder rehearsal (ci/binding-e2e.sh section 8) puts a binding, its client and its flow
-in a non-release namespace: bound with the override on the real client; a rival KeycloakClient in another non-release namespace
+in a non-release namespace: bound with the override on the real client; a rival KeycloakClient next to it in the same non-release namespace
 is named in the reason; with the ClusterRoleBinding removed the binding says it cannot check, does not bind and leaves a wrong
 override alone, and re-points it once the grant is back; each negative is paired with a positive control.
 
