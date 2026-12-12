@@ -309,6 +309,15 @@ echo "== $(now) 8b: a rival KeycloakClient next to the binding, in the same non-
 kubectl apply -f "$DEMO/ci/xns-rival.yaml" >/dev/null
 res 8 $? "the rival KeycloakClient xns-rival in e2e-tenant-a declares authenticationFlowBindingOverrides.browser for the same client"
 xwant "KeycloakClient xns-rival also declares authenticationFlowBindingOverrides.browser"
+XW=$?
+if [ "$XW" != 0 ]; then # diagnostics for a failed detection: what the API holds, what snowplow logged, and whether a plain update of the rival is seen
+  echo "    DIAG keycloakclients in e2e-tenant-a: $(kubectl -n e2e-tenant-a get keycloakclients.$G -o custom-columns=NAME:.metadata.name,CLIENT:.spec.clientId,REALM:.spec.realm,OVR:.spec.authenticationFlowBindingOverrides --no-headers 2>&1 | tr '\n' ';')"
+  kubectl -n krateo-system logs deploy/snowplow --tail=300 2>&1 | grep -iE "keycloakclients|e2e-tenant|clientflowbinding" | tail -30 | cut -c1-300 | sed 's/^/    DIAG snowplow: /'
+  kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival --type merge -p '{"spec":{"description":"nudge"}}' >/dev/null 2>&1
+  xwant "KeycloakClient xns-rival also declares" 240
+  echo "    DIAG after a plain update of the rival the binding reason is: $(xwhy | cut -c1-200)"
+fi
+[ "$XW" = 0 ]
 res 8 $? "NEGATIVE: the binding in e2e-tenant-a is not applied and its reason names the rival ($(xwhy | cut -c1-260))"
 [ "$(xready)" != True ]
 res 8 $? "NEGATIVE: the binding is not Ready while the rival exists (Ready=$(xready))"
