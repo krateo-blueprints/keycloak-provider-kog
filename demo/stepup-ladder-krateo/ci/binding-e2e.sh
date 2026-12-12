@@ -315,6 +315,10 @@ if [ "$XW" != 0 ]; then # diagnostics for a failed detection: what the API holds
   SA=system:serviceaccount:krateo-system:snowplow
   for v in list watch; do for n in e2e-tenant-a krateo-system; do echo "    DIAG snowplow SA can $v keycloakclients in $n: $(kubectl auth can-i $v keycloakclients.$G -n $n --as=$SA 2>&1)"; done; done
   echo "    DIAG the controller's identity lists in e2e-tenant-a: $(kubectl get keycloakclients.$G -n e2e-tenant-a --as=keycloakclientflowbindings-$G-v1alpha1 -o name 2>&1 | tr '\n' ' ')"
+  OBSF=$(kubectl -n krateo-system get restaction keycloak-config-kog-clientflowbinding-observe -o json | jq -r '.spec.filter')
+  kubectl -n e2e-tenant-a get keycloakclients.$G -o json | jq -c --arg f x '{namespace: "e2e-tenant-a", realm: "xns-e2e", clientId: "xns-e2e-client", type: "browser", flowAlias: "xns-e2e-browser", client: [], flows: [], kclients: .}' \
+    | jq -c "$OBSF" 2>&1 | cut -c1-500 | sed 's/^/    DIAG the observe filter on the real list: /'
+  kubectl get --raw /api/v1/namespaces/krateo-system/services/snowplow:8081/proxy/debug/vars 2>&1 | head -c 300 | sed 's/^/    DIAG snowplow vars: /'
   echo "    DIAG snowplow env: $(kubectl -n krateo-system get deploy snowplow -o json | jq -r '[.spec.template.spec.containers[0].env[]? | select(.name | test("CACHE|TTL|INFORMER|WATCH|REDIS|DEBUG"; "i")) | "\(.name)=\(.value // "(ref)")"] | join(" ")')"
   kubectl -n krateo-system logs deploy/snowplow --tail=2000 2>&1 | grep -E 'clientflowbinding-observe' | grep -vE 'declining to cache \(external' | tail -12 | cut -c1-900 | sed 's/^/    DIAG snowplow observe: /'
   kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival --type merge -p '{"spec":{"description":"nudge"}}' >/dev/null 2>&1
