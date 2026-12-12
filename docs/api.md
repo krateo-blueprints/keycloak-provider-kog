@@ -183,6 +183,14 @@ Same deployment requirements as `KeycloakAuthenticationExecution`: Snowplow + au
 rest-dynamic-controller deployment and the Endpoint Secret (`snowplow.endpointSecretName`). The chart
 renders the controller's authn allowlist CR and least-privilege RBAC (`executionIdentity`).
 
+## `KeycloakRealm.emailTheme`
+
+`spec.emailTheme` (string, optional) names the theme Keycloak uses for the emails it sends from the realm (set-password,
+verify-email, forgot-password), the counterpart of `loginTheme`. It is handled exactly like `loginTheme`: sent on create
+and on update, and compared at every poll, so a different value set in Keycloak is repaired. A CR that omits it declares
+nothing about the field, so Keycloak's value is left alone. The theme must exist on the server (`keycloak` and `base` are
+stock). Proof on kind with a real Keycloak: `tests/realm-email-theme/run.sh` (workflow `realm-email-theme`).
+
 ## Authentication & ACR fields
 
 - `KeycloakRealm` carries OTP (`otpPolicy*`) and WebAuthn (`webAuthnPolicy*`) policy
