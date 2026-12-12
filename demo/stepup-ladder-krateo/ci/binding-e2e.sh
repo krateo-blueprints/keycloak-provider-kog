@@ -312,7 +312,11 @@ xwant "KeycloakClient xns-rival also declares authenticationFlowBindingOverrides
 XW=$?
 if [ "$XW" != 0 ]; then # diagnostics for a failed detection: what the API holds, what snowplow logged, and whether a plain update of the rival is seen
   echo "    DIAG keycloakclients in e2e-tenant-a: $(kubectl -n e2e-tenant-a get keycloakclients.$G -o custom-columns=NAME:.metadata.name,CLIENT:.spec.clientId,REALM:.spec.realm,OVR:.spec.authenticationFlowBindingOverrides --no-headers 2>&1 | tr '\n' ';')"
-  kubectl -n krateo-system logs deploy/snowplow --tail=300 2>&1 | grep -iE "keycloakclients|e2e-tenant|clientflowbinding" | tail -30 | cut -c1-300 | sed 's/^/    DIAG snowplow: /'
+  SA=system:serviceaccount:krateo-system:snowplow
+  for v in list watch; do for n in e2e-tenant-a krateo-system; do echo "    DIAG snowplow SA can $v keycloakclients in $n: $(kubectl auth can-i $v keycloakclients.$G -n $n --as=$SA 2>&1)"; done; done
+  echo "    DIAG the controller's identity lists in e2e-tenant-a: $(kubectl get keycloakclients.$G -n e2e-tenant-a --as=keycloakclientflowbindings-$G-v1alpha1 -o name 2>&1 | tr '\n' ' ')"
+  echo "    DIAG snowplow env: $(kubectl -n krateo-system get deploy snowplow -o json | jq -r '[.spec.template.spec.containers[0].env[]? | select(.name | test("CACHE|TTL|INFORMER|WATCH|REDIS|DEBUG"; "i")) | "\(.name)=\(.value // "(ref)")"] | join(" ")')"
+  kubectl -n krateo-system logs deploy/snowplow --tail=2000 2>&1 | grep -E 'clientflowbinding-observe' | grep -vE 'declining to cache \(external' | tail -12 | cut -c1-900 | sed 's/^/    DIAG snowplow observe: /'
   kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival --type merge -p '{"spec":{"description":"nudge"}}' >/dev/null 2>&1
   xwant "KeycloakClient xns-rival also declares" 240
   echo "    DIAG after a plain update of the rival the binding reason is: $(xwhy | cut -c1-200)"
