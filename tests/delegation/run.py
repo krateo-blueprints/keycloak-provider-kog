@@ -589,7 +589,8 @@ FD = {s["name"]: s for s in fras["delete"]["spec"]["api"]}
 
 def fx(**stages):
     d = {"name": "stepup-bind", "namespace": "kogns", "realm": "krateo", "clientId": "stepup-test", "type": "browser",
-         "flowAlias": "stepup-browser", "spec": FSPEC}
+         "flowAlias": "stepup-browser", "spec": FSPEC,
+         "kclients": {"items": []}}  # default: the list succeeded and found nothing (a known answer)
     d.update(stages)
     return d
 
@@ -680,16 +681,52 @@ check("second writer: not bound even when the override already equals the flow (
 for desc, kc in (("another key", "kclients_other_key"), ("no override declared", "kclients_clean"), ("another realm", "kclients_other_realm")):
     st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=FFX[kc]))
     check(f"no second writer ({desc}) -> bound", st["bound"] is True and st["reason"] == "", st)
-st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclientsError=[{"code": 403}]))
-check("the namespace list failed (403) -> the check is skipped, the binding is not wedged", st["bound"] is True, st)
+KFAIL = "cannot check for a second writer: listing KeycloakClients in kogns failed: "
+for desc, kw in (("403 Forbidden", dict(kclients=None, kclientsError=[{"code": 403, "status": "Forbidden", "message": "keycloakclients is forbidden"}])),
+                 ("a transport failure as plain text", dict(kclients=None, kclientsError=["dial tcp: refused"])),
+                 ("no answer at all (stage skipped, no error recorded)", dict(kclients=None)),
+                 ("an answer that is not a list", dict(kclients={"kind": "Status"}))):
+    st = jq(FOF, fx(client=FFX["client_unbound"], flows=FFX["flows"], **kw))
+    check(f"second writer unknown ({desc}) -> bound:false, reason names the failed list, never 'not applied yet'",
+          st["bound"] is False and st["reason"].startswith(KFAIL) and "not applied yet" not in st["reason"], st)
+    st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], **kw))
+    check(f"second writer unknown ({desc}) -> not bound even when the override already equals the flow", st["bound"] is False, st)
+    check(f"bind: second writer unknown ({desc}) -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, **kw)) == [])
+    r = sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, **kw)))
+    check(f"apply: second writer unknown ({desc}) -> raises the same message", r.returncode != 0 and KFAIL in r.stderr, r.stderr)
+st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=None, kclientsError=[{"code": 403, "status": "Forbidden"}]))
+check("the reason carries the failure's code and status", "403 Forbidden" in st["reason"], st)
+st = jq(FOF, fx(client=FFX["client_unbound"], flows=FFX["flows"], kclients={"items": []}))
+check("positive control: an empty list is a KNOWN answer (no rival) -> not wedged, reason is 'not applied yet'",
+      st["bound"] is False and "not applied yet" in st["reason"], st)
+check("apply: an empty list -> {} (the PUT ran)", jq(FAF, fx(**both_f, kclients={"items": []})) == {})
+st = jq(FOF, fx(client=[], flows=FFX["flows"], kclients=None, kclientsError=[{"code": 403}]))
+check("a missing client is still reported first (nothing can be written, the list is moot)", "client stepup-test not found" in st["reason"], st)
+check("delete: does not depend on the kclients list (it clears only this key)",
+      "kclients" not in FD and all(x.get("dependsOn", {}).get("name") != "kclients" for x in fras["delete"]["spec"]["api"])
+      and "kclients" not in fras["delete"]["spec"]["filter"])
 check("bind: a second writer -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_rival"])) == [])
 check("bind: no second writer -> one PUT", len(jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_clean"]))) == 1)
 check("apply: a second writer -> raises, naming the KeycloakClient",
       raises(FAF, fx(**both_f, kclients=FFX["kclients_rival"]))
       and "KeycloakClient stepup-test also declares" in sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, kclients=FFX["kclients_rival"]))).stderr)
-rbac_docs = [d for d in docs if d.get("kind") == "Role" and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
-check("RBAC: group krateo:rdc may only LIST keycloakclients, in this namespace",
-      len(rbac_docs) == 1 and rbac_docs[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakclients"], "verbs": ["list"]}])
+fb_role = [d for d in docs if d.get("kind") in ("Role", "ClusterRole") and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
+fb_bind = [d for d in docs if d.get("kind") in ("RoleBinding", "ClusterRoleBinding") and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
+check("RBAC: ONE ClusterRole (any namespace) that may only LIST keycloakclients; no namespaced Role left",
+      len(fb_role) == 1 and fb_role[0]["kind"] == "ClusterRole"
+      and fb_role[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakclients"], "verbs": ["list"]}], fb_role)
+check("RBAC: bound by a ClusterRoleBinding to ONLY the flow-binding controller's authn User, not the shared group krateo:rdc",
+      len(fb_bind) == 1 and fb_bind[0]["kind"] == "ClusterRoleBinding" and fb_bind[0]["roleRef"]["name"] == fb_role[0]["metadata"]["name"]
+      and fb_bind[0]["subjects"] == [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User",
+                                      "name": "keycloakclientflowbindings-keycloak.ogen.krateo.io-v1alpha1"}], fb_bind)
+fb_sa = [d for d in docs if d.get("kind") == "ServiceAccount" and d["metadata"]["name"] == "keycloakclientflowbindings-keycloak.ogen.krateo.io-v1alpha1"
+         and d.get("apiVersion", "").startswith("serviceaccount.authn")]
+check("RBAC: the User is the authn ServiceAccount CR's name (authn issues that as the username)", len(fb_sa) == 1)
+for desc, extra in (("executionIdentity.enabled=false", ["--set", "executionIdentity.enabled=false"]),
+                    ("clientflowbinding disabled", ["--set", "restDefinitions.clientflowbinding.enabled=false"])):
+    rr = sh(["helm", "template", "kog", CHART, "--namespace", "kogns"] + extra)
+    off = [d for d in yaml.safe_load_all(rr.stdout) if d and "clientflowbinding-list-clients" in d.get("metadata", {}).get("name", "")]
+    check(f"RBAC: the cluster-wide list grant is absent when {desc}", rr.returncode == 0 and off == [], rr.stderr or off)
 check("bind: client or flow missing -> skipped (no-op)",
       jq(FA["bind"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
       and jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])

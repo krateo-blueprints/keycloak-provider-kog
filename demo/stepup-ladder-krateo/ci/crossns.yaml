@@ -1,0 +1,144 @@
+# CI only (ci/binding-e2e.sh, ci/rehearse.sh). Section 8: the second-writer guard in namespaces other than the chart's release
+# namespace. The realm, client, flow and binding live in e2e-tenant-a; the Configurations (and the Keycloak admin token Secret
+# they name) stay in krateo-system, as in a multi-tenant install. The rival KeycloakClient (xns-rival.yaml) lives in e2e-tenant-b.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-tenant-b
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakRealmConfiguration
+metadata:
+  name: xns-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientConfiguration
+metadata:
+  name: xns-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakAuthenticationFlowConfiguration
+metadata:
+  name: xns-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientFlowBindingConfiguration
+metadata:
+  name: xns-admin
+  namespace: krateo-system
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealm
+metadata:
+  name: xns-e2e
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  enabled: true
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: xns-e2e-client
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client
+  enabled: true
+  protocol: openid-connect
+  publicClient: true
+  standardFlowEnabled: true
+  redirectUris:
+    - https://xns-e2e.invalid/callback
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationFlow
+metadata:
+  name: xns-e2e-browser
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  alias: xns-e2e-browser
+  description: Flow of the cross-namespace e2e
+  providerId: basic-flow
+  topLevel: true
+  builtIn: false
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: xns-e2e-binding
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client
+  type: browser
+  flowAlias: xns-e2e-browser

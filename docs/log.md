@@ -11,6 +11,27 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-12 — 0.20.1: the flow-binding second-writer guard works in every namespace, and fails closed
+
+**Why.** A KeycloakClientFlowBinding created in a namespace other than the release namespace never bound (measured on a live
+cluster, read-only): `bound: false`, `currentFlowId` empty, reason "binding to flow ... not applied yet", Ready=False, retried
+forever. The controller's update failed its `kclients` stage with Forbidden: the identity (group `krateo:rdc`) could list
+keycloakclients in the release namespace only, and snowplow skips a stage whose `dependsOn` failed even with
+`continueOnError`, so `bind` never ran. The comment that said a failed list was "skipped, never fatal" was wrong.
+
+**What.** (1) The namespaced Role and the group RoleBinding are replaced by a ClusterRole (only `list` on `keycloakclients`)
+and a ClusterRoleBinding to only the flow-binding controller's authn `User`, rendered with the other identity objects (enabled,
+and `executionIdentity` not disabled). (2) The guard fails closed: a failed or missing list makes the observe compose
+`bound: false` with "cannot check for a second writer: listing KeycloakClients in <ns> failed: <why>" and makes the apply write
+nothing and raise it, instead of the misleading "not applied yet" (a missing client or flow is still named first). (3) The
+delete does not use the list, so a failed list never blocks a deletion. Upgrading removes the old Role and RoleBinding.
+
+**Evidence.** tests/delegation covers the filters, the iterator and the RBAC objects (rendered when enabled, absent when
+disabled, subject is the User). The stepup-ladder rehearsal (ci/binding-e2e.sh section 8) puts a binding, its client and its flow
+in a non-release namespace: bound with the override on the real client; a rival KeycloakClient in another non-release namespace
+is named in the reason; with the ClusterRoleBinding removed the binding says it cannot check, does not bind and leaves a wrong
+override alone, and re-points it once the grant is back; each negative is paired with a positive control.
+
 ## 2026-12-12 — unreleased: `KeycloakRealm.emailTheme`
 
 `spec.emailTheme` is added next to `loginTheme`, for realms whose set-password and verify-email mails use a custom email

@@ -87,14 +87,17 @@ subjects:
     kind: Group
     name: {{ $group }}
 {{- end }}
-{{- if $kogRD.clientflowbinding.enabled }}
+{{- if and $kogRD.clientflowbinding.enabled (ne (toString $ei.enabled) "false") }}
 ---
-{{- /* KeycloakClientFlowBinding lists the KeycloakClient CRs of its namespace to detect a second writer of the same
-override key (restactions-clientflowbinding.yaml). Read-only, one resource, this namespace. */}}
+{{- /* KeycloakClientFlowBinding lists the KeycloakClient CRs of ITS OWN namespace to detect a second writer of the same
+override key (restactions-clientflowbinding.yaml), and a binding may live in any namespace, so the grant is cluster-wide.
+It is the narrowest one that works: ONLY `list`, ONE resource, bound to ONLY this controller's authn identity (a `User`
+named after its authn ServiceAccount CR above), never to the group krateo:rdc that every delegated kind's controller
+shares. */}}
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: ClusterRole
 metadata:
-  name: {{ .Release.Name }}-clientflowbinding-list-clients
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-clientflowbinding-list-clients
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 rules:
@@ -106,19 +109,19 @@ rules:
       - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
+kind: ClusterRoleBinding
 metadata:
-  name: {{ .Release.Name }}-clientflowbinding-list-clients
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-clientflowbinding-list-clients
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ .Release.Name }}-clientflowbinding-list-clients
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-clientflowbinding-list-clients
 subjects:
   - apiGroup: rbac.authorization.k8s.io
-    kind: Group
-    name: {{ $ei.group | default "krateo:rdc" }}
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.clientflowbinding.kind) .Values.resourceGroup }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
