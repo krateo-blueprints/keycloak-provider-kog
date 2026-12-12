@@ -11,6 +11,14 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-12 — unreleased: `KeycloakRealm.emailTheme`
+
+`spec.emailTheme` is added next to `loginTheme`, for realms whose set-password and verify-email mails use a custom email
+theme. It is one property in `assets/realm.yaml`; create, update and the drift comparison take it from the request schema,
+as for `loginTheme`, so there is no RestDefinition change and no new status field. A CR that omits it leaves Keycloak's
+value alone. Proof: `tests/realm-email-theme/run.sh` on a real Keycloak (create, update, drift repair, unset), workflow
+`realm-email-theme`.
+
 ## 2026-12-09 — unreleased: `KeycloakUser.enabled` and `requiredActions` are create-only (#111)
 
 **Why.** Two owners wrote a user's `enabled`: this chart's controller and identity-lifecycle, which deactivates a leaver

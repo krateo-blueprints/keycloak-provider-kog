@@ -70,6 +70,9 @@ components:
           description: 'one of: all, external, none'
         loginTheme:
           type: string
+        emailTheme:
+          type: string
+          description: Theme for the emails Keycloak sends from this realm (set-password, verify-email, forgot-password).
         loginWithEmailAllowed:
           type: boolean
         registrationAllowed:
