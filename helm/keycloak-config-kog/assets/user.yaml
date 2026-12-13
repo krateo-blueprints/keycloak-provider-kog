@@ -154,10 +154,9 @@ components:
           enum:
           - always
           - create
-          default: always
           description: >-
-            When the credential is sent to Keycloak. `always` (the default, the behaviour before this field
-            existed) sends it on create and on EVERY update, so the password in valueSecretRef is re-applied
+            When the credential is sent to Keycloak. `always` (what an ABSENT applyOn means, the behaviour before
+            this field existed; no schema default is written into existing resources) sends it on create and on EVERY update, so the password in valueSecretRef is re-applied
             whenever the user is updated (rotation). `create` sends it ONLY when the user is created and never
             again: a password the user later changes (for example after UPDATE_PASSWORD) is never reset by a
             later update of the KeycloakUser, whatever the Secret holds afterwards. A credential with

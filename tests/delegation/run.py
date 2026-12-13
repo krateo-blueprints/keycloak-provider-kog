@@ -936,7 +936,7 @@ check("mixed: only the applyOn create credential is dropped",
 check("no credentials -> the body is unchanged", jq(RT, {"username": "a", "firstName": "f"}) == {"username": "a", "firstName": "f"})
 aoy = yaml.safe_load(open(os.path.join(CHART, "assets", "user.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
 ao = aoy["components"]["schemas"]["CredentialRepresentation"]["properties"]["applyOn"]
-check("the applyOn schema is an enum always|create defaulting to always", ao["enum"] == ["always", "create"] and ao["default"] == "always", ao)
+check("the applyOn schema is an enum always|create with NO default (an absent applyOn means always, so existing resources are not rewritten)", ao["enum"] == ["always", "create"] and "default" not in ao, ao)
 
 # ---------------------------------------------------------------------------
 print()

@@ -19,7 +19,7 @@ Keycloak, and Keycloak forces a password change and TOTP setup at first sign-in.
 **What.** (1) `KeycloakUserRealmRoleMapping`: the exact set of realm roles of one user by `(realm, username)`, delegated to RESTActions
 like `KeycloakClientOptionalClientScope` (no get verb, self-verifying delete). Keycloak maps the realm's default role onto every user,
 so that role is outside the managed set unless declared; otherwise "exactly [admin]" would strip it and the user's account access with it.
-(2) `KeycloakUser.spec.credentials[].applyOn` (`always` default, `create`): a `create` credential is dropped from the update request by
+(2) `KeycloakUser.spec.credentials[].applyOn` (`always` when absent, `create`): a `create` credential is dropped from the update request by
 the update `requestTransform`, so a password the user changed is never reset by a later update.
 
 **Evidence.** tests/delegation covers the filters, iterators and the update transform. The `user-realm-roles` workflow

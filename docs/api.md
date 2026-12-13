@@ -239,9 +239,9 @@ deployment, the Endpoint Secret, and the controller identity the chart renders).
 
 ## `KeycloakUser` `credentials[].applyOn`
 
-`spec.credentials[].applyOn` (`always` | `create`, default `always`) chooses when a credential is sent to Keycloak.
+`spec.credentials[].applyOn` (`always` | `create`; absent means `always`, there is no schema default) chooses when a credential is sent to Keycloak.
 
-- `always` (the default, and the behaviour of every release before this field): the credential is sent on create **and on every
+- `always` (what an absent field means, and the behaviour of every release before this field): the credential is sent on create **and on every
   update**, so the password in `valueSecretRef` is re-applied whenever the user is updated (rotation).
 - `create`: the credential is sent **only when the user is created**. The update request drops it, so a password the user later
   changed (for example after a forced `UPDATE_PASSWORD`) is never reset by a later update of the `KeycloakUser`, whatever the Secret

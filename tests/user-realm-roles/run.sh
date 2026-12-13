@@ -264,8 +264,8 @@ spec:
         key: token
 YAML
 done
-PW_CR=$(gen); PW_OOB=$(gen); PW_CTL=$(gen); PW_OOB2=$(gen); PW_TMP=$(gen)
-secret madmin-pw "$PW_CR"; secret mctl-pw "$PW_CTL"; secret mtemp-pw "$PW_TMP"
+PW_CR=$(gen); PW_OOB=$(gen); PW_CTL=$(gen); PW_OOB2=$(gen); PW_TMP=$(gen); PW_ROT=$(gen); PW_ROT2=$(gen)
+secret madmin-pw "$PW_CR"; secret mctl-pw "$PW_CTL"; secret mtemp-pw "$PW_TMP"; secret mrot-pw "$PW_ROT"
 
 user_cr() { # user_cr NAME APPLYON TEMPORARY FIRSTNAME REQUIREDACTIONS(block of yaml list items or "[]") SECRET
   cat <<YAML
@@ -289,7 +289,7 @@ spec:
   credentials:
     - type: password
       temporary: $3
-      applyOn: $2
+$([ "$2" = none ] || echo "      applyOn: $2")
       valueSecretRef:
         name: $6
         key: password
@@ -321,7 +321,8 @@ step "a. the master-realm user, applyOn=create, temporary=true, required actions
 user_cr madmin create true before "$RA" madmin-pw | kc apply -f - >/dev/null
 user_cr mctl always false before '[]' mctl-pw | kc apply -f - >/dev/null
 user_cr mtemp create true before '[]' mtemp-pw | kc apply -f - >/dev/null
-for u in madmin mctl mtemp; do until_cmd 72 5 ready $KU $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get $KU $u -o yaml | tail -40; exit 1; }; done
+user_cr mrot none false before '[]' mrot-pw | kc apply -f - >/dev/null
+for u in madmin mctl mtemp mrot; do until_cmd 72 5 ready $KU $u && pass "KeycloakUser $u Ready" || { fail "KeycloakUser $u not Ready"; kc -n $NS get $KU $u -o yaml | tail -40; exit 1; }; done
 [ -n "$(uid_of madmin)" ] && pass "madmin exists in realm $REALM" || fail "madmin is not in realm $REALM"
 [ "$(req_actions madmin)" = '["CONFIGURE_TOTP","UPDATE_PASSWORD"]' ] && pass "madmin holds requiredActions [CONFIGURE_TOTP, UPDATE_PASSWORD]: $(req_actions madmin)" || fail "madmin requiredActions: $(req_actions madmin)"
 [ "$(req_actions mtemp)" = '["UPDATE_PASSWORD"]' ] && pass "mtemp (temporary=true, requiredActions []) holds UPDATE_PASSWORD, so temporary reaches Keycloak on create" || fail "mtemp requiredActions: $(req_actions mtemp)"
@@ -379,6 +380,14 @@ until_cmd 120 10 mctl_back && pass "applyOn=always: the update RE-APPLIED the CR
 [ "$(dgrant mctl "$PW_OOB2")" != 200 ] && pass "applyOn=always: the out-of-band password no longer logs in" || fail "applyOn=always: the out-of-band password still logs in"
 [ "$(pwcred mctl)" != "$D1" ] && pass "applyOn=always: the password credential was replaced (createdDate/id changed)" || fail "applyOn=always: the credential is unchanged"
 
+step "d''. an existing-style user (NO applyOn at all) still rotates on update, as before this field"
+kc -n $NS get $KU mrot -o jsonpath='{.spec.credentials[0]}' | jq -e 'has("applyOn") | not' >/dev/null && pass "mrot carries no applyOn in its spec (nothing was defaulted into it)" || fail "mrot has an applyOn in its spec"
+echo "mrot out-of-band reset-password: HTTP $(reset_pw mrot "$PW_ROT2")"
+[ "$(dgrant mrot "$PW_ROT2")" = 200 ] && [ "$(dgrant mrot "$PW_ROT")" != 200 ] && pass "mrot precondition: only the out-of-band password logs in" || fail "mrot precondition not met"
+kc -n $NS patch $KU mrot --type merge -p '{"spec":{"firstName":"after"}}' >/dev/null
+mrot_back() { [ "$(dgrant mrot "$PW_ROT")" = 200 ]; }
+until_cmd 120 10 mrot_back && pass "absent applyOn behaves as always: the update re-applied the CR's password" || fail "absent applyOn: the CR's password was not re-applied within 20 min"
+
 step "e. a role added by hand is removed; the default role is not"
 RCR=$(api GET "/roles/create-realm" | jq -c '[{id, name}]')
 echo "adding create-realm to madmin by hand: HTTP $(api POST "/users/$(uid_of madmin)/role-mappings/realm" -d "$RCR" -o /dev/null -w '%{http_code}')"
@@ -413,9 +422,9 @@ until_cmd 120 10 gone_cr && pass "the mapping CR is gone (the finalizer was rele
 kc -n $NS delete $KM late-roles bad-roles --wait=false >/dev/null 2>&1
 
 step "cleanup users"
-kc -n $NS delete $KU madmin mctl mtemp late-user --ignore-not-found --wait=false >/dev/null 2>&1
+kc -n $NS delete $KU madmin mctl mtemp mrot late-user --ignore-not-found --wait=false >/dev/null 2>&1
 all_gone() { [ -z "$(kc -n $NS get $KU,$KM -o name 2>/dev/null)" ]; }
 until_cmd 72 5 all_gone || { echo "still present:"; kc -n $NS get $KU,$KM -o name; }
-for u in madmin mctl mtemp late-user; do [ -z "$(uid_of $u)" ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
+for u in madmin mctl mtemp mrot late-user; do [ -z "$(uid_of $u)" ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
 echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS
