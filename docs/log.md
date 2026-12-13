@@ -32,6 +32,13 @@ in a non-release namespace: bound with the override on the real client; a Keyclo
 is named in the reason; with the ClusterRoleBinding removed the binding says it cannot check, does not bind and leaves a wrong
 override alone, and re-points it once the grant is back; each negative is paired with a positive control.
 
+**Known limitation (snowplow#1815).** Measured in the same rehearsal: outside the release namespace the guard does not detect a
+rival KeycloakClient, whether it exists before the binding's first observe or is created or updated after it (the list
+snowplow serves for those namespaces does not show it), so the binding may overwrite the rival's override. Inside the release
+namespace a rival is detected. Those assertions stay in the rehearsal as `KNOWN-FAIL (snowplow#1815)` and turn into a failure
+if they start to pass. Until it ships, do not declare `authenticationFlowBindingOverrides` on a KeycloakClient whose client
+has a KeycloakClientFlowBinding.
+
 ## 2026-12-12 — unreleased: `KeycloakRealm.emailTheme`
 
 `spec.emailTheme` is added next to `loginTheme`, for realms whose set-password and verify-email mails use a custom email

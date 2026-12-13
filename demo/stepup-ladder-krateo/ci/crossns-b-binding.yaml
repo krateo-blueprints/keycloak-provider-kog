@@ -1,0 +1,16 @@
+# CI only (ci/binding-e2e.sh section 8b). The binding, applied only after the rival client above is Ready in Keycloak.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: xns-b-binding
+  namespace: e2e-tenant-b
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client-b
+  type: browser
+  flowAlias: browser

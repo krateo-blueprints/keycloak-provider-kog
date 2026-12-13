@@ -29,6 +29,11 @@ a second writer: listing KeycloakClients in <ns> failed: <why>", and the apply w
 message. (snowplow skips a stage whose dependsOn failed even with continueOnError, so the bind stage cannot run after a
 failed list either; the filters make the cause visible instead of the misleading "not applied yet".) A missing client
 or flow is still reported first: nothing can be written in that case, so the list is moot.
+KNOWN LIMITATION (snowplow#1815). Measured: outside the release namespace the guard currently does NOT detect a rival
+KeycloakClient (one that exists before the binding's first observe, or is created or updated after it), because the list
+snowplow serves for those namespaces does not show it. The binding may then overwrite the rival's override. Inside the release
+namespace a rival is detected. Until snowplow#1815 ships, do not declare authenticationFlowBindingOverrides on a KeycloakClient
+whose client has a KeycloakClientFlowBinding.
 The DELETE does not use the guard: it clears only this binding's one key, and the guard exists to stop two writers on
 apply. A failed list therefore never blocks a deletion.
 
