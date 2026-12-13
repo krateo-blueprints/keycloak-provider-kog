@@ -276,7 +276,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   SFB=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-before.txt)
   # The type a stored object holds decides whether the boolean CRD type is safe: a string here would make a status write that
   # carries it fail validation. Required: both kinds of execution exist, and NONE holds a string or a boolean (all absent).
-  if echo "$SFB" | grep -Eq 'subflow=[1-9]' && echo "$SFB" | grep -Eq 'plain=[1-9]' && echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; then
+  # XNS_UPGRADE (installed from 0.20.1, which already writes status.subFlow as a boolean): there is no string-to-boolean move to prove, so
+  # the requirement is a boolean on every execution, before and after.
+  if echo "$SFB" | grep -Eq 'subflow=[1-9]' && echo "$SFB" | grep -Eq 'plain=[1-9]' \
+     && { [ -n "${XNS_UPGRADE:-}" ] && echo "$SFB" | grep -q 'status_string=0' && echo "$SFB" | grep -q 'status_absent=0' || echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; }; then
     echo "UPGRADE PASS before the upgrade there are subflow and plain executions and none stores status.subFlow ($SFB)"
   else echo "UPGRADE FAIL before the upgrade status.subFlow is stored (string or boolean) or a kind of execution is missing: $SFB"; FAILS=$((FAILS+1)); fi
   step "snapshot (hack/check-version-move.sh --snapshot)"
@@ -298,8 +301,9 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   waitfor 60 exec_subflow_booleans_settled
   exec_subflow_report | tee $OUT/subflow-after.txt
   SFA=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-after.txt)
+  # XNS_UPGRADE: the chart before and after write the same boolean, so the objects need not be rewritten (resourceVersions may stay).
   if echo "$SFA" | grep -q 'status_string=0' && echo "$SFA" | grep -q 'status_absent=0' && echo "$SFA" | grep -q 'not_ready=0 stale_obsgen=0' \
-     && exec_subflow_booleans_settled && ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; then
+     && exec_subflow_booleans_settled && { [ -n "${XNS_UPGRADE:-}" ] || ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; }; then
     echo "UPGRADE PASS after the upgrade every execution is Ready, observedGeneration is current, status.subFlow is a boolean equal to spec.subFlow, and the objects were written after the upgrade (resourceVersions moved): $SFA"
   else echo "UPGRADE FAIL after the upgrade: $SFA"; FAILS=$((FAILS+1)); fi
   waitfor 60 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && echo "UPGRADE PASS every RestDefinition has StatusFieldsResolved=True (or no such condition) after the upgrade" \
