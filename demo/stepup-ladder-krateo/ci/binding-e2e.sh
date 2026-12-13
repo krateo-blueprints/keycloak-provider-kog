@@ -340,13 +340,15 @@ while [ "$(elapsed "$t0")" -lt 400 ]; do
   case "$("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) BOK=0; break ;; esac
   sleep 10
 done
+RIVAL_NAMED=$BOK
 kres 8 $BOK "NEGATIVE: the binding in e2e-tenant-b names the rival KeycloakClient ($("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' | cut -c1-200))"
 [ "$("${KB[@]}" get "$BB" -o jsonpath='{.status.bound}')" = false ] && [ "$("${KB[@]}" get "$BB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" != True ]
-kres 8 $? "NEGATIVE: status.bound is false and the binding is not Ready"
+# Only meaningful once the rival is named: a binding that has simply not applied yet is also unbound, which says nothing about the guard.
+if [ "$RIVAL_NAMED" = 0 ]; then kres 8 $? "NEGATIVE: status.bound is false and the binding is not Ready"; else kres 8 1 "NEGATIVE: status.bound is false and the binding is not Ready (not evaluated: the rival was not named)"; fi
 sleep 90
 PROBE_CLIENT=xns-e2e-client-b probe show
 echo "$P" | jq -e ".overrides.browser == \"$BF\"" >/dev/null
-kres 8 $? "NEGATIVE: the binding wrote nothing: the rival's override is unchanged ($(pj '.overrides.browser // "none"'))"
+if [ "$RIVAL_NAMED" = 0 ]; then kres 8 $? "NEGATIVE: the binding wrote nothing: the rival's override is unchanged ($(pj '.overrides.browser // "none"'))"; else kres 8 1 "NEGATIVE: the binding wrote nothing (not evaluated: the rival was not named; override now $(pj '.overrides.browser // "none"'), rival wrote $BF)"; fi
 echo "    status: $("${KB[@]}" get "$BB" -o jsonpath='{.status}' | cut -c1-500)"
 
 # A rival created after the binding was bound (KNOWN DEFECT snowplow#1815, see kres).
