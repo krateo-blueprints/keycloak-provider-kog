@@ -267,12 +267,19 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
     ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
   fi
+  if [ -n "${XNS_UPGRADE:-}" ]; then
+    step "cross-namespace guard on the OLD chart $UPGRADE_FROM (ci/binding-e2e.sh XNS_PHASE=pre)"
+    XNS_PHASE=pre WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns pre-upgrade" || fail "xns pre-upgrade"
+  fi
   step "status.subFlow of every KeycloakAuthenticationExecution BEFORE the upgrade (published chart $UPGRADE_FROM)"
   exec_subflow_report | tee $OUT/subflow-before.txt
   SFB=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-before.txt)
   # The type a stored object holds decides whether the boolean CRD type is safe: a string here would make a status write that
   # carries it fail validation. Required: both kinds of execution exist, and NONE holds a string or a boolean (all absent).
-  if echo "$SFB" | grep -Eq 'subflow=[1-9]' && echo "$SFB" | grep -Eq 'plain=[1-9]' && echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; then
+  # XNS_UPGRADE (installed from 0.20.1, which already writes status.subFlow as a boolean): there is no string-to-boolean move to prove, so
+  # the requirement is a boolean on every execution, before and after.
+  if echo "$SFB" | grep -Eq 'subflow=[1-9]' && echo "$SFB" | grep -Eq 'plain=[1-9]' \
+     && { [ -n "${XNS_UPGRADE:-}" ] && echo "$SFB" | grep -q 'status_string=0' && echo "$SFB" | grep -q 'status_absent=0' || echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; }; then
     echo "UPGRADE PASS before the upgrade there are subflow and plain executions and none stores status.subFlow ($SFB)"
   else echo "UPGRADE FAIL before the upgrade status.subFlow is stored (string or boolean) or a kind of execution is missing: $SFB"; FAILS=$((FAILS+1)); fi
   step "snapshot (hack/check-version-move.sh --snapshot)"
@@ -289,13 +296,18 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   waitfor 120 kc get crd keycloakclientflowbindings.keycloak.ogen.krateo.io && echo "UPGRADE PASS the KeycloakClientFlowBinding CRD exists" || { echo "UPGRADE FAIL no KeycloakClientFlowBinding CRD"; FAILS=$((FAILS+1)); }
   kc -n krateo-system wait --for=condition=Ready restdefinition/keycloak-config-kog-clientflowbinding --timeout=600s >/dev/null 2>&1 \
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
+  # Every RestDefinition of the chart moved to, not only the one named above: a kind the target chart adds (and the controller
+  # deployment oasgen generates for it) must exist before check-version-move reads the deployments, or that read races it.
+  kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=600s >/dev/null 2>&1 \
+    && echo "UPGRADE PASS every RestDefinition of the target chart is Ready" || { echo "UPGRADE FAIL not every RestDefinition is Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
   step "status.subFlow of every KeycloakAuthenticationExecution AFTER the upgrade"
   # The upgraded observe writes status.subFlow as a boolean; that write is the status update this waits for.
   waitfor 60 exec_subflow_booleans_settled
   exec_subflow_report | tee $OUT/subflow-after.txt
   SFA=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-after.txt)
+  # XNS_UPGRADE: the chart before and after write the same boolean, so the objects need not be rewritten (resourceVersions may stay).
   if echo "$SFA" | grep -q 'status_string=0' && echo "$SFA" | grep -q 'status_absent=0' && echo "$SFA" | grep -q 'not_ready=0 stale_obsgen=0' \
-     && exec_subflow_booleans_settled && ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; then
+     && exec_subflow_booleans_settled && { [ -n "${XNS_UPGRADE:-}" ] || ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; }; then
     echo "UPGRADE PASS after the upgrade every execution is Ready, observedGeneration is current, status.subFlow is a boolean equal to spec.subFlow, and the objects were written after the upgrade (resourceVersions moved): $SFA"
   else echo "UPGRADE FAIL after the upgrade: $SFA"; FAILS=$((FAILS+1)); fi
   waitfor 60 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && echo "UPGRADE PASS every RestDefinition has StatusFieldsResolved=True (or no such condition) after the upgrade" \
@@ -327,6 +339,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=300s >/dev/null 2>&1 \
       && echo "UPGRADE PASS $t still Ready after the upgrade" || { echo "UPGRADE FAIL $t not Ready after the upgrade"; FAILS=$((FAILS+1)); }
   done
+  if [ -n "${XNS_UPGRADE:-}" ]; then
+    step "cross-namespace guard after the upgrade, snowplow NOT restarted (ci/binding-e2e.sh XNS_PHASE=post)"
+    XNS_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
+  fi
   echo "SUMMARY FAILS=$FAILS $(now)"
   exit $FAILS
 fi

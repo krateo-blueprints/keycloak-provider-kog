@@ -97,6 +97,10 @@ spec:
         #   - two entries of one type -> the selector matches twice and the request fails (no guess).
         # Needs the oasgen-provider release carrying both #510 and #524; older controllers reject or ignore
         # `when` and fail exactly as #20 describes.
+        # `applyOn` is a field of this resource, not of Keycloak: Keycloak rejects a credential carrying it (HTTP 400,
+        # "Unrecognized field applyOn"), so it is removed from what is sent. The credential itself is sent on create whatever applyOn says.
+        requestTransform:
+          inline: 'if has("credentials") then .credentials |= map(del(.applyOn)) else . end'
         fieldMapping:
           - inBody: credentials[?type=password].value
             inCustomResource: spec.credentials[?type=password].valueSecretRef
