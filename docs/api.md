@@ -97,9 +97,9 @@ writer: listing KeycloakClients (cluster-wide) failed: <why>`, the binding stays
 binding does not use the guard.
 
 **Known limitation (snowplow#1815).** snowplow serves the cluster-wide list from one cell. Measured: on a fresh install a rival is named
-whether it exists before the binding or is created or updated after it, in any namespace. After an upgrade from 0.20.1 and after a snowplow
-restart the cell can be a stored snapshot that goes stale, so a rival that exists before the binding's first observe, or is created or updated
-after it, can go undetected and the binding may overwrite the rival's override, until that is fixed. Do not declare
+whether it exists before the binding or is created or updated after it, in any namespace, and also after a snowplow restart. After an
+upgrade from 0.20.1, snowplow keeps serving the stale list, so a rival can go undetected and the binding may overwrite the rival's
+override, until snowplow is restarted: **restart snowplow once after upgrading from 0.20.1**. Do not declare
 `authenticationFlowBindingOverrides` on a `KeycloakClient` whose client has a `KeycloakClientFlowBinding`.
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the

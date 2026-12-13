@@ -22,10 +22,10 @@
 #      writes snowplow's cell first): the binding, its client and flow in e2e-tenant-a reach bound with the override on the real
 #      client (positive); a rival KeycloakClient that exists before the binding (in e2e-tenant-b, or in another namespace than the
 #      binding's), is created or is updated after the binding was bound is named in the reason and the override is not rewritten
-#      (negatives, each paired with a positive control and the real client read back; REQUIRED). After a snowplow restart the same
-#      assertion for a NEW rival is a KNOWN DEFECT (snowplow#1815): "E2E 8 KNOWN-FAIL (snowplow#1815): ..." is not counted; if it PASSES
-#      it prints XPASS and counts as a failure. XNS_PHASE=pre|post runs the same scenarios in the arm "upgraded from 0.20.1" (all
-#      KNOWN-FAIL, same XPASS rule). With the controller's ClusterRoleBinding removed the check cannot run, the binding says so,
+#      (negatives, each paired with a positive control and the real client read back; REQUIRED), and so is a NEW rival after a snowplow
+#      restart. XNS_PHASE=pre|post runs the scenarios in the arm "upgraded from 0.20.1": right after the helm upgrade, with snowplow
+#      not restarted, they are a KNOWN DEFECT (snowplow#1815): "E2E 8 KNOWN-FAIL (snowplow#1815): ..." is not counted; if one PASSES
+#      it prints XPASS and counts as a failure. After one snowplow restart the rivals of before the upgrade and a new one are REQUIRED. With the controller's ClusterRoleBinding removed the check cannot run, the binding says so,
 #      does NOT bind and an out-of-band wrong override stays wrong (negative, paired with the same binding re-pointing the
 #      override once the ClusterRoleBinding is back)
 #   3  (runs last, after a fresh accept, so the short-lived authn Secret that rehearse.sh checks next is still there) deleting the binding clears ONLY its key: the client, the flow and the other override key remain
@@ -296,6 +296,17 @@ YAML
   xwaitbound
   res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
 }
+xns_after_restart_recheck() {
+  local t0 R
+  t0=$(date +%s); R=1
+  while [ "$(elapsed "$t0")" -lt 420 ]; do
+    case "$("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) R=0; break ;; esac
+    sleep 10
+  done
+  res 8 $R "after the restart the rival-first binding in e2e-tenant-b (rival created before the upgrade) names the rival ($("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' | cut -c1-160))"
+  RA=res
+  xns_x_check
+}
 # XNS_PHASE=pre|post: the upgrade arm (kog local upgraded from 0.20.1). pre runs on the OLD chart, post after the helm upgrade with
 # snowplow NOT restarted; only these run, then the script exits.
 xns_phase_pre() {
@@ -320,8 +331,10 @@ xns_phase_post() {
   xns_x_check
   xns_late_new
   xns_late_upd
-  echo "== $(now) 8-restart (measurement) in the upgrade arm"
+  echo "== $(now) 8-restart in the upgrade arm: after one snowplow restart the rivals created BEFORE the upgrade and a new one are named (REQUIRED)"
+  RA=res
   xns_restart_check
+  xns_after_restart_recheck
 }
 if [ -n "${XNS_PHASE:-}" ]; then xns_phase_$XNS_PHASE; exit "$FAILS"; fi
 
@@ -496,8 +509,8 @@ xns_b_binding
 xns_x_check
 xns_late_new
 xns_late_upd
-echo "== $(now) 8-restart: after a snowplow restart (KNOWN DEFECT snowplow#1815)"
-RA=kres
+echo "== $(now) 8-restart: after a snowplow restart (a new rival is still named)"
+RA=res
 xns_restart_check
 
 echo "== $(now) 8c: the controller cannot list KeycloakClients: fail closed, visibly"
