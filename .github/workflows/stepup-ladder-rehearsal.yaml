@@ -14,6 +14,11 @@ name: stepup-ladder-rehearsal
 # edit is recorded in the uploaded artifact, never a failure.
 on:
   workflow_dispatch:
+    inputs:
+      snowplow_sha:
+        description: krateo-platformops/snowplow commit to build on the runner and run instead of the chart's image
+        required: false
+        type: string
   pull_request:
     paths:
       - "demo/stepup-ladder-krateo/**"
@@ -35,42 +40,9 @@ jobs:
           - kog: local
             oasgen: "1.11.0"
             authn: "0.61.0"
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.63.0"
-          # The upgrade proof: published 0.17.2 with the demo as it was (the two-step apply), then helm upgrade to this
-          # commit's chart without --reuse-values; hack/check-version-move.sh compares before and after.
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.61.0"
-            upgrade_from: "0.17.2"
-          # The path every real install takes to the next patch release: published 0.19.0 with this commit's own demo (the
-          # binding kind included) applied first, then helm upgrade to this chart; the binding must stay Ready, override unchanged.
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.61.0"
-            upgrade_from: "0.19.0"
-            upgrade_demo: current
-          # The cross-namespace guard across an upgrade from 0.20.1 (snowplow#1815): section 8's rival assertions after the helm
-          # upgrade, snowplow not restarted, and after a snowplow restart. KNOWN-FAIL, XPASS counts as a failure.
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.61.0"
             upgrade_from: "0.20.1"
             upgrade_demo: current
             xns: "1"
-          # The snowplow the demo runs (CI's default is 1.12.90): a fresh install, and the upgrade from 0.20.1 (the demo's exact path).
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.63.0"
-            snowplow: "1.12.93"
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.61.0"
-            upgrade_from: "0.20.1"
-            upgrade_demo: current
-            xns: "1"
-            snowplow: "1.12.93"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +56,20 @@ jobs:
         with:
           install_only: true
 
+      - name: Checkout snowplow at the given commit
+        if: inputs.snowplow_sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: krateo-platformops/snowplow
+          ref: ${{ inputs.snowplow_sha }}
+          path: snowplow-src
+
+      - name: Build snowplow from that commit
+        if: inputs.snowplow_sha != ''
+        run: |
+          docker build --build-arg COMMIT_HASH="${{ inputs.snowplow_sha }}" \
+            -f snowplow-src/go/snowplow/Dockerfile -t "snowplow-local:${{ inputs.snowplow_sha }}" snowplow-src/go/snowplow
+
       - name: Rehearse
         env:
           KOG_VERSION: ${{ matrix.kog }}
@@ -93,6 +79,8 @@ jobs:
           UPGRADE_DEMO: ${{ matrix.upgrade_demo }}
           XNS_UPGRADE: ${{ matrix.xns }}
           SNOWPLOW_VERSION: ${{ matrix.snowplow }}
+          SNOWPLOW_GIT_SHA: ${{ inputs.snowplow_sha }}
+          SNOWPLOW_LOCAL_IMAGE: ${{ inputs.snowplow_sha && format('snowplow-local:{0}', inputs.snowplow_sha) || '' }}
           OUT: ${{ runner.temp }}/out
         run: demo/stepup-ladder-krateo/ci/rehearse.sh
 

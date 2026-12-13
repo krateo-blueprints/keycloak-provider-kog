@@ -196,6 +196,14 @@ hm install snowplow ./snowplow-$SNOWV.tgz -n krateo-system --set service.type=Cl
   --set resources.limits.cpu=2 --set resources.limits.memory=2Gi --set resources.requests.cpu=1 --set resources.requests.memory=512Mi > $WK/s2.log 2>&1 \
   && pass "snowplow chart" || { fail "snowplow chart"; tail $WK/s2.log; exit 1; }
 kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && pass "snowplow Ready" || { fail "snowplow not Ready"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/snowplow --tail=40; exit 1; }
+# SNOWPLOW_LOCAL_IMAGE=<tag>: an image built by the workflow on the runner (from SNOWPLOW_GIT_SHA) replaces the chart's snowplow image.
+if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
+  step "snowplow image ${SNOWPLOW_LOCAL_IMAGE} (built from ${SNOWPLOW_GIT_SHA:-unknown})"
+  kind load docker-image "$SNOWPLOW_LOCAL_IMAGE" --name $NAME > $WK/sp-load.log 2>&1 && pass "image loaded into kind" || { fail "kind load"; tail $WK/sp-load.log; exit 1; }
+  kc -n krateo-system set image deploy/snowplow "*=$SNOWPLOW_LOCAL_IMAGE" >/dev/null && pass "snowplow image replaced"  || { fail "set image"; exit 1; }
+  kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && pass "snowplow Ready on the local image" || { fail "snowplow not Ready on the local image"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/snowplow --tail=40; exit 1; }
+  echo "snowplow image: $(kc -n krateo-system get deploy snowplow -o jsonpath='{.spec.template.spec.containers[0].image}') (git ${SNOWPLOW_GIT_SHA:-unknown})" | tee -a $OUT/versions.txt
+fi
 cat > $WK/oasgen-values.yaml <<YAML
 rdc:
   env:
