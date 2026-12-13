@@ -160,6 +160,12 @@ restDefinitions:
   clientflowbinding:
     enabled: true
     kind: KeycloakClientFlowBinding
+  # The EXACT set of REALM roles one user holds as direct mappings (e.g. realm master, user admin2, roles [admin]). Delegated to
+  # Snowplow RESTActions like clientoptionalclientscope, with the same requirements. The realm's default role is outside the
+  # managed set unless declared.
+  userrealmrolemapping:
+    enabled: true
+    kind: KeycloakUserRealmRoleMapping
 
 # ---------------------------------------------------------------------------
 # Snowplow delegation (used by restDefinitions.authenticationexecution and serviceaccountrolemapping)

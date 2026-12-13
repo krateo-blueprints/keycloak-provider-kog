@@ -1,0 +1,71 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.userrealmrolemapping.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-userrealmrolemapping
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-userrealmrolemapping/userrealmrolemapping.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.userrealmrolemapping.kind }}
+    # The set of REALM roles one user holds as direct mappings. Keycloak addresses the user only by its UUID and has no
+    # set-replace call (POST adds, DELETE removes the roles in its body), so all lifecycle verbs are DELEGATED to
+    # Snowplow RESTActions (templates/restactions-userrealmrolemapping.yaml) that resolve the user by username and add
+    # the missing roles / remove the extra ones. Same shape as KeycloakClientOptionalClientScope: no get verb.
+    identifiers:
+      - realm
+      - username
+    additionalStatusFields:
+      - found
+      - userId
+      - defaultRole
+      - heldRoles
+    # Server-generated path param, resolved from the observe: never part of the spec.
+    excludedSpecFields:
+      - userId
+    verbsDescription:
+      - action: create
+        method: POST
+        path: /admin/realms/{realm}/users/{userId}/role-mappings/realm
+      # NO get verb: the user's role-mappings list always answers 200 and always holds the realm's default role, which
+      # the controller's delete verification would read as "still present" and hold the finalizer forever. Existence is
+      # the observe's lookup below, and the delete RESTAction verifies its own outcome.
+    observeApiRef:
+      name: {{ .Release.Name }}-userrealmrolemapping-observe
+      namespace: {{ .Release.Namespace }}
+      # Absent => create: the user is not resolvable yet. The create RESTAction is then a no-op and is re-invoked each
+      # reconcile until the user exists, after which the drift path takes over.
+      notFoundExpr:
+        inline: '(.status.found // false) | not'
+      # Typed from this map alone (oasgen reads no response schema when it is declared), so it names the identifiers
+      # too. statusSchema admits scalars only, so the held roles are one JSON-encoded string (a role name may hold any
+      # character, which rules out a delimiter).
+      statusSchema:
+        realm: string
+        username: string
+        found: boolean
+        userId: string
+        defaultRole: string
+        heldRoles: string
+      # Drift => update: the held set differs from the declared set (extra OR missing role). The realm's default role
+      # is outside the managed set unless it is declared.
+      upToDateExpr:
+        inline: >-
+          (.status.defaultRole // "") as $d
+          | ((.spec.roles // []) | unique) as $want
+          | ((((.status.heldRoles // "[]") | fromjson)
+              | map(select((. != $d) or ($want | any(. == $d)))) | sort) == $want)
+    # Create and update are the same idempotent convergence: add missing, remove extra.
+    createApiRef:
+      name: {{ .Release.Name }}-userrealmrolemapping-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-userrealmrolemapping-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-userrealmrolemapping-delete
+      namespace: {{ .Release.Namespace }}
+{{- end }}

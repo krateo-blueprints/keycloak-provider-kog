@@ -37,6 +37,7 @@ blueprint stands up. The full design is in [ARCHITECTURE.md](./ARCHITECTURE.md).
 | `externalsecret.yaml` | `Webhook` generator + `ExternalSecret` | ESO minting/rotating the short-lived admin bearer token into the `keycloak-admin-token` Secret |
 | `restactions-authenticationexecution.yaml` | four Snowplow `RESTAction`s | the delegated observe/create/update/delete for `KeycloakAuthenticationExecution` |
 | `restactions-serviceaccountrolemapping.yaml` | three Snowplow `RESTAction`s | the delegated observe, apply (create and update) and delete for `KeycloakServiceAccountRoleMapping` |
+| `restactions-userrealmrolemapping.yaml` | three Snowplow `RESTAction`s | the delegated observe, apply (create and update) and delete for `KeycloakUserRealmRoleMapping` |
 | `delegation-identity.yaml` | authn `ServiceAccount` CRs + Roles | each delegated kind's controller identity, `get` on only its RESTActions, snowplow `get` on only the Endpoint Secret |
 
 Each `RestDefinition` maps 1:1 to a hand-curated OAS subset in
@@ -73,6 +74,7 @@ resource kinds are served as `keycloak.ogen.krateo.io/v1` (the version is each O
 | `KeycloakClientFlowBinding` | one authentication flow, named by alias, bound to one client as its `browser` or `direct_grant` flow | `realm` + `clientId` + `type` |
 | `KeycloakAuthenticationExecution` | one execution/subflow **inside** a flow | `(realm, flowAlias, provider \| alias)` via delegated Snowplow `RESTAction`s |
 | `KeycloakServiceAccountRoleMapping` | the exact set of one client's roles held by another client's service account | `(realm, clientId, roleClientId)` via delegated Snowplow `RESTAction`s |
+| `KeycloakUserRealmRoleMapping` | the exact set of REALM roles one user holds (the realm's default role aside) | `(realm, username)` via delegated Snowplow `RESTAction`s |
 
 For **UUID-addressed** resources (client/group/client-scope/mapper/user) `findby`
 lists the collection and matches the natural key (`clientId`/`name`/`username`) to

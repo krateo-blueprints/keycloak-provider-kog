@@ -132,8 +132,10 @@ spec:
         # leaves the existing OTP in place. So the update body keeps the password (rotation still
         # works) and drops OTP entries. Changing an OTP seed means recreating the KeycloakUser.
         # requestTransform runs after the field mappings have composed the body (RDC >= 0.17.0).
+        # A credential with applyOn: create is dropped here too, so it is sent ONLY on create (a password the user changed
+        # since stays theirs); `applyOn` is a field of this resource, not of Keycloak, and is removed from what is sent.
         requestTransform:
-          inline: 'if has("credentials") then (.credentials |= map(select(.type != "otp"))) | (if (.credentials | length) == 0 then del(.credentials) else . end) else . end'
+          inline: 'if has("credentials") then (.credentials |= map(select(.type != "otp" and ((.applyOn // "always") != "create")) | del(.applyOn))) | (if (.credentials | length) == 0 then del(.credentials) else . end) else . end'
         fieldMapping:
           - inPath: id
             inCustomResource: status.id

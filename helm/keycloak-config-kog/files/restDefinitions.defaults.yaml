@@ -65,3 +65,6 @@ clientenablement:
 clientflowbinding:
   enabled: true
   kind: KeycloakClientFlowBinding
+userrealmrolemapping:
+  enabled: true
+  kind: KeycloakUserRealmRoleMapping

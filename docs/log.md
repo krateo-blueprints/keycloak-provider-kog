@@ -11,6 +11,22 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-13 — unreleased: KeycloakUserRealmRoleMapping, and a create-only credential on KeycloakUser
+
+**Why.** The demo gets a permanent, named `master` administrator in place of Keycloak 26's temporary bootstrap admin: its password is
+generated in the cluster, the user reads it once, and Keycloak forces a password change and TOTP at first sign-in. Two things were missing.
+
+**What.** (1) `KeycloakUserRealmRoleMapping`: the exact set of realm roles of one user by `(realm, username)`, delegated to RESTActions
+like `KeycloakClientOptionalClientScope` (no get verb, self-verifying delete). Keycloak maps the realm's default role onto every user,
+so that role is outside the managed set unless declared; otherwise "exactly [admin]" would strip it and the user's account access with it.
+(2) `KeycloakUser.spec.credentials[].applyOn` (`always` default, `create`): a `create` credential is dropped from the update request by
+the update `requestTransform`, so a password the user changed is never reset by a later update.
+
+**Evidence.** tests/delegation covers the filters, iterators and the update transform. The `user-realm-roles` workflow
+(tests/user-realm-roles/run.sh) runs the full stack on kind with a real Keycloak: the mappings minus the default role are exactly
+[admin]; a hand-added role is removed; an out-of-band password survives a KeycloakUser update (direct grant against master, and the
+password credential's id and createdDate unchanged) while the applyOn=always control is reset; deleting the mapping removes admin.
+
 ## 2026-12-12 — 0.20.1: the flow-binding second-writer guard works in every namespace, and fails closed
 
 **Why.** A KeycloakClientFlowBinding created in a namespace other than the release namespace never bound (measured on a live

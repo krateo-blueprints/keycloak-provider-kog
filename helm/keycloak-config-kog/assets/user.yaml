@@ -146,6 +146,23 @@ components:
           type: string
         temporary:
           type: boolean
+          description: Keycloak adds the UPDATE_PASSWORD required action when the credential is created with
+            this set, so the user must choose a new password at first sign-in. Sent on create (and on update
+            while applyOn is always).
+        applyOn:
+          type: string
+          enum:
+          - always
+          - create
+          default: always
+          description: >-
+            When the credential is sent to Keycloak. `always` (the default, the behaviour before this field
+            existed) sends it on create and on EVERY update, so the password in valueSecretRef is re-applied
+            whenever the user is updated (rotation). `create` sends it ONLY when the user is created and never
+            again: a password the user later changes (for example after UPDATE_PASSWORD) is never reset by a
+            later update of the KeycloakUser, whatever the Secret holds afterwards. A credential with
+            applyOn create is dropped from the update request, so it is also never read as drift. Changing
+            applyOn on an existing user changes nothing in Keycloak by itself.
         credentialData:
           type: string
           description: JSON-encoded NON-secret credential metadata (e.g. {"subType":"totp","digits":6,"period":30,"algorithm":"HmacSHA1"}). Set inline.
