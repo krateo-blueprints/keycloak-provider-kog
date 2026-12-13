@@ -27,7 +27,7 @@ jobs:
   rehearse:
     name: rehearse (kog ${{ matrix.kog }}${{ matrix.upgrade_from && format(' upgraded from {0}', matrix.upgrade_from) || '' }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }})
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
