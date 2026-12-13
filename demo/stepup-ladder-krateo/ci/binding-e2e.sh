@@ -26,7 +26,7 @@
 #      so it must then be made required again; with the controller's ClusterRoleBinding removed the check cannot run, the binding says so,
 #      does NOT bind and an out-of-band wrong override stays wrong (negative, paired with the same binding re-pointing the
 #      override once the ClusterRoleBinding is back)
-#   3  deleting the binding clears ONLY its key: the client, the flow and the other override key remain
+#   3  (runs last, after a fresh accept, so the short-lived authn Secret that rehearse.sh checks next is still there) deleting the binding clears ONLY its key: the client, the flow and the other override key remain
 set -uo pipefail
 DEMO=$(cd "$(dirname "$0")/.." && pwd)
 NS=krateo-system
@@ -237,24 +237,6 @@ done
 ( cd "$DEMO" && ./run.sh accept ) > "$OUT/accept-after-recreate.log" 2>&1
 res 2 $? "run.sh accept passes on the recreated flow ($(grep -c '^CHECK .* PASS' "$OUT/accept-after-recreate.log") checks PASS)"
 
-echo "== $(now) 3: deleting the binding clears ONLY its key"
-probe show
-FLOW1=$(pj '.flows["stepup-browser"]')
-probe set-override direct_grant direct+grant
-DG=$(pj '.overrides.direct_grant // ""')
-[ -n "$DG" ]
-res 3 $? "fixture: the client also holds a direct_grant override ($DG), set out of band"
-"${K[@]}" delete "$B" stepup-test-browser --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
-res 3 $? "the binding object deletes (finalizer released after Keycloak confirms the key is gone)"
-probe show
-echo "    after the delete: overrides=$(pj '.overrides') clientExists=$(pj '.clientExists')"
-echo "$P" | jq -e '(.overrides | has("browser") | not)' >/dev/null
-res 3 $? "the browser override key is cleared"
-echo "$P" | jq -e ".overrides.direct_grant == \"$DG\"" >/dev/null
-res 3 $? "the other override key (direct_grant) is untouched"
-echo "$P" | jq -e ".clientExists == true and .flows[\"stepup-browser\"] == \"$FLOW1\"" >/dev/null
-res 3 $? "the client still exists, and flow stepup-browser still exists with the same id"
-
 echo "== $(now) 7: ordering. The binding is applied BEFORE its realm, client and flow exist (one chart install does this)"
 "${K[@]}" apply -f "$DEMO/ci/ordering-binding.yaml" >/dev/null && "${K[@]}" apply -f "$DEMO/ci/ordering-rest.yaml" >/dev/null
 res 7 $? "applied the binding first, then the realm, the client and the flow (a realm that Keycloak does not have yet at the binding's first reconcile)"
@@ -444,6 +426,28 @@ res 8 $? "both namespaces' bindings, clients, flows, the realm and the namespace
 restore_crb
 res 8 $? "the ClusterRoleBinding is restored for the rest of the run"
 unset PROBE_REALM PROBE_CLIENT
+
+echo "== $(now) 3-pre: refresh the authn step-up Secret (it is short-lived, and ci/rehearse.sh checks it exists right before cleanup)"
+( cd "$DEMO" && ./run.sh accept ) > "$OUT/accept-before-delete.log" 2>&1
+res 3 $? "run.sh accept passes again before the binding is deleted ($(grep -c '^CHECK .* PASS' "$OUT/accept-before-delete.log") checks PASS)"
+
+echo "== $(now) 3: deleting the binding clears ONLY its key"
+probe show
+FLOW1=$(pj '.flows["stepup-browser"]')
+probe set-override direct_grant direct+grant
+DG=$(pj '.overrides.direct_grant // ""')
+[ -n "$DG" ]
+res 3 $? "fixture: the client also holds a direct_grant override ($DG), set out of band"
+"${K[@]}" delete "$B" stepup-test-browser --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 3 $? "the binding object deletes (finalizer released after Keycloak confirms the key is gone)"
+probe show
+echo "    after the delete: overrides=$(pj '.overrides') clientExists=$(pj '.clientExists')"
+echo "$P" | jq -e '(.overrides | has("browser") | not)' >/dev/null
+res 3 $? "the browser override key is cleared"
+echo "$P" | jq -e ".overrides.direct_grant == \"$DG\"" >/dev/null
+res 3 $? "the other override key (direct_grant) is untouched"
+echo "$P" | jq -e ".clientExists == true and .flows[\"stepup-browser\"] == \"$FLOW1\"" >/dev/null
+res 3 $? "the client still exists, and flow stepup-browser still exists with the same id"
 
 echo "E2E SUMMARY FAILS=$FAILS"
 exit "$FAILS"
