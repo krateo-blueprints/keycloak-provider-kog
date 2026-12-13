@@ -198,8 +198,8 @@ renders the controller's authn allowlist CR and least-privilege RBAC (`execution
 
 ## KeycloakUserRealmRoleMapping — the delegated contract
 
-The exact set of **realm** roles one user (`username`, in `realm`) holds as direct mappings, for example the permanent named
-administrator of the `master` realm. Keycloak has no call that replaces a role set and addresses the user only by UUID, so the verbs
+The exact set of **realm** roles one user (`username`, in `realm`) holds as direct mappings, for example a named administrator of the
+`master` realm. Keycloak has no call that replaces a role set and addresses the user only by UUID, so the verbs
 are delegated to Snowplow `RESTAction`s (`rd-userrealmrolemapping.yaml` + `restactions-userrealmrolemapping.yaml`) that resolve the user
 by username. The shape is that of `KeycloakClientOptionalClientScope`: no `get` verb, and a delete that verifies its own outcome.
 
@@ -207,13 +207,13 @@ by username. The shape is that of `KeycloakClientOptionalClientScope`: no `get` 
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakUserRealmRoleMapping
 metadata:
-  name: platform-admin-roles
+  name: admin-e2e-roles
 spec:
   configurationRef:
     name: keycloak-admin
     namespace: krateo-system
   realm: master
-  username: platform-admin
+  username: admin-e2e
   roles:
     - admin
 ```

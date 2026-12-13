@@ -13,8 +13,8 @@ Curated history; release notes live in GitHub Releases.
 
 ## 2026-12-13 — unreleased: KeycloakUserRealmRoleMapping, and a create-only credential on KeycloakUser
 
-**Why.** The demo gets a permanent, named `master` administrator in place of Keycloak 26's temporary bootstrap admin: its password is
-generated in the cluster, the user reads it once, and Keycloak forces a password change and TOTP at first sign-in. Two things were missing.
+**Why.** A named, permanent administrator can replace Keycloak 26's temporary bootstrap admin: its initial password is generated outside
+Keycloak, and Keycloak forces a password change and TOTP setup at first sign-in. Two capabilities were missing.
 
 **What.** (1) `KeycloakUserRealmRoleMapping`: the exact set of realm roles of one user by `(realm, username)`, delegated to RESTActions
 like `KeycloakClientOptionalClientScope` (no get verb, self-verifying delete). Keycloak maps the realm's default role onto every user,

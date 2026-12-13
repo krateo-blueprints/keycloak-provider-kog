@@ -1,7 +1,7 @@
 {
   "user": [
-    {"id": "u-x", "username": "alice.admin"},
-    {"id": "u-y", "username": "alice.admin2"}
+    {"id": "u-x", "username": "admin-e2e"},
+    {"id": "u-y", "username": "admin-e2e2"}
   ],
   "dr": {"realm": "master", "defaultRole": {"id": "r-def", "name": "default-roles-master"}},
   "available": [

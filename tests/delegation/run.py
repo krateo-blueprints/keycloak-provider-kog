@@ -786,15 +786,15 @@ check("status is typed by statusSchema, covering exactly the composed fields",
 U_NOT_FOUND = ures["observeApiRef"]["notFoundExpr"]["inline"]
 U_UP = ures["observeApiRef"]["upToDateExpr"]["inline"]
 UF = json.load(open(os.path.join(FIXTURES, "userrealmrolemapping.json")))
-USPEC = {"realm": "master", "username": "Alice.Admin", "roles": ["admin"]}
+USPEC = {"realm": "master", "username": "Admin-E2E", "roles": ["admin"]}
 UO = {s["name"]: s for s in uras["observe"]["spec"]["api"]}
 UA = {s["name"]: s for s in uras["apply"]["spec"]["api"]}
 UD = {s["name"]: s for s in uras["delete"]["spec"]["api"]}
-UIDS = {"realm": "master", "username": "Alice.Admin"}
+UIDS = {"realm": "master", "username": "Admin-E2E"}
 
 
 def ux(spec=USPEC, **stages):
-    d = {"name": "alice-roles", "namespace": "kogns", "realm": "master", "username": spec.get("username", "Alice.Admin"), "spec": spec}
+    d = {"name": "admin-e2e-roles", "namespace": "kogns", "realm": "master", "username": spec.get("username", "Admin-E2E"), "spec": spec}
     d.update(stages)
     return d
 
@@ -802,9 +802,9 @@ def ux(spec=USPEC, **stages):
 check("observe chain order user -> dr -> mapping",
       [s["name"] for s in uras["observe"]["spec"]["api"]] == ["user", "dr", "mapping"])
 check("user lookup is the exact username query",
-      jq(unwrap(UO["user"]["path"]), ux()) == "/admin/realms/master/users?exact=true&username=Alice.Admin")
+      jq(unwrap(UO["user"]["path"]), ux()) == "/admin/realms/master/users?exact=true&username=Admin-E2E")
 items = jq(UO["mapping"]["dependsOn"]["iterator"], ux(user=UF["user"], dr=UF["dr"]))
-check("mapping iterator: exact, case-insensitive match; a near-miss (alice.admin2) is not the user",
+check("mapping iterator: exact, case-insensitive match; a near-miss (admin-e2e2) is not the user",
       items == [{"realm": "master", "uid": "u-x"}], items)
 check("mapping path", jq(unwrap(UO["mapping"]["path"]), items[0]) == "/admin/realms/master/users/u-x/role-mappings/realm")
 check("mapping iterator: no such user -> skipped", jq(UO["mapping"]["dependsOn"]["iterator"], ux(user=[UF["user"][1]])) == [])
