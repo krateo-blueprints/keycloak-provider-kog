@@ -96,10 +96,8 @@ Keycloak client). The guard **fails closed**: when the list fails for any reason
 writer: listing KeycloakClients (cluster-wide) failed: <why>`, the binding stays `bound: false` and nothing is written. Deleting the
 binding does not use the guard.
 
-**Known limitation (snowplow#1815).** The cluster-wide list is served by snowplow as a stored snapshot that can be stale (measured:
-it held only the release namespace's KeycloakClients while others existed), so a rival that exists before the binding's first
-observe, or is created or updated after it, can go undetected, and the binding may then overwrite the rival's override. Until that is
-fixed, do not declare `authenticationFlowBindingOverrides` on a `KeycloakClient` whose client has a `KeycloakClientFlowBinding`.
+**Measured.** The guard names a rival that exists before the binding, or is created or updated after it, in the binding's namespace or
+another one (the cluster-scope list is current; an earlier namespaced variant was served as a stale snapshot, snowplow#1815).
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI

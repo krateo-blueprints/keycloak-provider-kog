@@ -14,18 +14,17 @@ Curated history; release notes live in GitHub Releases.
 ## 2026-12-13 — 0.20.2: the flow-binding second-writer guard lists KeycloakClients cluster-wide
 
 **Why.** A KeycloakClient in another namespace that declares the same override key writes the same Keycloak client, so it is a
-second writer too. The 0.20.1 stage listed the binding's namespace (through an iterator over `.namespace`), which would miss it as
-soon as snowplow narrows the stage to that namespace (snowplow#1815).
+second writer too. The 0.20.1 stage listed the binding's namespace (a namespaced path under an iterator over `.namespace`); with the
+ClusterRoleBinding, snowplow served that as a frozen snapshot of only the release namespace (snowplow#1815), so rivals elsewhere were missed.
 
 **What.** The `kclients` stage is one cluster-scope list (`/apis/<group>/<version>/keycloakclients`, no iterator, no namespace
 segment) through the Kubernetes API as the controller's authn identity; the selection stays realm, clientId and key, with no namespace
 filter. The failure message now says "(cluster-wide)". The RBAC of 0.20.1 already allows that list.
 
-**Known limitation (snowplow#1815).** Unchanged in effect: snowplow serves the cluster-wide list as a stored snapshot that can be stale
-(measured in the rehearsal: only the release namespace's KeycloakClients, for bindings in other namespaces), so a rival can be missed
-and the binding may overwrite its override, until snowplow#1815 ships. Do not declare authenticationFlowBindingOverrides on a
-KeycloakClient whose client has a KeycloakClientFlowBinding. The rehearsal keeps these assertions as `KNOWN-FAIL (snowplow#1815)`,
-including a binding that must name a rival which already exists in another namespace.
+**Evidence (rehearsal, both fresh arms).** The cluster-scope stage names a rival in another namespace that existed before the binding, a
+rival created after the binding was bound, and a listed KeycloakClient updated to declare the key; the namespaced variant of 0.20.1 with
+the same ClusterRoleBinding returned a frozen list of only the release namespace's KeycloakClients (snowplow#1815). The six cross-namespace
+assertions that were `KNOWN-FAIL` in 0.20.1 passed (XPASS) and are required now.
 
 ## 2026-12-12 — 0.20.1: the flow-binding second-writer guard works in every namespace, and fails closed
 
