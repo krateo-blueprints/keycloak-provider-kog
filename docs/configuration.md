@@ -176,6 +176,11 @@ two that is enabled, the chart renders what that needs, so nothing is applied by
   ServiceAccount (`<lowercase kind>s-<resourceGroup>-v1alpha1`);
 - a Role granting `get` on **only** this chart's RESTActions of that kind (four for executions, three
   for service-account role mappings), bound to that group;
+- for `KeycloakClientFlowBinding` only: a ClusterRole allowing **only** `list` on `keycloakclients`, bound by a
+  ClusterRoleBinding to **only** that controller's authn identity (a `User` named like the ServiceAccount above, not
+  the shared group). The binding lists the KeycloakClients of its own namespace to find a second writer of the same
+  override key, and a binding may live in any namespace, so the grant is cluster-wide. Before 0.20.1 this was a Role
+  in the release namespace bound to the group, so the guard was blind everywhere else (see the log);
 - a Role letting snowplow `get` **only** the Endpoint Secret (`snowplow.endpointSecretName`).
 
 Verified live: with these objects removed, the execution controller is refused by authn (`403 no

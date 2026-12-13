@@ -89,6 +89,18 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 
+`KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` (any namespace the controller can list, which
+is every namespace) declares `authenticationFlowBindingOverrides.<type>` for the same realm and `clientId`, the binding is not
+bound, writes nothing and its `status.reason` names that KeycloakClient. The guard **fails closed**: when the list of
+KeycloakClients fails for any reason, `status.reason` is `cannot check for a second writer: listing KeycloakClients in <ns>
+failed: <why>`, the binding stays `bound: false` and nothing is written. Deleting the binding does not use the guard.
+
+**Known limitation (snowplow#1815).** Outside the release namespace the guard currently does not detect a rival
+`KeycloakClient` (existing before the binding's first observe, or created or updated after it): the list snowplow serves for
+those namespaces does not show it, so the binding may overwrite the rival's override. Inside the release namespace a rival is
+detected. Until that is fixed, do not declare `authenticationFlowBindingOverrides` on a `KeycloakClient` whose client has a
+`KeycloakClientFlowBinding`.
+
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI
 (`hack/audit-status-fields-live.py`, job `status-fields`) checks every declared field against a real

@@ -1,0 +1,25 @@
+# CI only (ci/binding-e2e.sh section 8b). Namespace e2e-tenant-b: the flow the binding will name, applied alone first.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-tenant-b
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationFlow
+metadata:
+  name: xns-b-browser
+  namespace: e2e-tenant-b
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  alias: xns-b-browser
+  description: Flow of the cross-namespace rival e2e
+  providerId: basic-flow
+  topLevel: true
+  builtIn: false
