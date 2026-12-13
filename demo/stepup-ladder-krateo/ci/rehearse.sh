@@ -205,9 +205,9 @@ if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   echo "snowplow chart $SNOWV, image $(kc -n krateo-system get deploy snowplow -o jsonpath='{.spec.template.spec.containers[0].image}'), git ${SNOWPLOW_GIT_SHA:-unknown}" | tee -a $OUT/versions.txt
   # A deployment problem must not pass as "KNOWN-FAIL held": the pod must be Ready, not restarting, and its log free of config errors.
   sleep 30
-  SPR=$(kc -n krateo-system get pods -l app.kubernetes.io/name=snowplow -o json | jq '[.items[].status.containerStatuses[]?.restartCount] | add // 0')
+  SPR=$(kc -n krateo-system get pods -o json | jq '[.items[] | select(.metadata.name | startswith("snowplow-")) | .status.containerStatuses[]?.restartCount] | if length == 0 then "none" else add end')
   SPL=$(kc -n krateo-system logs deploy/snowplow --tail=400 2>&1)
-  [ "$SPR" = 0 ] && pass "the snowplow pod on the local image has not restarted" || { fail "the snowplow pod restarted $SPR time(s) on the local image"; echo "$SPL" | tail -40; exit 1; }
+  [ "$SPR" = 0 ] && pass "the snowplow pod on the local image has not restarted (a pod was found)" || { fail "the snowplow pod restarted $SPR time(s) on the local image"; echo "$SPL" | tail -40; exit 1; }
   if echo "$SPL" | grep -qiE 'panic|fatal|unknown flag|invalid (config|env)|missing required|forbidden|cannot (start|load)|failed to (start|init|load)'; then
     fail "the snowplow log on the local image shows a startup or config error"; echo "$SPL" | grep -iE 'panic|fatal|unknown flag|invalid (config|env)|missing required|forbidden|cannot (start|load)|failed to (start|init|load)' | head -20; exit 1
   else pass "the snowplow log on the local image shows no startup or config error"; fi
