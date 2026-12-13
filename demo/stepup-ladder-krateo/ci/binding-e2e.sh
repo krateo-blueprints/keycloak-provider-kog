@@ -109,6 +109,103 @@ ordering_outcome() {
 }
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# DIAGNOSTIC ONLY (branch diag/snowplow-1815, never merged). With DIAG_1815=1 only this runs, then the script exits.
+# A: what snowplow's kclients stage returns for the binding (rival-first scenario). B: the same with a namespaced Role +
+# RoleBinding instead of the ClusterRoleBinding.
+diag_1815() {
+  local KT=(kubectl -n e2e-tenant-a) KB=(kubectl -n e2e-tenant-b) OBSF NEW DEXPR i
+  DEXPR='def ks: (.kclients | if type == "array" then .[] else . end | objects | .items[]?);
+    {shape: (.kclients | type), kerr: .kclientsError,
+     exact: {ns: ([.kclients[]?.items[]?.metadata.namespace] | unique), n: ([.kclients[]?.items[]?] | length),
+             rvs: [.kclients[]?.items[]? | {ns: .metadata.namespace, name: .metadata.name, rv: .metadata.resourceVersion}]},
+     flat: {ns: ([ks | .metadata.namespace] | unique), n: ([ks] | length),
+            rvs: [ks | {ns: .metadata.namespace, name: .metadata.name, rv: .metadata.resourceVersion}]}}'
+  cap() { # cap <label>
+    echo "DIAG ---- $1 at $(date -u +%FT%TZ)"
+    echo "DIAG keycloakclients -A: $(kubectl get keycloakclients.$G -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,RV:.metadata.resourceVersion --no-headers 2>&1 | tr -s ' ' | tr '\n' ';')"
+    echo "DIAG tenant-a binding: $("${KT[@]}" get keycloakclientflowbinding.$G/xns-e2e-binding -o jsonpath='bound={.status.bound} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.reason}' 2>&1)"
+    echo "DIAG tenant-b binding: $("${KB[@]}" get keycloakclientflowbinding.$G/xns-b-binding -o jsonpath='bound={.status.bound} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.reason}' 2>&1)"
+  }
+  cap7() { for i in 1 2 3 4 5 6 7; do cap "$1 +${i}min"; sleep 60; done; }
+  kubectl apply -f "$DEMO/ci/crossns.yaml" >/dev/null
+  t0=$(date +%s); while [ "$(elapsed "$t0")" -lt "$WAIT_S" ]; do [ "$("${KT[@]}" get keycloakclientflowbinding.$G/xns-e2e-binding -o jsonpath='{.status.bound}' 2>/dev/null)" = true ] && break; sleep 10; done
+  echo "DIAG tenant-a binding bound: $("${KT[@]}" get keycloakclientflowbinding.$G/xns-e2e-binding -o jsonpath='{.status.bound}')"
+  OBSF=$(kubectl -n krateo-system get restaction keycloak-config-kog-clientflowbinding-observe -o jsonpath='{.spec.filter}')
+  NEW=". as \$in | ( ${OBSF} ) | .reason += \" [diag \" + (\$in | ${DEXPR} | tojson) + \"]\""
+  kubectl -n krateo-system patch restaction keycloak-config-kog-clientflowbinding-observe --type json \
+    -p "$(jq -n --arg f "$NEW" '[{op: "replace", path: "/spec/filter", value: $f}]')" >/dev/null
+  echo "DIAG observe filter patched: rc=$?"
+  cap "A0 before the rival exists"
+  sleep 200
+  cap "A0b before the rival exists (after one poll)"
+  kubectl apply -f "$DEMO/ci/crossns-b-flow.yaml" >/dev/null
+  kubectl -n e2e-tenant-b wait --for=condition=Ready keycloakauthenticationflow.$G/xns-b-browser --timeout="${WAIT_S}s" >/dev/null 2>&1
+  PROBE_REALM=xns-e2e PROBE_CLIENT=xns-e2e-client-b probe show
+  BF=$(pj '.flows["xns-b-browser"] // ""')
+  sed "s|FLOW_ID_PLACEHOLDER|$BF|" "$DEMO/ci/crossns-b.yaml" | kubectl apply -f - >/dev/null
+  kubectl -n e2e-tenant-b wait --for=condition=Ready keycloakclient.$G/xns-b-client --timeout="${WAIT_S}s" >/dev/null 2>&1
+  cap "A1 rival Ready, binding not yet applied"
+  sleep 10
+  kubectl apply -f "$DEMO/ci/crossns-b-binding.yaml" >/dev/null
+  cap "A2 right after the binding is applied"
+  cap7 "A3"
+  echo "DIAG ======== B: ClusterRoleBinding replaced by a Role + RoleBinding in e2e-tenant-a and e2e-tenant-b"
+  CRB=$(kubectl get clusterrolebinding -o json | jq -r '[.items[] | select(.metadata.name | endswith("-clientflowbinding-list-clients")) | .metadata.name] | first // ""')
+  USERN=$(kubectl get clusterrolebinding "$CRB" -o jsonpath='{.subjects[0].name}')
+  kubectl delete clusterrolebinding "$CRB" >/dev/null
+  for ns in e2e-tenant-a e2e-tenant-b; do
+    kubectl -n $ns apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: diag-list-keycloakclients
+rules:
+  - apiGroups: [keycloak.ogen.krateo.io]
+    resources: [keycloakclients]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: diag-list-keycloakclients
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: diag-list-keycloakclients
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: $USERN
+YAML
+  done
+  echo "DIAG user: $USERN; ClusterRoleBinding $CRB deleted; namespaced Roles applied"
+  cap "B0 right after the swap"
+  cap7 "B1"
+  echo "DIAG ======== B2: a rival created in e2e-tenant-a after the swap"
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClient
+metadata:
+  name: xns-rival-new
+  namespace: e2e-tenant-a
+spec:
+  configurationRef:
+    name: xns-no-such-configuration
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client
+  enabled: true
+  protocol: openid-connect
+  authenticationFlowBindingOverrides:
+    browser: 00000000-0000-0000-0000-000000000000
+YAML
+  cap7 "B2"
+  echo "DIAG done at $(date -u +%FT%TZ)"
+}
+if [ -n "${DIAG_1815:-}" ]; then diag_1815; exit 0; fi
+
 echo "== $(now) 1: a binding declared by alias makes the client use the flow"
 "${K[@]}" wait --for=condition=Ready "$B/stepup-test-browser" --timeout="${WAIT_S}s" >/dev/null 2>&1
 probe show
