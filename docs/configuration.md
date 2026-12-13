@@ -178,8 +178,8 @@ two that is enabled, the chart renders what that needs, so nothing is applied by
   for service-account role mappings), bound to that group;
 - for `KeycloakClientFlowBinding` only: a ClusterRole allowing **only** `list` on `keycloakclients`, bound by a
   ClusterRoleBinding to **only** that controller's authn identity (a `User` named like the ServiceAccount above, not
-  the shared group). The binding lists the KeycloakClients of its own namespace to find a second writer of the same
-  override key, and a binding may live in any namespace, so the grant is cluster-wide. Before 0.20.1 this was a Role
+  the shared group). The binding lists the KeycloakClients of the whole cluster to find a second writer of the same
+  override key (a KeycloakClient in any namespace writes the same Keycloak client), so the grant is cluster-wide. Before 0.20.1 this was a Role
   in the release namespace bound to the group, so the guard was blind everywhere else (see the log);
 - a Role letting snowplow `get` **only** the Endpoint Secret (`snowplow.endpointSecretName`).
 

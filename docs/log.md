@@ -11,6 +11,29 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-13 — 0.20.2: the flow-binding second-writer guard lists KeycloakClients cluster-wide
+
+**Why.** A KeycloakClient in another namespace that declares the same override key writes the same Keycloak client, so it is a
+second writer too. The 0.20.1 stage listed the binding's namespace (a namespaced path under an iterator over `.namespace`); with the
+ClusterRoleBinding, snowplow served that as a frozen snapshot of only the release namespace (snowplow#1815), so rivals elsewhere were missed.
+
+**What.** The `kclients` stage is one cluster-scope list (`/apis/<group>/<version>/keycloakclients`, no iterator, no namespace
+segment) through the Kubernetes API as the controller's authn identity; the selection stays realm, clientId and key, with no namespace
+filter. The failure message now says "(cluster-wide)". The RBAC of 0.20.1 already allows that list.
+
+**Evidence (rehearsal, run 49107822647 and the next one).** Fresh install (the stage writes snowplow's cell first), both fresh arms: the
+cluster-scope stage names a rival in another namespace that existed before the binding, a rival created after the binding was bound and a
+listed KeycloakClient updated to declare the key; those assertions are required, and so is a new rival after a `kubectl rollout restart` of
+snowplow (measured: named; snowplow had predicted stale). The namespaced stage of 0.20.1 with the same ClusterRoleBinding returned a frozen
+list of only the release namespace's KeycloakClients (diagnostic run 49091809316). In the arm "upgraded from 0.20.1" (no snowplow restart after
+the helm upgrade) the four rival assertions are `KNOWN-FAIL (snowplow#1815)` (measured: not named); after one snowplow restart the rivals created
+before the upgrade and a new one are required to be named. The same sequences run on snowplow 1.12.93, the version the demo runs.
+
+**Known limitation (snowplow#1815).** After an upgrade from 0.20.1, snowplow (1.12.90 in CI) keeps serving the stale cluster-wide list until it
+is restarted, so a rival can be missed and the binding may overwrite its override: restart snowplow once after the upgrade. Detection then holds,
+including after later restarts (measured in the fresh arms). Do not declare authenticationFlowBindingOverrides on a KeycloakClient whose client
+has a KeycloakClientFlowBinding.
+
 ## 2026-12-12 — 0.20.1: the flow-binding second-writer guard works in every namespace, and fails closed
 
 **Why.** A KeycloakClientFlowBinding created in a namespace other than the release namespace never bound (measured on a live

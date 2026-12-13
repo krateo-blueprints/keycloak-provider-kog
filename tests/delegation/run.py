@@ -670,9 +670,19 @@ check("apply: a client that does not exist -> raises, and the message names it",
       raises(FAF, fx(client=[], flows=FFX["flows"]))
       and "client stepup-test not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=[], flows=FFX["flows"]))).stderr)
 both_f = dict(client=FFX["client_unbound"], flows=FFX["flows"])
-check("observe chain order client -> flows -> kclients, the last reading the binding's namespace through the Kubernetes API (no endpointRef)",
+check("observe chain order client -> flows -> kclients, the last a CLUSTER-scope list through the Kubernetes API (no endpointRef, no iterator, no namespace segment)",
       [s_["name"] for s_ in fras["observe"]["spec"]["api"]] == ["client", "flows", "kclients"]
-      and "endpointRef" not in FO["kclients"] and jq(unwrap(FO["kclients"]["path"]), {"namespace": "kogns"}) == "/apis/keycloak.ogen.krateo.io/v1/namespaces/kogns/keycloakclients")
+      and "endpointRef" not in FO["kclients"] and "iterator" not in FO["kclients"]["dependsOn"]
+      and FO["kclients"]["path"] == "/apis/keycloak.ogen.krateo.io/v1/keycloakclients"
+      and "iterator" not in FA["kclients"]["dependsOn"] and FA["kclients"]["path"] == FO["kclients"]["path"])
+for where, ns in (("another namespace than the binding's", "other-ns"), ("the binding's own namespace", "kogns")):
+    kl = {"items": [{"metadata": {"name": "rival", "namespace": ns},
+                     "spec": {"realm": "krateo", "clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": "x"}}}]}
+    st = jq(FOF, fx(**both_f, kclients=kl))
+    check(f"second writer in {where} (cluster-wide list, no namespace filter) -> bound:false, the reason names it",
+          st["bound"] is False and "KeycloakClient rival also declares" in st["reason"], st)
+    check(f"bind: second writer in {where} -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=kl)) == [])
+    check(f"apply: second writer in {where} -> raises", raises(FAF, fx(**both_f, kclients=kl)))
 st = jq(FOF, fx(**both_f, kclients=FFX["kclients_rival"]))
 check("second writer: a KeycloakClient of the same client declaring the same key -> bound:false, the reason names it",
       st["bound"] is False and "KeycloakClient stepup-test also declares authenticationFlowBindingOverrides.browser" in st["reason"], st)
@@ -681,7 +691,7 @@ check("second writer: not bound even when the override already equals the flow (
 for desc, kc in (("another key", "kclients_other_key"), ("no override declared", "kclients_clean"), ("another realm", "kclients_other_realm")):
     st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=FFX[kc]))
     check(f"no second writer ({desc}) -> bound", st["bound"] is True and st["reason"] == "", st)
-KFAIL = "cannot check for a second writer: listing KeycloakClients in kogns failed: "
+KFAIL = "cannot check for a second writer: listing KeycloakClients (cluster-wide) failed: "
 for desc, kw in (("403 Forbidden", dict(kclients=None, kclientsError=[{"code": 403, "status": "Forbidden", "message": "keycloakclients is forbidden"}])),
                  ("a transport failure as plain text", dict(kclients=None, kclientsError=["dial tcp: refused"])),
                  ("no answer at all (stage skipped, no error recorded)", dict(kclients=None)),
