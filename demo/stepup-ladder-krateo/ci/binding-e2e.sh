@@ -117,16 +117,17 @@ ordering_outcome() {
 diag_1815() {
   local KT=(kubectl -n e2e-tenant-a) KB=(kubectl -n e2e-tenant-b) OBSF NEW DEXPR i
   DEXPR='def ks: (.kclients | if type == "array" then .[] else . end | objects | .items[]?);
+    def ka: (.kclients | arrays | .[] | objects | .items[]?);
     {shape: (.kclients | type), kerr: .kclientsError,
-     exact: {ns: ([.kclients[]?.items[]?.metadata.namespace] | unique), n: ([.kclients[]?.items[]?] | length),
-             rvs: [.kclients[]?.items[]? | {ns: .metadata.namespace, name: .metadata.name, rv: .metadata.resourceVersion}]},
+     exact_array_shape: {ns: ([ka | .metadata.namespace] | unique), n: ([ka] | length),
+             rvs: [ka | {ns: .metadata.namespace, name: .metadata.name, rv: .metadata.resourceVersion}]},
      flat: {ns: ([ks | .metadata.namespace] | unique), n: ([ks] | length),
             rvs: [ks | {ns: .metadata.namespace, name: .metadata.name, rv: .metadata.resourceVersion}]}}'
   cap() { # cap <label>
     echo "DIAG ---- $1 at $(date -u +%FT%TZ)"
     echo "DIAG keycloakclients -A: $(kubectl get keycloakclients.$G -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,RV:.metadata.resourceVersion --no-headers 2>&1 | tr -s ' ' | tr '\n' ';')"
-    echo "DIAG tenant-a binding: $("${KT[@]}" get keycloakclientflowbinding.$G/xns-e2e-binding -o jsonpath='bound={.status.bound} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.reason}' 2>&1)"
-    echo "DIAG tenant-b binding: $("${KB[@]}" get keycloakclientflowbinding.$G/xns-b-binding -o jsonpath='bound={.status.bound} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.reason}' 2>&1)"
+    echo "DIAG tenant-a binding: $("${KT[@]}" get keycloakclientflowbinding.$G/xns-e2e-binding -o jsonpath='bound={.status.bound} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.reason} cond={.status.conditions[*].message}' 2>&1)"
+    echo "DIAG tenant-b binding: $("${KB[@]}" get keycloakclientflowbinding.$G/xns-b-binding -o jsonpath='bound={.status.bound} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.reason} cond={.status.conditions[*].message}' 2>&1)"
   }
   cap7() { for i in 1 2 3 4 5 6 7; do cap "$1 +${i}min"; sleep 60; done; }
   kubectl apply -f "$DEMO/ci/crossns.yaml" >/dev/null
