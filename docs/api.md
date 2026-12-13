@@ -89,17 +89,17 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 
-`KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` (any namespace the controller can list, which
-is every namespace) declares `authenticationFlowBindingOverrides.<type>` for the same realm and `clientId`, the binding is not
-bound, writes nothing and its `status.reason` names that KeycloakClient. The guard **fails closed**: when the list of
-KeycloakClients fails for any reason, `status.reason` is `cannot check for a second writer: listing KeycloakClients in <ns>
-failed: <why>`, the binding stays `bound: false` and nothing is written. Deleting the binding does not use the guard.
+`KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` in any namespace declares
+`authenticationFlowBindingOverrides.<type>` for the same realm and `clientId`, the binding is not bound, writes nothing and its
+`status.reason` names that KeycloakClient (the guard lists KeycloakClients cluster-wide: a rival in another namespace writes the same
+Keycloak client). The guard **fails closed**: when the list fails for any reason, `status.reason` is `cannot check for a second
+writer: listing KeycloakClients (cluster-wide) failed: <why>`, the binding stays `bound: false` and nothing is written. Deleting the
+binding does not use the guard.
 
-**Known limitation (snowplow#1815).** Outside the release namespace the guard currently does not detect a rival
-`KeycloakClient` (existing before the binding's first observe, or created or updated after it): the list snowplow serves for
-those namespaces does not show it, so the binding may overwrite the rival's override. Inside the release namespace a rival is
-detected. Until that is fixed, do not declare `authenticationFlowBindingOverrides` on a `KeycloakClient` whose client has a
-`KeycloakClientFlowBinding`.
+**Known limitation (snowplow#1815).** The cluster-wide list is served by snowplow as a stored snapshot that can be stale (measured:
+it held only the release namespace's KeycloakClients while others existed), so a rival that exists before the binding's first
+observe, or is created or updated after it, can go undetected, and the binding may then overwrite the rival's override. Until that is
+fixed, do not declare `authenticationFlowBindingOverrides` on a `KeycloakClient` whose client has a `KeycloakClientFlowBinding`.
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI

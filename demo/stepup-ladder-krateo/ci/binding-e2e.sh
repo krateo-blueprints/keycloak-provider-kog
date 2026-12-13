@@ -333,6 +333,35 @@ echo "$P" | jq -e ".overrides.browser == \"$BF\"" >/dev/null
 if [ "$RIVAL_NAMED" = 0 ]; then kres 8 $? "NEGATIVE: the binding wrote nothing: the rival's override is unchanged ($(pj '.overrides.browser // "none"'))"; else kres 8 1 "NEGATIVE: the binding wrote nothing (not evaluated: the rival was not named; override now $(pj '.overrides.browser // "none"'), rival wrote $BF)"; fi
 echo "    status: $("${KB[@]}" get "$BB" -o jsonpath='{.status}' | cut -c1-500)"
 
+# A rival that already exists in ANOTHER namespace than the binding (the guard lists cluster-wide): a binding in e2e-tenant-a for
+# the client xns-e2e-client-b, whose KeycloakClient xns-b-client in e2e-tenant-b declares the key. KNOWN DEFECT (snowplow#1815).
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: xns-x-binding
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client-b
+  type: browser
+  flowAlias: browser
+YAML
+XX="keycloakclientflowbinding.$G/xns-x-binding"
+t0=$(date +%s); XOK=1
+while [ "$(elapsed "$t0")" -lt 300 ]; do
+  case "$("${KT[@]}" get "$XX" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) XOK=0; break ;; esac
+  sleep 10
+done
+kres 8 $XOK "NEGATIVE: a binding in e2e-tenant-a names a rival KeycloakClient that already exists in ANOTHER namespace (e2e-tenant-b) ($("${KT[@]}" get "$XX" -o jsonpath='{.status.reason}' | cut -c1-200))"
+"${KT[@]}" delete "$XX" --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
+
 # A rival created after the binding was bound (KNOWN DEFECT snowplow#1815, see kres).
 kubectl apply -f - >/dev/null <<YAML
 apiVersion: $G/v1
