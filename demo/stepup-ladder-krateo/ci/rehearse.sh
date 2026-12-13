@@ -267,6 +267,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     mkdir -p $WK/olddemo && git -C "$DEMO/../.." archive "$BASE:demo/stepup-ladder-krateo" | tar -x -C $WK/olddemo && [ -x $WK/olddemo/run.sh ] || { fail "extract the demo at $BASE"; exit 1; }
     ( cd $WK/olddemo && ./run.sh apply ) 2>&1 | tee $OUT/upgrade-apply-old.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "old demo applied on $UPGRADE_FROM (base ${BASE:0:7})" || { fail "old demo apply"; exit 1; }
   fi
+  if [ -n "${XNS_UPGRADE:-}" ]; then
+    step "cross-namespace guard on the OLD chart $UPGRADE_FROM (ci/binding-e2e.sh XNS_PHASE=pre)"
+    XNS_PHASE=pre WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns pre-upgrade" || fail "xns pre-upgrade"
+  fi
   step "status.subFlow of every KeycloakAuthenticationExecution BEFORE the upgrade (published chart $UPGRADE_FROM)"
   exec_subflow_report | tee $OUT/subflow-before.txt
   SFB=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-before.txt)
@@ -327,6 +331,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=300s >/dev/null 2>&1 \
       && echo "UPGRADE PASS $t still Ready after the upgrade" || { echo "UPGRADE FAIL $t not Ready after the upgrade"; FAILS=$((FAILS+1)); }
   done
+  if [ -n "${XNS_UPGRADE:-}" ]; then
+    step "cross-namespace guard after the upgrade, snowplow NOT restarted (ci/binding-e2e.sh XNS_PHASE=post)"
+    XNS_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
+  fi
   echo "SUMMARY FAILS=$FAILS $(now)"
   exit $FAILS
 fi

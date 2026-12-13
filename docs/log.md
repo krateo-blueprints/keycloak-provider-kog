@@ -21,10 +21,16 @@ ClusterRoleBinding, snowplow served that as a frozen snapshot of only the releas
 segment) through the Kubernetes API as the controller's authn identity; the selection stays realm, clientId and key, with no namespace
 filter. The failure message now says "(cluster-wide)". The RBAC of 0.20.1 already allows that list.
 
-**Evidence (rehearsal, both fresh arms).** The cluster-scope stage names a rival in another namespace that existed before the binding, a
-rival created after the binding was bound, and a listed KeycloakClient updated to declare the key; the namespaced variant of 0.20.1 with
-the same ClusterRoleBinding returned a frozen list of only the release namespace's KeycloakClients (snowplow#1815). The six cross-namespace
-assertions that were `KNOWN-FAIL` in 0.20.1 passed (XPASS) and are required now.
+**Evidence (rehearsal).** Fresh install (the stage writes snowplow's cell first, as an incremental list), both fresh arms: the cluster-scope stage
+names a rival in another namespace that existed before the binding, a rival created after the binding was bound, and a listed KeycloakClient
+updated to declare the key; those assertions are required. The namespaced stage of 0.20.1 with the same ClusterRoleBinding returned a frozen
+list of only the release namespace's KeycloakClients (diagnostic run 49091809316, snowplow#1815). The arm "upgraded from 0.20.1" and a step after
+a snowplow restart assert the same as `KNOWN-FAIL (snowplow#1815)`; an unexpected pass counts as a failure.
+
+**Known limitation (snowplow#1815).** Detection works when the plain stage fills snowplow's cell first, and can be stale after an upgrade from
+0.20.1 (the cell the old stage wrote is reused as a snapshot) or after any snowplow restart (the boot prewarm writes every literal list path as a
+snapshot), until snowplow#1815 ships. A rival may then be missed and the binding may overwrite its override. Do not declare
+authenticationFlowBindingOverrides on a KeycloakClient whose client has a KeycloakClientFlowBinding.
 
 ## 2026-12-12 — 0.20.1: the flow-binding second-writer guard works in every namespace, and fails closed
 

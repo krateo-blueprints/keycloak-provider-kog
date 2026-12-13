@@ -51,6 +51,14 @@ jobs:
             authn: "0.61.0"
             upgrade_from: "0.19.0"
             upgrade_demo: current
+          # The cross-namespace guard across an upgrade from 0.20.1 (snowplow#1815): section 8's rival assertions after the helm
+          # upgrade, snowplow not restarted, and after a snowplow restart. KNOWN-FAIL, XPASS counts as a failure.
+          - kog: local
+            oasgen: "1.11.0"
+            authn: "0.61.0"
+            upgrade_from: "0.20.1"
+            upgrade_demo: current
+            xns: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +79,7 @@ jobs:
           AUTHN_VERSION: ${{ matrix.authn }}
           UPGRADE_FROM: ${{ matrix.upgrade_from }}
           UPGRADE_DEMO: ${{ matrix.upgrade_demo }}
+          XNS_UPGRADE: ${{ matrix.xns }}
           OUT: ${{ runner.temp }}/out
         run: demo/stepup-ladder-krateo/ci/rehearse.sh
 

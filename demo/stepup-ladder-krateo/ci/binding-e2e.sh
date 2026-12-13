@@ -18,13 +18,16 @@
 #      with no manual step; and a flow lost from Keycloak and recreated by its CR is re-bound, and the ladder still works
 #   7  ordering: the binding applied before its realm, client and flow exist reaches Ready with the override written and no
 #      krateo.io/external-create-pending annotation
-#   8  the second-writer guard works in namespaces other than the release namespace and across namespaces: the binding, its
-#      client and flow in e2e-tenant-a reach bound with the override on the real client (positive); a rival KeycloakClient that
-#      exists before the binding (in e2e-tenant-b, or in another namespace than the binding's), is created or is updated after
-#      the binding was bound is named in the reason and the override is not rewritten (negatives, each paired with a positive
-#      control and the real client read back); with the controller's ClusterRoleBinding removed the check cannot run, the
-#      binding says so, does NOT bind and an out-of-band wrong override stays wrong (negative, paired with the same binding
-#      re-pointing the override once the ClusterRoleBinding is back)
+#   8  the second-writer guard works in namespaces other than the release namespace and across namespaces, on a fresh install (the stage
+#      writes snowplow's cell first): the binding, its client and flow in e2e-tenant-a reach bound with the override on the real
+#      client (positive); a rival KeycloakClient that exists before the binding (in e2e-tenant-b, or in another namespace than the
+#      binding's), is created or is updated after the binding was bound is named in the reason and the override is not rewritten
+#      (negatives, each paired with a positive control and the real client read back; REQUIRED). After a snowplow restart the same
+#      assertion for a NEW rival is a KNOWN DEFECT (snowplow#1815): "E2E 8 KNOWN-FAIL (snowplow#1815): ..." is not counted; if it PASSES
+#      it prints XPASS and counts as a failure. XNS_PHASE=pre|post runs the same scenarios in the arm "upgraded from 0.20.1" (all
+#      KNOWN-FAIL, same XPASS rule). With the controller's ClusterRoleBinding removed the check cannot run, the binding says so,
+#      does NOT bind and an out-of-band wrong override stays wrong (negative, paired with the same binding re-pointing the
+#      override once the ClusterRoleBinding is back)
 #   3  (runs last, after a fresh accept, so the short-lived authn Secret that rehearse.sh checks next is still there) deleting the binding clears ONLY its key: the client, the flow and the other override key remain
 set -uo pipefail
 DEMO=$(cd "$(dirname "$0")/.." && pwd)
@@ -102,6 +105,225 @@ ordering_outcome() {
   echo "    binding status: $("${K[@]}" get "$OB" -o jsonpath="{.status}")"
 }
 
+
+
+# ---- section 8 scenarios, as functions so the upgrade arm can run them after the helm upgrade. RA is the assertion function for the
+# cross-namespace rival assertions: res (required) on a fresh install, kres (KNOWN DEFECT snowplow#1815) after an upgrade from 0.20.1 or a
+# snowplow restart.
+kres() {
+  if [ "$2" = 0 ]; then echo "E2E $1 XPASS (snowplow#1815): make this assertion required again: $3"; FAILS=$((FAILS+1)); else echo "E2E $1 KNOWN-FAIL (snowplow#1815): $3"; fi
+}
+KT=(kubectl -n e2e-tenant-a)
+KB=(kubectl -n e2e-tenant-b)
+XB="keycloakclientflowbinding.$G/xns-e2e-binding"
+xwhy() { "${KT[@]}" get "$XB" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null; }
+xwant() { # xwant <substring> [seconds]
+  local t0; t0=$(date +%s)
+  while [ "$(elapsed "$t0")" -lt "${2:-300}" ]; do
+    case "$(xwhy)" in *"$1"*) return 0 ;; esac
+    sleep 10
+  done
+  return 1
+}
+xbound() { "${KT[@]}" get "$XB" -o jsonpath='{.status.bound}' 2>/dev/null; }
+xwaitbound() { # xwaitbound: status.bound true (Ready alone is not enough: an observe that finds no client is Ready too)
+  local t0; t0=$(date +%s)
+  while [ "$(elapsed "$t0")" -lt "$WAIT_S" ]; do
+    [ "$(xbound)" = true ] && [ "$(xready)" = True ] && return 0
+    sleep 10
+  done
+  return 1
+}
+xready() { "${KT[@]}" get "$XB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
+
+xns_setup_b() {
+kubectl apply -f "$DEMO/ci/crossns-b-flow.yaml" >/dev/null
+res 8 $? "applied namespace e2e-tenant-b and the flow xns-b-browser in it"
+kubectl -n e2e-tenant-b wait --for=condition=Ready keycloakauthenticationflow.$G/xns-b-browser --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 8 $? "the flow xns-b-browser is Ready"
+PROBE_CLIENT=xns-e2e-client-b probe show
+BF=$(pj '.flows["xns-b-browser"] // ""')
+[ -n "$BF" ]
+res 8 $? "the id of flow xns-b-browser is read from Keycloak ($BF)"
+sed "s|FLOW_ID_PLACEHOLDER|$BF|" "$DEMO/ci/crossns-b.yaml" | kubectl apply -f - >/dev/null
+res 8 $? "applied the KeycloakClient xns-b-client, which declares authenticationFlowBindingOverrides.browser = that flow (the second writer)"
+kubectl -n e2e-tenant-b wait --for=condition=Ready keycloakclient.$G/xns-b-client --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 8 $? "the rival KeycloakClient is Ready"
+PROBE_CLIENT=xns-e2e-client-b probe show
+echo "$P" | jq -e ".clientExists == true and .overrides.browser == \"$BF\"" >/dev/null
+res 8 $? "CONTROL: Keycloak shows client xns-e2e-client-b with the override its own KeycloakClient wrote ($(pj '.overrides.browser // "none"'))"
+kubectl -n e2e-tenant-b get keycloakclients.$G -o name | grep -q xns-b-client
+res 8 $? "the rival is listed in e2e-tenant-b through the API before the binding exists: $(kubectl -n e2e-tenant-b get keycloakclients.$G -o name | tr '\n' ' ')"
+sleep 10
+}
+xns_b_binding() {
+kubectl apply -f "$DEMO/ci/crossns-b-binding.yaml" >/dev/null
+res 8 $? "applied the binding xns-b-binding (asking for the built-in browser flow) AFTER the rival existed"
+BB="keycloakclientflowbinding.$G/xns-b-binding"
+t0=$(date +%s); BOK=1
+while [ "$(elapsed "$t0")" -lt 400 ]; do
+  case "$("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) BOK=0; break ;; esac
+  sleep 10
+done
+"$RA" 8 $BOK "NEGATIVE: the binding in e2e-tenant-b names the rival KeycloakClient ($("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' | cut -c1-200))"
+[ "$("${KB[@]}" get "$BB" -o jsonpath='{.status.bound}')" = false ] && [ "$("${KB[@]}" get "$BB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" != True ]
+"$RA" 8 $? "NEGATIVE: status.bound is false and the binding is not Ready"
+sleep 90
+PROBE_CLIENT=xns-e2e-client-b probe show
+echo "$P" | jq -e ".overrides.browser == \"$BF\"" >/dev/null
+"$RA" 8 $? "NEGATIVE: the binding wrote nothing: the rival's override is unchanged ($(pj '.overrides.browser // "none"'))"
+echo "    status: $("${KB[@]}" get "$BB" -o jsonpath='{.status}' | cut -c1-500)"
+
+}
+xns_x_check() {
+# A rival that already exists in ANOTHER namespace than the binding (the guard lists cluster-wide): a binding in e2e-tenant-a for
+# the client xns-e2e-client-b, whose KeycloakClient xns-b-client in e2e-tenant-b declares the key.
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClientFlowBinding
+metadata:
+  name: xns-x-binding
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-admin
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client-b
+  type: browser
+  flowAlias: browser
+YAML
+XX="keycloakclientflowbinding.$G/xns-x-binding"
+t0=$(date +%s); XOK=1
+while [ "$(elapsed "$t0")" -lt 300 ]; do
+  case "$("${KT[@]}" get "$XX" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) XOK=0; break ;; esac
+  sleep 10
+done
+"$RA" 8 $XOK "NEGATIVE: a binding in e2e-tenant-a names a rival KeycloakClient that already exists in ANOTHER namespace (e2e-tenant-b) ($("${KT[@]}" get "$XX" -o jsonpath='{.status.reason}' | cut -c1-200))"
+"${KT[@]}" delete "$XX" --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
+res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
+
+}
+xns_late_new() {
+# A rival created after the binding was bound .
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClient
+metadata:
+  name: xns-rival-new
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-no-such-configuration
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client
+  enabled: true
+  protocol: openid-connect
+  authenticationFlowBindingOverrides:
+    browser: 00000000-0000-0000-0000-000000000000
+YAML
+xwant "KeycloakClient xns-rival-new also declares" 420
+"$RA" 8 $? "NEGATIVE: a rival KeycloakClient CREATED in e2e-tenant-a after the binding was bound is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
+"${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
+  || { "${KT[@]}" patch keycloakclient.$G xns-rival-new --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+xwaitbound
+res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
+}
+xns_late_upd() {
+# A KeycloakClient that is listed WITHOUT the key and is UPDATED to declare it after the binding was bound.
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClient
+metadata:
+  name: xns-rival-upd
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-no-such-configuration
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client
+  enabled: true
+  protocol: openid-connect
+YAML
+sleep 200
+[ "$(xbound)" = true ]
+res 8 $? "POSITIVE CONTROL: with xns-rival-upd listed and declaring no key the binding stays bound"
+kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival-upd --type merge -p '{"spec":{"authenticationFlowBindingOverrides":{"browser":"00000000-0000-0000-0000-000000000000"}}}' >/dev/null
+xwant "KeycloakClient xns-rival-upd also declares" 420
+"$RA" 8 $? "NEGATIVE: a listed KeycloakClient UPDATED to declare the key after the binding was bound is named in the reason within 420 s (reason: $(xwhy | cut -c1-120))"
+"${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
+  || { "${KT[@]}" patch keycloakclient.$G xns-rival-upd --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+xwaitbound
+res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once xns-rival-upd is gone"
+
+}
+xns_restart_check() {
+  "${K[@]}" rollout restart deploy/snowplow >/dev/null
+  "${K[@]}" rollout status deploy/snowplow --timeout=600s >/dev/null 2>&1
+  res 8 $? "snowplow was restarted and is Ready again"
+  sleep 60
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClient
+metadata:
+  name: xns-rival-restart
+  namespace: e2e-tenant-a
+  labels:
+    app.kubernetes.io/part-of: stepup-xns-e2e
+spec:
+  configurationRef:
+    name: xns-no-such-configuration
+    namespace: krateo-system
+  realm: xns-e2e
+  clientId: xns-e2e-client
+  enabled: true
+  protocol: openid-connect
+  authenticationFlowBindingOverrides:
+    browser: 00000000-0000-0000-0000-000000000000
+YAML
+  xwant "KeycloakClient xns-rival-restart also declares" 420
+  "$RA" 8 $? "NEGATIVE: after a snowplow restart a NEW rival KeycloakClient in e2e-tenant-a is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
+  "${KT[@]}" delete keycloakclient.$G/xns-rival-restart --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
+    || { "${KT[@]}" patch keycloakclient.$G xns-rival-restart --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-restart --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+  xwaitbound
+  res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
+}
+# XNS_PHASE=pre|post: the upgrade arm (kog local upgraded from 0.20.1). pre runs on the OLD chart, post after the helm upgrade with
+# snowplow NOT restarted; only these run, then the script exits.
+xns_phase_pre() {
+  export PROBE_REALM=xns-e2e PROBE_CLIENT=xns-e2e-client
+  kubectl apply -f "$DEMO/ci/crossns.yaml" >/dev/null
+  res 8 $? "pre-upgrade: applied the binding, its client, flow and realm in e2e-tenant-a"
+  xwaitbound
+  res 8 $? "pre-upgrade: the binding in e2e-tenant-a is bound and Ready on the old chart"
+  RA=res; xns_setup_b
+  echo "    pre-upgrade: letting the old chart's stage reconcile (about 2 polls)"
+  sleep 420
+  echo "    pre-upgrade binding status: $("${KT[@]}" get "$XB" -o jsonpath='{.status}' | cut -c1-300)"
+}
+xns_phase_post() {
+  export PROBE_REALM=xns-e2e PROBE_CLIENT=xns-e2e-client
+  PROBE_CLIENT=xns-e2e-client-b probe show
+  BF=$(pj '.flows["xns-b-browser"] // ""')
+  xwaitbound
+  res 8 $? "post-upgrade: the binding in e2e-tenant-a is bound and Ready (snowplow not restarted)"
+  RA=kres
+  xns_b_binding
+  xns_x_check
+  xns_late_new
+  xns_late_upd
+  echo "== $(now) 8-restart (measurement) in the upgrade arm"
+  xns_restart_check
+}
+if [ -n "${XNS_PHASE:-}" ]; then xns_phase_$XNS_PHASE; exit "$FAILS"; fi
 
 echo "== $(now) 1: a binding declared by alias makes the client use the flow"
 "${K[@]}" wait --for=condition=Ready "$B/stepup-test-browser" --timeout="${WAIT_S}s" >/dev/null 2>&1
@@ -243,28 +465,6 @@ res 7 $? "the ordering objects delete cleanly (binding, client, flow, realm)"
 "${K[@]}" delete -f "$DEMO/ci/ordering-binding.yaml" -f "$DEMO/ci/ordering-rest.yaml" --ignore-not-found >/dev/null 2>&1
 
 echo "== $(now) 8: the second-writer guard in namespaces other than the release namespace"
-KT=(kubectl -n e2e-tenant-a)
-KB=(kubectl -n e2e-tenant-b)
-XB="keycloakclientflowbinding.$G/xns-e2e-binding"
-xwhy() { "${KT[@]}" get "$XB" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null; }
-xwant() { # xwant <substring> [seconds]
-  local t0; t0=$(date +%s)
-  while [ "$(elapsed "$t0")" -lt "${2:-300}" ]; do
-    case "$(xwhy)" in *"$1"*) return 0 ;; esac
-    sleep 10
-  done
-  return 1
-}
-xbound() { "${KT[@]}" get "$XB" -o jsonpath='{.status.bound}' 2>/dev/null; }
-xwaitbound() { # xwaitbound: status.bound true (Ready alone is not enough: an observe that finds no client is Ready too)
-  local t0; t0=$(date +%s)
-  while [ "$(elapsed "$t0")" -lt "$WAIT_S" ]; do
-    [ "$(xbound)" = true ] && [ "$(xready)" = True ] && return 0
-    sleep 10
-  done
-  return 1
-}
-xready() { "${KT[@]}" get "$XB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
 CRBJSON="$OUT/xns-clusterrolebinding.json"
 CRB=$(kubectl get clusterrolebinding -o json | jq -r '[.items[] | select(.metadata.name | endswith("-clientflowbinding-list-clients")) | .metadata.name] | first // ""')
 [ -n "$CRB" ] && kubectl get clusterrolebinding "$CRB" -o json > "$CRBJSON"
@@ -289,125 +489,16 @@ XF=$(pj '.flows["xns-e2e-browser"] // ""')
 echo "$P" | jq -e '(.overrides.browser // "") != "" and .overrides.browser == .flows["xns-e2e-browser"]' >/dev/null
 res 8 $? "POSITIVE: the real Keycloak client xns-e2e-client carries the browser override equal to the id of flow xns-e2e-browser ($(pj '.overrides.browser // "none"'))"
 
-echo "== $(now) 8b: a rival KeycloakClient in the binding's own non-release namespace (e2e-tenant-b): the guard names it and the binding writes nothing"
-kubectl apply -f "$DEMO/ci/crossns-b-flow.yaml" >/dev/null
-res 8 $? "applied namespace e2e-tenant-b and the flow xns-b-browser in it"
-kubectl -n e2e-tenant-b wait --for=condition=Ready keycloakauthenticationflow.$G/xns-b-browser --timeout="${WAIT_S}s" >/dev/null 2>&1
-res 8 $? "the flow xns-b-browser is Ready"
-PROBE_CLIENT=xns-e2e-client-b probe show
-BF=$(pj '.flows["xns-b-browser"] // ""')
-[ -n "$BF" ]
-res 8 $? "the id of flow xns-b-browser is read from Keycloak ($BF)"
-sed "s|FLOW_ID_PLACEHOLDER|$BF|" "$DEMO/ci/crossns-b.yaml" | kubectl apply -f - >/dev/null
-res 8 $? "applied the KeycloakClient xns-b-client, which declares authenticationFlowBindingOverrides.browser = that flow (the second writer)"
-kubectl -n e2e-tenant-b wait --for=condition=Ready keycloakclient.$G/xns-b-client --timeout="${WAIT_S}s" >/dev/null 2>&1
-res 8 $? "the rival KeycloakClient is Ready"
-PROBE_CLIENT=xns-e2e-client-b probe show
-echo "$P" | jq -e ".clientExists == true and .overrides.browser == \"$BF\"" >/dev/null
-res 8 $? "CONTROL: Keycloak shows client xns-e2e-client-b with the override its own KeycloakClient wrote ($(pj '.overrides.browser // "none"'))"
-kubectl -n e2e-tenant-b get keycloakclients.$G -o name | grep -q xns-b-client
-res 8 $? "the rival is listed in e2e-tenant-b through the API before the binding exists: $(kubectl -n e2e-tenant-b get keycloakclients.$G -o name | tr '\n' ' ')"
-sleep 10
-kubectl apply -f "$DEMO/ci/crossns-b-binding.yaml" >/dev/null
-res 8 $? "applied the binding xns-b-binding (asking for the built-in browser flow) AFTER the rival existed"
-BB="keycloakclientflowbinding.$G/xns-b-binding"
-t0=$(date +%s); BOK=1
-while [ "$(elapsed "$t0")" -lt 400 ]; do
-  case "$("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) BOK=0; break ;; esac
-  sleep 10
-done
-res 8 $BOK "NEGATIVE: the binding in e2e-tenant-b names the rival KeycloakClient ($("${KB[@]}" get "$BB" -o jsonpath='{.status.reason}' | cut -c1-200))"
-[ "$("${KB[@]}" get "$BB" -o jsonpath='{.status.bound}')" = false ] && [ "$("${KB[@]}" get "$BB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" != True ]
-res 8 $? "NEGATIVE: status.bound is false and the binding is not Ready"
-sleep 90
-PROBE_CLIENT=xns-e2e-client-b probe show
-echo "$P" | jq -e ".overrides.browser == \"$BF\"" >/dev/null
-res 8 $? "NEGATIVE: the binding wrote nothing: the rival's override is unchanged ($(pj '.overrides.browser // "none"'))"
-echo "    status: $("${KB[@]}" get "$BB" -o jsonpath='{.status}' | cut -c1-500)"
-
-# A rival that already exists in ANOTHER namespace than the binding (the guard lists cluster-wide): a binding in e2e-tenant-a for
-# the client xns-e2e-client-b, whose KeycloakClient xns-b-client in e2e-tenant-b declares the key.
-kubectl apply -f - >/dev/null <<YAML
-apiVersion: $G/v1
-kind: KeycloakClientFlowBinding
-metadata:
-  name: xns-x-binding
-  namespace: e2e-tenant-a
-  labels:
-    app.kubernetes.io/part-of: stepup-xns-e2e
-spec:
-  configurationRef:
-    name: xns-admin
-    namespace: krateo-system
-  realm: xns-e2e
-  clientId: xns-e2e-client-b
-  type: browser
-  flowAlias: browser
-YAML
-XX="keycloakclientflowbinding.$G/xns-x-binding"
-t0=$(date +%s); XOK=1
-while [ "$(elapsed "$t0")" -lt 300 ]; do
-  case "$("${KT[@]}" get "$XX" -o jsonpath='{.status.reason}' 2>/dev/null)" in *"KeycloakClient xns-b-client also declares authenticationFlowBindingOverrides.browser"*) XOK=0; break ;; esac
-  sleep 10
-done
-res 8 $XOK "NEGATIVE: a binding in e2e-tenant-a names a rival KeycloakClient that already exists in ANOTHER namespace (e2e-tenant-b) ($("${KT[@]}" get "$XX" -o jsonpath='{.status.reason}' | cut -c1-200))"
-"${KT[@]}" delete "$XX" --wait=true --timeout="${WAIT_S}s" >/dev/null 2>&1
-res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
-
-# A rival created after the binding was bound .
-kubectl apply -f - >/dev/null <<YAML
-apiVersion: $G/v1
-kind: KeycloakClient
-metadata:
-  name: xns-rival-new
-  namespace: e2e-tenant-a
-  labels:
-    app.kubernetes.io/part-of: stepup-xns-e2e
-spec:
-  configurationRef:
-    name: xns-no-such-configuration
-    namespace: krateo-system
-  realm: xns-e2e
-  clientId: xns-e2e-client
-  enabled: true
-  protocol: openid-connect
-  authenticationFlowBindingOverrides:
-    browser: 00000000-0000-0000-0000-000000000000
-YAML
-xwant "KeycloakClient xns-rival-new also declares" 420
-res 8 $? "NEGATIVE: a rival KeycloakClient CREATED in e2e-tenant-a after the binding was bound is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
-"${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-  || { "${KT[@]}" patch keycloakclient.$G xns-rival-new --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
-xwaitbound
-res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
-# A KeycloakClient that is listed WITHOUT the key and is UPDATED to declare it after the binding was bound.
-kubectl apply -f - >/dev/null <<YAML
-apiVersion: $G/v1
-kind: KeycloakClient
-metadata:
-  name: xns-rival-upd
-  namespace: e2e-tenant-a
-  labels:
-    app.kubernetes.io/part-of: stepup-xns-e2e
-spec:
-  configurationRef:
-    name: xns-no-such-configuration
-    namespace: krateo-system
-  realm: xns-e2e
-  clientId: xns-e2e-client
-  enabled: true
-  protocol: openid-connect
-YAML
-sleep 200
-[ "$(xbound)" = true ]
-res 8 $? "POSITIVE CONTROL: with xns-rival-upd listed and declaring no key the binding stays bound"
-kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival-upd --type merge -p '{"spec":{"authenticationFlowBindingOverrides":{"browser":"00000000-0000-0000-0000-000000000000"}}}' >/dev/null
-xwant "KeycloakClient xns-rival-upd also declares" 420
-res 8 $? "NEGATIVE: a listed KeycloakClient UPDATED to declare the key after the binding was bound is named in the reason within 420 s (reason: $(xwhy | cut -c1-120))"
-"${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-  || { "${KT[@]}" patch keycloakclient.$G xns-rival-upd --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
-xwaitbound
-res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once xns-rival-upd is gone"
+echo "== $(now) 8b: a rival KeycloakClient in the binding's own non-release namespace (e2e-tenant-b), fresh install (the stage writes snowplow's cell first)"
+RA=res
+xns_setup_b
+xns_b_binding
+xns_x_check
+xns_late_new
+xns_late_upd
+echo "== $(now) 8-restart: after a snowplow restart (KNOWN DEFECT snowplow#1815)"
+RA=kres
+xns_restart_check
 
 echo "== $(now) 8c: the controller cannot list KeycloakClients: fail closed, visibly"
 kubectl delete clusterrolebinding "$CRB" >/dev/null

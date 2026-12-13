@@ -30,10 +30,12 @@ a second writer: listing KeycloakClients (cluster-wide) failed: <why>", and the 
 message. (snowplow skips a stage whose dependsOn failed even with continueOnError, so the bind stage cannot run after a
 failed list either; the filters make the cause visible instead of the misleading "not applied yet".) A missing client
 or flow is still reported first: nothing can be written in that case, so the list is moot.
-MEASURED (rehearsal). The same list as a namespaced path under an iterator over the binding's namespace (0.20.1), with the same
-ClusterRoleBinding, was served by snowplow as a frozen snapshot holding only the release namespace's KeycloakClients, so a rival in
-another namespace went undetected (snowplow#1815). With the cluster-scope list above, a rival is named whether it exists before the
-binding, is created or is updated after it, in the binding's namespace or another one.
+KNOWN LIMITATION (snowplow#1815). snowplow serves a cluster-wide list from one cell. Measured in the rehearsal: on a fresh install (the
+stage writes the cell first, as an incremental list) a rival is named whether it exists before the binding or is created or updated after
+it, in the binding's namespace or another one. The cell can instead be a stored snapshot that goes stale: after an upgrade from 0.20.1
+(whose namespaced stage wrote it) and after a snowplow restart (the boot prewarm writes it), a rival that exists before the binding's first
+observe, or is created or updated after it, can go undetected, and the binding may overwrite the rival's override, until snowplow#1815
+ships. Do not declare authenticationFlowBindingOverrides on a KeycloakClient whose client has a KeycloakClientFlowBinding.
 The DELETE does not use the guard: it clears only this binding's one key, and the guard exists to stop two writers on
 apply. A failed list therefore never blocks a deletion.
 
