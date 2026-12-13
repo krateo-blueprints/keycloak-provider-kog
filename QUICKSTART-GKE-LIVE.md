@@ -18,8 +18,8 @@ GitHub  ──▶  Keycloak (krateo realm)  ──▶  Keystone (OIDC federation
    └──────────────── all reconciled from CRs / Helm values in Git ─────────────┘
 ```
 
-The chain was validated end-to-end on GKE cluster `osh-sso`
-(`europe-west1-b`, 1× `e2-standard-16`). Federated user `krateo` (a GitHub
+The chain was validated end-to-end on a single-node GKE test
+cluster (1× `e2-standard-16`). Federated user `krateo` (a GitHub
 account) logs in and is auto-provisioned into the `demo` OpenStack project with the
 `member` role.
 
@@ -154,14 +154,14 @@ RUN apt-get update && apt-get install -y libapache2-mod-auth-openidc \
     && rm -rf /var/lib/apt/lists/*
 ```
 
-Published to `gcr.io/integration-test-431120/keystone-oidc:2025.1-ubuntu_jammy` and
-referenced in the Keystone Helm values:
+Build the image and publish it to your own registry as
+`gcr.io/<your-project>/keystone-oidc:2025.1-ubuntu_jammy`, then reference it in the Keystone Helm values:
 
 ```yaml
 # osh-sso-values/keystone-federation.yaml (excerpt)
 images:
   tags:
-    keystone_api: gcr.io/integration-test-431120/keystone-oidc:2025.1-ubuntu_jammy
+    keystone_api: gcr.io/<your-project>/keystone-oidc:2025.1-ubuntu_jammy
 conf:
   keystone:
     auth:
