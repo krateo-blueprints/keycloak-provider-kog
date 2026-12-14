@@ -200,13 +200,20 @@ kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && 
 if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   step "snowplow image ${SNOWPLOW_LOCAL_IMAGE} (built from ${SNOWPLOW_GIT_SHA:-unknown})"
   kind load docker-image "$SNOWPLOW_LOCAL_IMAGE" --name $NAME > $WK/sp-load.log 2>&1 && pass "image loaded into kind" || { fail "kind load"; tail $WK/sp-load.log; exit 1; }
-  kc -n krateo-system set image deploy/snowplow "*=$SNOWPLOW_LOCAL_IMAGE" >/dev/null && pass "snowplow image replaced"  || { fail "set image"; exit 1; }
+  # The chart's pull policy would try to pull a tag that only exists in the kind node: pin IfNotPresent with the image.
+  SPC=$(kc -n krateo-system get deploy snowplow -o jsonpath='{.spec.template.spec.containers[0].name}')
+  kc -n krateo-system patch deploy snowplow --type strategic -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"$SPC\",\"image\":\"$SNOWPLOW_LOCAL_IMAGE\",\"imagePullPolicy\":\"IfNotPresent\"}]}}}}" >/dev/null && pass "snowplow image replaced (imagePullPolicy IfNotPresent)"  || { fail "patch image"; exit 1; }
   kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && pass "snowplow Ready on the local image" || { fail "snowplow not Ready on the local image"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/snowplow --tail=40; exit 1; }
   echo "snowplow chart $SNOWV, image $(kc -n krateo-system get deploy snowplow -o jsonpath='{.spec.template.spec.containers[0].image}'), git ${SNOWPLOW_GIT_SHA:-unknown}" | tee -a $OUT/versions.txt
   # A deployment problem must not pass as "KNOWN-FAIL held": the pod must be Ready, not restarting, and its log free of config errors.
   sleep 30
-  SPR=$(kc -n krateo-system get pods -o json | jq '[.items[] | select(.metadata.name | startswith("snowplow-")) | .status.containerStatuses[]?.restartCount] | if length == 0 then "none" else add end')
-  SPL=$(kc -n krateo-system logs deploy/snowplow --tail=400 2>&1)
+  # Only the pod that runs the local image counts; never whichever pod `logs deploy/snowplow` happens to pick.
+  SPPODS=$(kc -n krateo-system get pods -o json | jq -r --arg img "$SNOWPLOW_LOCAL_IMAGE" '.items[] | select(.metadata.name | startswith("snowplow-")) | select(any(.spec.containers[]; .image == $img)) | .metadata.name')
+  [ -n "$SPPODS" ] && [ "$(echo "$SPPODS" | wc -l | tr -d ' ')" = 1 ] || { fail "expected exactly one snowplow pod running image $SNOWPLOW_LOCAL_IMAGE, found: ${SPPODS:-none}"; kc -n krateo-system get pods -o wide; exit 1; }
+  SPPOD=$SPPODS
+  kc -n krateo-system get pod "$SPPOD" -o jsonpath='{.status.containerStatuses[0].ready}' | grep -qx true || { fail "pod $SPPOD (local image) is not Ready"; kc -n krateo-system describe pod "$SPPOD" | tail -30; exit 1; }
+  SPR=$(kc -n krateo-system get pod "$SPPOD" -o json | jq '[.status.containerStatuses[]?.restartCount] | if length == 0 then "none" else add end')
+  SPL=$(kc -n krateo-system logs "$SPPOD" --tail=400 2>&1)
   [ "$SPR" = 0 ] && pass "the snowplow pod on the local image has not restarted (a pod was found)" || { fail "the snowplow pod restarted $SPR time(s) on the local image"; echo "$SPL" | tail -40; exit 1; }
   if echo "$SPL" | grep -qiE 'panic|fatal|unknown flag|invalid (config|env)|missing required|forbidden|cannot (start|load)|failed to (start|init|load)'; then
     fail "the snowplow log on the local image shows a startup or config error"; echo "$SPL" | grep -iE 'panic|fatal|unknown flag|invalid (config|env)|missing required|forbidden|cannot (start|load)|failed to (start|init|load)' | head -20; exit 1
