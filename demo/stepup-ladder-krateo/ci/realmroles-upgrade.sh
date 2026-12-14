@@ -34,7 +34,7 @@ WANT="realm role(s) not found in realm $REALM: $MISSING"
 FAILS=0
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 . "$ROOT/tests/lib/ready-samples.sh"
-RS_K=kubectl; RS_NS=$NS; RS_KIND=$KM; RS_CTRL=$RELEASE-userrealmrolemapping-controller
+RS_K=kubectl; RS_NS=$NS; RS_KIND=$KM; RS_CRD=$KM_CRD; RS_CTRL=$RELEASE-userrealmrolemapping-controller
 now() { date -u +%H:%M:%SZ; }
 ok() { echo "UPGRADE PASS $*"; }
 bad() { echo "UPGRADE FAIL $*"; FAILS=$((FAILS+1)); }
@@ -148,6 +148,7 @@ elif [ "$PHASE" = pre ]; then
   until_cmd 72 5 named && ok "BEFORE: status.reason is exactly: $(reason_of)" || bad "BEFORE: status.reason is '$(reason_of)', not '$WANT'"
   has_present() { [ "$(held | jq -r --arg r "$PRESENT" 'index($r) != null')" = true ]; }
   until_cmd 36 5 has_present && ok "BEFORE: the role that exists ($PRESENT) is granted: $(held)" || bad "BEFORE: $PRESENT is not granted: $(held)"
+  rs_crd_schema
   rs_sample rr-probe-roles before 1 || true
   rs_summary before
   [ "$RS_FAIL" = 0 ] && ok "BEFORE: no Ready=True sample outside the known oasgen#1282 window" || bad "BEFORE: Ready=True with a non-empty status.reason and no matching update in the controller log"
@@ -157,6 +158,7 @@ else
     until_cmd 60 5 kubectl -n $NS get deploy "$RELEASE-userrealmrolemapping-controller" && ok "AFTER: the KeycloakUserRealmRoleMapping controller exists" || bad "AFTER: no controller"
     create_probe
   fi
+  rs_crd_schema
   grant_absent && ok "AFTER: the self-read ClusterRole and ClusterRoleBinding $GRANT are gone" || bad "AFTER: $GRANT still exists"
   echo "after: clusterrole $(kubectl get clusterrole "$GRANT" 2>&1 | tail -1 | cut -c1-120) ; clusterrolebinding $(kubectl get clusterrolebinding "$GRANT" 2>&1 | tail -1 | cut -c1-120)"
   named() { [ "$(reason_of)" = "$WANT" ]; }
@@ -174,6 +176,7 @@ else
   echo "creating realm role $MISSING: HTTP $(api POST "/roles" -d "$(jq -cn --arg n "$MISSING" '{name: $n}')" -o /dev/null -w '%{http_code}')"
   fixed() { [ -z "$(reason_of)" ] && [ "$(ready_of)" = True ]; }
   until_cmd 60 5 fixed && ok "AFTER: creating the role cleared the reason and the CR is Ready ($(( $(date +%s) - T0 )) s)" || bad "AFTER: the reason did not clear / the CR is not Ready: reason='$(reason_of)' ready=$(ready_of)"
+  rs_og_control rr-probe-roles
   both() { [ "$(held | jq -r --arg a "$PRESENT" --arg b "$MISSING" 'index($a) != null and index($b) != null')" = true ]; }
   until_cmd 36 5 both && ok "AFTER: the user holds both roles: $(held)" || bad "AFTER: the user does not hold both roles: $(held)"
   kubectl -n $NS delete $KM rr-probe-roles --wait=false >/dev/null 2>&1

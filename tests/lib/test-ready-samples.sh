@@ -29,5 +29,7 @@ LOG_MSG='Successfully requested creation of external resource'; LOG_TS='2026-12-
 run; t "Ready=True/Available in the second of the creation write line -> known-fail-create-available, NOT oasgen1282" "$RS_KNOWN/$RS_KNOWN_CREATE/$RS_FAIL" "0/1/0"
 out=$(rs_sample cr1 t 1); case $out in *"controller log: Successfully requested creation of external resource for cr1 at 2026-12-14T22:19:54.311Z"*"known-fail-create-available"*|*"known-fail-create-available"*"controller log: Successfully requested creation of external resource for cr1 at 2026-12-14T22:19:54.311Z"*) r=0 ;; *) r=1 ;; esac; t "the matching creation line and the create class are printed" "$r" 0
 case $out in *"oasgen#1282): "*) r=1 ;; *) r=0 ;; esac; t "...and it is not labelled oasgen#1282" "$r" 0
+case $out in *"mechanism under investigation; not oasgen#1282"*) r=0 ;; *) r=1 ;; esac; t "the create class claims no mechanism" "$r" 0
+case $out in *"observedGeneration=2 generation=2"*) r=0 ;; *) r=1 ;; esac; t "every Ready=True sample prints its observedGeneration" "$r" 0
 LOG_TS=''; out=$(rs_sample cr1 t 1); case $out in *"no write line for cr1"*"0 candidate"*) r=0 ;; *) r=1 ;; esac; t "no write line at all -> FAIL with the candidates printed (none)" "$r" 0
 exit $FAILS
