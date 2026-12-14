@@ -1,0 +1,52 @@
+# Shared by tests/user-realm-roles/run.sh and demo/stepup-ladder-krateo/ci/realmroles-upgrade.sh (sourced).
+#
+# Classifies a sample of a custom resource whose status.reason is NOT empty (upToDateExpr is false, so the CR must not be Ready).
+# A Ready=True sample is, by default, a FAIL. The one exception is the known rest-dynamic-controller behaviour oasgen#1282: after a
+# RESTAction-delegated update the controller sets Available BEFORE the next observe. That is told apart from anything else by evidence:
+#   - Ready=True with readyReason Available, AND
+#   - the controller log has a "Successfully requested update of external resource" line for that CR whose timestamp is within
+#     RS_WINDOW seconds of the Ready condition's lastTransitionTime (one reconcile).
+# Such a sample prints "KNOWN-FAIL (oasgen#1282): ..." with the matching log line, is counted in RS_KNOWN, and is not a failure. When the
+# evidence cannot separate it (no matching log line, another reason) it is a FAIL. A run with Ready=True samples zero can be sampling luck,
+# so it is reported as "XPASS-CANDIDATE" and NOT counted: it only becomes proof if no sample shows the window across several runs.
+#
+# Caller defines: RS_K (a command name that runs kubectl against the right cluster), RS_NS, RS_KIND (resource), RS_CTRL (controller
+# deployment name). Optional: RS_WINDOW (default 15). Counters: RS_TOTAL RS_TRUE RS_KNOWN RS_FAIL.
+RS_TOTAL=0; RS_TRUE=0; RS_KNOWN=0; RS_FAIL=0
+rs_sample() { # rs_sample CRNAME TAG N
+  local cr=$1 tag=$2 n=$3 j line st rr msg ltt gen og sr cls ctl t_ltt t_upd upd best
+  j=$($RS_K -n "$RS_NS" get "$RS_KIND" "$cr" -o json) || { echo "READY-SAMPLE $tag read $n: cannot read $cr"; RS_FAIL=$((RS_FAIL+1)); return 1; }
+  st=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status // "none"')
+  rr=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].reason // "-"')
+  msg=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].message // "-"')
+  ltt=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].lastTransitionTime // "-"')
+  gen=$(echo "$j" | jq -r '.metadata.generation // "-"'); og=$(echo "$j" | jq -r '.status.observedGeneration // "-"')
+  sr=$(echo "$j" | jq -r '.status.reason // ""')
+  RS_TOTAL=$((RS_TOTAL+1)); cls=ok; ctl=""
+  if [ "$st" = True ] && [ -n "$sr" ]; then
+    RS_TRUE=$((RS_TRUE+1)); cls=FAIL
+    if [ "$rr" = Available ]; then
+      t_ltt=$(echo "\"$ltt\"" | jq -r 'fromdateiso8601? // empty')
+      upd=$($RS_K -n "$RS_NS" logs "deploy/$RS_CTRL" --since=30m 2>/dev/null | jq -r --arg cr "$cr" 'select(type == "object" and .msg == "Successfully requested update of external resource" and .name == $cr) | .timestamp' 2>/dev/null)
+      best=""
+      for u in $upd; do
+        t_upd=$(echo "\"$u\"" | jq -r 'sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // empty')
+        [ -n "$t_ltt" ] && [ -n "$t_upd" ] && [ $(( t_ltt - t_upd < 0 ? t_upd - t_ltt : t_ltt - t_upd )) -le "${RS_WINDOW:-15}" ] && best=$u
+      done
+      if [ -n "$best" ]; then cls=KNOWN; ctl="controller log: update of $cr at $best (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1)); fi
+    fi
+    [ "$cls" = FAIL ] && RS_FAIL=$((RS_FAIL+1))
+  fi
+  line="READY-SAMPLE $tag read $n ($(date -u +%H:%M:%SZ)): ready=$st readyReason=$rr lastTransitionTime=$ltt generation=$gen observedGeneration=$og message='$msg' statusReason='$sr'"
+  case $cls in
+    ok) echo "$line class=ok" ;;
+    KNOWN) echo "KNOWN-FAIL (oasgen#1282): $line"; echo "    $ctl" ;;
+    FAIL) echo "$line class=FAIL (Ready=True with a non-empty status.reason and no update in the controller log within ${RS_WINDOW:-15}s)" ;;
+  esac
+  [ "$cls" != FAIL ]
+}
+rs_summary() { # rs_summary TAG
+  echo "READY-SAMPLES $1 total=$RS_TOTAL ready_true=$RS_TRUE known_fail_oasgen1282=$RS_KNOWN fail=$RS_FAIL"
+  [ "$RS_TRUE" = 0 ] && echo "XPASS-CANDIDATE $1: no Ready=True sample in $RS_TOTAL reads; not proof that oasgen#1282 is fixed (the window is short), not counted"
+  return 0
+}

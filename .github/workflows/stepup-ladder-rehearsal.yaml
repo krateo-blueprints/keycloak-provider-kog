@@ -117,7 +117,7 @@ jobs:
             echo '--- KeycloakClientFlowBinding e2e'
             grep -hE '^E2E ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
             echo '--- upgrade'
-            grep -hE '^UPGRADE |^BEFORE|^before:|^after:|^stability read' "$OUT/upgrade.log" 2>/dev/null || echo "not an upgrade arm"
+            grep -hE '^UPGRADE |^BEFORE|^before:|^after:|READY-SAMPLE|^KNOWN-FAIL|XPASS-CANDIDATE|^    controller log' "$OUT/upgrade.log" 2>/dev/null || echo "not an upgrade arm"
             echo '--- Ready flap under edit'
             cat "$OUT/flap-summary.txt" 2>/dev/null || echo "no flap log"
             echo '```'

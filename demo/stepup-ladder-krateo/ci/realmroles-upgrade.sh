@@ -24,6 +24,9 @@ KU=keycloakuser.keycloak.ogen.krateo.io
 KM=keycloakuserrealmrolemapping.keycloak.ogen.krateo.io
 WANT="realm role(s) not found in realm $REALM: $MISSING"
 FAILS=0
+ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+. "$ROOT/tests/lib/ready-samples.sh"
+RS_K=kubectl; RS_NS=$NS; RS_KIND=$KM; RS_CTRL=$RELEASE-userrealmrolemapping-controller
 now() { date -u +%H:%M:%SZ; }
 ok() { echo "UPGRADE PASS $*"; }
 bad() { echo "UPGRADE FAIL $*"; FAILS=$((FAILS+1)); }
@@ -99,7 +102,9 @@ YAML
   until_cmd 72 5 named && ok "BEFORE: status.reason is exactly: $(reason_of)" || bad "BEFORE: status.reason is '$(reason_of)', not '$WANT'"
   has_present() { [ "$(held | jq -r --arg r "$PRESENT" 'index($r) != null')" = true ]; }
   until_cmd 36 5 has_present && ok "BEFORE: the role that exists ($PRESENT) is granted: $(held)" || bad "BEFORE: $PRESENT is not granted: $(held)"
-  echo "BEFORE: Ready=$(ready_of) reason='$(reason_of)'"
+  rs_sample rr-probe-roles before 1 || true
+  rs_summary before
+  [ "$RS_FAIL" = 0 ] && ok "BEFORE: no Ready=True sample outside the known oasgen#1282 window" || bad "BEFORE: Ready=True with a non-empty status.reason and no matching update in the controller log"
 else
   grant_absent && ok "AFTER: the self-read ClusterRole and ClusterRoleBinding $GRANT are gone" || bad "AFTER: $GRANT still exists"
   echo "after: clusterrole $(kubectl get clusterrole "$GRANT" 2>&1 | tail -1 | cut -c1-120) ; clusterrolebinding $(kubectl get clusterrolebinding "$GRANT" 2>&1 | tail -1 | cut -c1-120)"
@@ -108,10 +113,12 @@ else
   SAME=1
   for i in 1 2 3 4 5; do
     [ "$i" -gt 1 ] && sleep 10
-    r=$(reason_of); echo "stability read $i ($(now)): ready=$(ready_of) reason='$r'"
+    r=$(reason_of); rs_sample rr-probe-roles after-stability "$i" || true
     [ "$r" = "$WANT" ] || SAME=0
   done
   [ "$SAME" = 1 ] && ok "AFTER: status.reason was identical on 5 consecutive reads 10 s apart" || bad "AFTER: status.reason changed between reads"
+  rs_summary after
+  [ "$RS_FAIL" = 0 ] && ok "AFTER: no Ready=True sample outside the known oasgen#1282 window" || bad "AFTER: Ready=True with a non-empty status.reason and no matching update in the controller log"
   T0=$(date +%s)
   echo "creating realm role $MISSING: HTTP $(api POST "/roles" -d "$(jq -cn --arg n "$MISSING" '{name: $n}')" -o /dev/null -w '%{http_code}')"
   fixed() { [ -z "$(reason_of)" ] && [ "$(ready_of)" = True ]; }

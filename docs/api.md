@@ -234,6 +234,8 @@ spec:
   **observe** alone, from the `spec.roles` in the observe's request extras and one `GET /roles/<name>` per declared role (200 present, 404 missing; no listing of the realm's
   roles and no page cap; any other status makes the reason say the lookup failed and name the status, never "not found"), so it is the same on every reconcile and is `""` once nothing
   is missing. It is not a raised error: snowplow withholds the value of a jq error, so a raised message never reaches the CR.
+- **`status.reason` is the reliable signal.** While a declared role is missing, `Ready` can read `True` for a moment after each update, because
+  rest-dynamic-controller sets `Available` after a delegated update before the next observe (oasgen#1282); the next observe sets it back to `False`.
 - **A failed write surfaces.** The apply's role-mapping `POST` and `DELETE` do not tolerate failure: a 403 or 500 fails the update and the CR
   shows `Synced=False` with the status. They are still sent when another declared role is missing, so the roles that exist are granted.
 - **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the

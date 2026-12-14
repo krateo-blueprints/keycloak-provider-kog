@@ -429,20 +429,20 @@ WANT_REASON="realm role(s) not found in realm master: admin-does-not-exist"
 [ "$(reason_of bad-roles)" = "$WANT_REASON" ] && pass "bad-roles reason is exactly: $WANT_REASON" || fail "bad-roles reason is not the expected text: $(reason_of bad-roles)"
 [ "$(held_managed mtemp)" = '[]' ] && pass "nothing was granted to mtemp" || fail "mtemp holds $(held_managed mtemp)"
 # STABILITY control: the reason is one pure function of the spec and Keycloak, so it is identical on every read, never cleared between.
-sample_of() { # sample_of NAME: one line, the Ready condition as the CR shows it, and the reason
-  cr_json "$1" | jq -r '([.status.conditions[]? | select(.type == "Ready")][0]) as $r | "ready=\($r.status // "none") readyReason=\($r.reason // "-") lastTransitionTime=\($r.lastTransitionTime // "-") statusReason=\(.status.reason // "")"'
-}
-R0=$(reason_of bad-roles); SAME=1; READY_TRUE=0; NSAMP=0
+# Ready samples are classified by tests/lib/ready-samples.sh: Ready=True while status.reason is non-empty is a FAIL, unless it is the known
+# oasgen#1282 window (Available set right after a delegated update), proven by the controller's own update log line.
+. "$HERE/../lib/ready-samples.sh"
+RS_K=kc; RS_NS=$NS; RS_KIND=$KM; RS_CTRL=keycloak-config-kog-userrealmrolemapping-controller
+R0=$(reason_of bad-roles); SAME=1
 for i in 1 2 3 4 5; do
   [ "$i" -gt 1 ] && sleep 10
-  line=$(sample_of bad-roles); Ri=$(reason_of bad-roles); NSAMP=$((NSAMP+1))
-  echo "stability read $i ($(now)): $line"
+  Ri=$(reason_of bad-roles)
+  rs_sample bad-roles stability "$i" || true
   [ "$Ri" = "$R0" ] && [ -n "$Ri" ] || SAME=0
-  case "$line" in "ready=True "*) READY_TRUE=$((READY_TRUE+1)) ;; esac
 done
-[ "$SAME" = 1 ] && pass "STABILITY: status.reason was identical and non-empty on $NSAMP consecutive reads 10 s apart" || fail "STABILITY: status.reason changed or was empty between reads"
-echo "READY-SAMPLES total=$NSAMP ready_true=$READY_TRUE (the reason is non-empty, so upToDateExpr is false and Ready must not be True)"
-[ "$READY_TRUE" = 0 ] && pass "STABILITY: Ready was not True on any of the $NSAMP reads" || fail "STABILITY: Ready was True on $READY_TRUE of $NSAMP reads while status.reason was non-empty"
+[ "$SAME" = 1 ] && pass "STABILITY: status.reason was identical and non-empty on 5 consecutive reads 10 s apart" || fail "STABILITY: status.reason changed or was empty between reads"
+rs_summary stability
+[ "$RS_FAIL" = 0 ] && pass "READY: no Ready=True sample outside the known oasgen#1282 window ($RS_KNOWN known of $RS_TOTAL)" || fail "READY: $RS_FAIL sample(s) were Ready=True with a non-empty status.reason and no matching update in the controller log"
 # POSITIVE control: create the missing role in Keycloak; the reason must go to "" and the CR must become Ready.
 echo "creating realm role admin-does-not-exist: HTTP $(api POST "/roles" -d '{"name":"admin-does-not-exist"}' -o /dev/null -w '%{http_code}')"
 T0=$(date +%s)
