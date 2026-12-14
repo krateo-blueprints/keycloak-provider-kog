@@ -14,6 +14,7 @@ on:
     paths:
       - "helm/keycloak-config-kog/**"
       - "tests/user-realm-roles/**"
+      - "tests/lib/**"
       - ".github/workflows/user-realm-roles.yaml"
 
 permissions:
@@ -55,7 +56,7 @@ jobs:
           {
             echo "### oasgen ${{ matrix.oasgen }}"
             echo '```'
-            grep -hE '^(PASS|FAIL) |^SUMMARY' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            grep -hE '^(PASS|FAIL) |^SUMMARY|^STAMP-CYCLE|^XPASS|^READY-SAMPLE|^KNOWN-FAIL' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
