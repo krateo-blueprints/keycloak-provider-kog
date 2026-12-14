@@ -44,6 +44,11 @@ jobs:
             upgrade_demo: current
             xns: "1"
             snowplow: "1.12.93"
+          # A fresh install of this branch's chart, same snowplow image swap and health gate: the full section 8.
+          - kog: local
+            oasgen: "1.11.0"
+            authn: "0.63.0"
+            snowplow: "1.12.93"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
