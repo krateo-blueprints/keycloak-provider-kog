@@ -71,6 +71,16 @@ jobs:
             upgrade_demo: current
             xns: "1"
             snowplow: "1.12.93"
+          # The demo's path: 0.20.2 straight to this chart, a chart that has neither KeycloakUserRealmRoleMapping nor its CRD. Controls: the CRD and
+          # the get-self grant are absent before; after, the CRD exists, there is still no grant, a mapping with a missing role reports the reason and
+          # recovers, and a KeycloakUser created without applyOn still has its password re-applied by an update (ci/realmroles-upgrade.sh).
+          - kog: local
+            oasgen: "1.11.0"
+            authn: "0.61.0"
+            upgrade_from: "0.20.2"
+            upgrade_demo: current
+            xns: "1"
+            probe: "userrealmroles-absent"
           # KeycloakUserRealmRoleMapping across the removal of its self-read grant (0.21.0 -> this chart): the grant exists before and is
           # gone after (ci/realmroles-upgrade.sh), and a mapping with a missing role reports the same reason and recovers.
           - kog: local

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # CI proof, across a chart upgrade, that KeycloakUserRealmRoleMapping keeps working once its observe no longer reads its own CR
-# (run by ci/rehearse.sh in an upgrade arm whose published chart still has the self-read grant; see UPGRADE_PROBE).
+# (run by ci/rehearse.sh in an upgrade arm; see UPGRADE_PROBE). UPGRADE_PROBE selects the starting point:
+#   userrealmroles          the published chart has the kind and its self-read grant (0.21.0)
+#   userrealmroles-absent   the published chart has NEITHER the kind nor the grant (0.20.x): before the upgrade the CRD and the grant are
+#                           asserted ABSENT (controls) and a KeycloakUser without applyOn is created; after, the CRD exists, the grant still
+#                           does not, a mapping with a missing role reports the reason and recovers, and the old user's password is still
+#                           re-applied by an update ("absent applyOn means always" across the upgrade)
 #
 #   PHASE=pre  ./ci/realmroles-upgrade.sh   on the OLD chart, before helm upgrade
 #   PHASE=post ./ci/realmroles-upgrade.sh   on the NEW chart, after helm upgrade
@@ -22,6 +27,9 @@ LOCAL=http://127.0.0.1:18081
 GRANT=$NS-$RELEASE-userrealmrolemapping-get-self
 KU=keycloakuser.keycloak.ogen.krateo.io
 KM=keycloakuserrealmrolemapping.keycloak.ogen.krateo.io
+KM_CRD=keycloakuserrealmrolemappings.keycloak.ogen.krateo.io
+ABSENT=0; [ "${UPGRADE_PROBE:-}" = userrealmroles-absent ] && ABSENT=1
+ROTUSER=rr-rot
 WANT="realm role(s) not found in realm $REALM: $MISSING"
 FAILS=0
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -48,11 +56,11 @@ held() { api GET "/users/$(uid_of)/role-mappings/realm" | jq -c '[.[].name] | so
 reason_of() { kubectl -n $NS get $KM rr-probe-roles -o jsonpath='{.status.reason}'; }
 ready_of() { kubectl -n $NS get $KM rr-probe-roles -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'; }
 grant_present() { kubectl get clusterrole "$GRANT" >/dev/null 2>&1 && kubectl get clusterrolebinding "$GRANT" >/dev/null 2>&1; }
-grant_absent() { ! kubectl get clusterrole "$GRANT" >/dev/null 2>&1 && ! kubectl get clusterrolebinding "$GRANT" >/dev/null 2>&1; }
+any_grant() { { kubectl get clusterrole -o name; kubectl get clusterrolebinding -o name; } 2>/dev/null | grep -- '-userrealmrolemapping-get-self'; }
+grant_absent() { [ -z "$(any_grant)" ] && ! kubectl get clusterrole "$GRANT" >/dev/null 2>&1 && ! kubectl get clusterrolebinding "$GRANT" >/dev/null 2>&1; }
+grant_absent_orig() { ! kubectl get clusterrole "$GRANT" >/dev/null 2>&1 && ! kubectl get clusterrolebinding "$GRANT" >/dev/null 2>&1; }
 
-if [ "$PHASE" = pre ]; then
-  grant_present && ok "CONTROL: the self-read ClusterRole and ClusterRoleBinding $GRANT exist before the upgrade" || bad "CONTROL: $GRANT is not there before the upgrade, so its absence afterwards proves nothing"
-  kubectl get clusterrole "$GRANT" >/dev/null 2>&1 && echo "before: $(kubectl get clusterrole "$GRANT" -o jsonpath='{.kind}/{.metadata.name} rules={.rules}') ; $(kubectl get clusterrolebinding "$GRANT" -o jsonpath='{.kind}/{.metadata.name} subjects={.subjects}')"
+create_probe() {
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1alpha1
 kind: KeycloakUserRealmRoleMappingConfiguration
@@ -96,6 +104,44 @@ spec:
     - $PRESENT
     - $MISSING
 YAML
+}
+dgrant() { curl -sS -o /dev/null -w '%{http_code}' -X POST "$LOCAL/realms/master/protocol/openid-connect/token" -d grant_type=password -d client_id=admin-cli --data-urlencode "username=$1" --data-urlencode "password=$2"; }
+rot_pw() { kubectl -n $NS get secret rr-rot-pw -o jsonpath='{.data.password}' | base64 -d; }
+
+if [ "$PHASE" = pre ] && [ "$ABSENT" = 1 ]; then
+  kubectl get crd "$KM_CRD" >/dev/null 2>&1 && bad "CONTROL: the $KM_CRD CRD exists before the upgrade, so this is not an upgrade from a chart without the kind" || ok "CONTROL: the $KM_CRD CRD is ABSENT before the upgrade"
+  [ -z "$(any_grant)" ] && ok "CONTROL: no *-userrealmrolemapping-get-self ClusterRole or ClusterRoleBinding exists before the upgrade" || bad "CONTROL: a get-self object exists before the upgrade: $(any_grant)"
+  echo "before: crd=$(kubectl get crd "$KM_CRD" 2>&1 | tail -1 | cut -c1-100) ; get-self objects=[$(any_grant | tr '\n' ' ')]"
+  openssl rand -hex 16 | tr -d '\n' | kubectl -n $NS create secret generic rr-rot-pw --from-file=password=/dev/stdin >/dev/null
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: $ROTUSER
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: master
+  username: $ROTUSER
+  enabled: true
+  requiredActions: []
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: rr-rot-pw
+        key: password
+YAML
+  rot_ready() { [ "$(kubectl -n $NS get $KU $ROTUSER -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ]; }
+  until_cmd 72 5 rot_ready && ok "BEFORE: $ROTUSER (no applyOn, created on the old chart) is Ready" || bad "BEFORE: $ROTUSER is not Ready"
+  kubectl -n $NS get $KU $ROTUSER -o jsonpath='{.spec.credentials[0]}' | jq -e 'has("applyOn") | not' >/dev/null && ok "BEFORE: $ROTUSER carries no applyOn" || bad "BEFORE: $ROTUSER has an applyOn"
+  [ "$(dgrant $ROTUSER "$(rot_pw)")" = 200 ] && ok "BEFORE: the CR's password logs in (direct grant 200)" || bad "BEFORE: the CR's password does not log in"
+elif [ "$PHASE" = pre ]; then
+  grant_present && ok "CONTROL: the self-read ClusterRole and ClusterRoleBinding $GRANT exist before the upgrade" || bad "CONTROL: $GRANT is not there before the upgrade, so its absence afterwards proves nothing"
+  kubectl get clusterrole "$GRANT" >/dev/null 2>&1 && echo "before: $(kubectl get clusterrole "$GRANT" -o jsonpath='{.kind}/{.metadata.name} rules={.rules}') ; $(kubectl get clusterrolebinding "$GRANT" -o jsonpath='{.kind}/{.metadata.name} subjects={.subjects}')"
+  create_probe
   user_ready() { [ "$(kubectl -n $NS get $KU $USERNAME -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ]; }
   until_cmd 72 5 user_ready && ok "the probe user is Ready on the old chart" || bad "the probe user is not Ready on the old chart"
   named() { [ "$(reason_of)" = "$WANT" ]; }
@@ -106,6 +152,11 @@ YAML
   rs_summary before
   [ "$RS_FAIL" = 0 ] && ok "BEFORE: no Ready=True sample outside the known oasgen#1282 window" || bad "BEFORE: Ready=True with a non-empty status.reason and no matching update in the controller log"
 else
+  if [ "$ABSENT" = 1 ]; then
+    until_cmd 120 5 kubectl get crd "$KM_CRD" && ok "AFTER: the $KM_CRD CRD exists" || bad "AFTER: the $KM_CRD CRD does not exist"
+    until_cmd 60 5 kubectl -n $NS get deploy "$RELEASE-userrealmrolemapping-controller" && ok "AFTER: the KeycloakUserRealmRoleMapping controller exists" || bad "AFTER: no controller"
+    create_probe
+  fi
   grant_absent && ok "AFTER: the self-read ClusterRole and ClusterRoleBinding $GRANT are gone" || bad "AFTER: $GRANT still exists"
   echo "after: clusterrole $(kubectl get clusterrole "$GRANT" 2>&1 | tail -1 | cut -c1-120) ; clusterrolebinding $(kubectl get clusterrolebinding "$GRANT" 2>&1 | tail -1 | cut -c1-120)"
   named() { [ "$(reason_of)" = "$WANT" ]; }
@@ -129,6 +180,17 @@ else
   gone() { [ -z "$(kubectl -n $NS get $KM rr-probe-roles -o name 2>/dev/null)" ]; }
   until_cmd 72 5 gone && ok "the mapping is deleted (its finalizer released)" || bad "the mapping was not released"
   kubectl -n $NS delete $KU $USERNAME --wait=false >/dev/null 2>&1
+  if [ "$ABSENT" = 1 ]; then
+    OLDPW=$(rot_pw); NEWPW=$(openssl rand -hex 16)
+    rid=$(REALM=master api GET "/users?username=$ROTUSER&exact=true" | jq -r '.[0].id // empty')
+    echo "AFTER: out-of-band reset of $ROTUSER: HTTP $(REALM=master api PUT "/users/$rid/reset-password" -d "$(jq -cn --arg v "$NEWPW" '{type:"password",value:$v,temporary:false}')" -o /dev/null -w '%{http_code}')"
+    [ "$(dgrant $ROTUSER "$NEWPW")" = 200 ] && [ "$(dgrant $ROTUSER "$OLDPW")" != 200 ] && ok "AFTER: only the out-of-band password logs in" || bad "AFTER: the reset precondition is not met"
+    kubectl -n $NS patch $KU $ROTUSER --type merge -p '{"spec":{"firstName":"after"}}' >/dev/null
+    back() { [ "$(dgrant $ROTUSER "$OLDPW")" = 200 ]; }
+    until_cmd 120 10 back && ok "AFTER: $ROTUSER, created on the old chart without applyOn, still has its password re-applied by an update (absent means always)" || bad "AFTER: the CR's password was not re-applied by the update within 20 min"
+    kubectl -n $NS get $KU $ROTUSER -o jsonpath='{.spec.credentials[0]}' | jq -e 'has("applyOn") | not' >/dev/null && ok "AFTER: no applyOn was written into the existing user" || bad "AFTER: an applyOn appeared in the existing user"
+    kubectl -n $NS delete $KU $ROTUSER --wait=false >/dev/null 2>&1; kubectl -n $NS delete secret rr-rot-pw >/dev/null 2>&1
+  fi
   api DELETE "/roles/$MISSING" -o /dev/null
 fi
 echo "UPGRADE-RR $PHASE FAILS=$FAILS"
