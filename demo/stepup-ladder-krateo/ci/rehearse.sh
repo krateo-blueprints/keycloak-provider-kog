@@ -202,7 +202,7 @@ if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   # Evidence for the snowplow team, printed and never a failure: every WARN/ERROR line up to and including prewarm.phase1.readiness_exit
   # (or the last 50 if it never appears), and one READINESS_EXIT line per pod.
   sp_evidence() { # $1 label (stock|local), $2 pod
-    local L W O
+    local L W O O2
     L=$(kc -n krateo-system logs "$2" 2>&1 || true)
     W=$(echo "$L" | grep -E '"level":"(WARN|ERROR)"' || true)
     echo "--- snowplow $1 pod $2: WARN/ERROR lines up to and including prewarm.phase1.readiness_exit"
@@ -212,6 +212,8 @@ if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
     else
       echo "prewarm.phase1.readiness_exit never appears; the last 50 WARN/ERROR lines:"; echo "$W" | tail -50; O=absent
     fi
+    O2=$(echo "$L" | grep -m1 'phase1.seed.sync_incomplete' || true)
+    if [ -n "$O2" ]; then echo "SYNC_INCOMPLETE $1 $O2" | tee -a $OUT/versions.txt; else echo "SYNC_INCOMPLETE $1 absent (no phase1.seed.sync_incomplete line in the $1 pod's log)" | tee -a $OUT/versions.txt; fi
     echo "READINESS_EXIT $1 outcome=${O:-unknown}" | tee -a $OUT/versions.txt
     case "${O:-unknown}" in latch|none-configured) ;; *) echo "FINDING (snowplow): the $1 pod's prewarm.phase1.readiness_exit outcome is ${O:-unknown}, not latch or none-configured" ;; esac
   }
