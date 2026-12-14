@@ -231,7 +231,8 @@ spec:
   (a `KeycloakUser` applied in the same `kubectl apply` is enough).
 - **A role that does not exist in the realm** keeps the CR not Ready and `status.reason` names it
   (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted. The reason is composed by the
-  **observe** alone, from the CR's own `spec.roles` and the realm's roles, so it is the same on every reconcile and is `""` once nothing
+  **observe** alone, from the CR's own `spec.roles` and one `GET /roles/<name>` per declared role (200 present, 404 missing; no listing of the realm's
+  roles and no page cap; any other status makes the reason say the lookup failed and name the status, never "not found"), so it is the same on every reconcile and is `""` once nothing
   is missing. It is not a raised error: snowplow withholds the value of a jq error, so a raised message never reaches the CR.
 - **The observe reads its own CR.** rest-dynamic-controller hands an `observeApiRef` RESTAction only the CR's name, namespace, uid and
   identifiers, never its spec, and `spec.roles` is an array that cannot be an identifier. The observe therefore `get`s the CR through the
