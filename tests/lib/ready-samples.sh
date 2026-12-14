@@ -8,13 +8,14 @@
 #     no get/findby verb, "Successfully requested creation of external resource" (rest-dynamic-controller marks that CR Available right
 #     after the one delegated invocation: the same set-Available-before-observe), for that CR whose timestamp is within RS_WINDOW seconds
 #     of the Ready condition's lastTransitionTime (one reconcile).
-# Such a sample prints "KNOWN-FAIL (oasgen#1282): ..." with the matching log line, is counted in RS_KNOWN, and is not a failure. When the
+# Such a sample prints "KNOWN-FAIL (oasgen#1282): ..." with the matching log line, is counted in RS_KNOWN, and is not a failure. A match on a
+# CREATION line is its own class, known-fail-create-available (RS_KNOWN_CREATE): the create branch, not the update branch oasgen#1282 names. When the
 # evidence cannot separate it (no matching log line, another reason) it is a FAIL. A run with Ready=True samples zero can be sampling luck,
 # so it is reported as "XPASS-CANDIDATE" and NOT counted: it only becomes proof if no sample shows the window across several runs.
 #
 # Caller defines: RS_K (a command name that runs kubectl against the right cluster), RS_NS, RS_KIND (resource), RS_CTRL (controller
 # deployment name). Optional: RS_WINDOW (default 15). Counters: RS_TOTAL RS_TRUE RS_KNOWN RS_FAIL.
-RS_TOTAL=0; RS_TRUE=0; RS_KNOWN=0; RS_FAIL=0
+RS_TOTAL=0; RS_TRUE=0; RS_KNOWN=0; RS_KNOWN_CREATE=0; RS_FAIL=0
 rs_sample() { # rs_sample CRNAME TAG N
   local cr=$1 tag=$2 n=$3 j line st rr msg ltt gen og sr cls ctl t_ltt t_upd upd best
   j=$($RS_K -n "$RS_NS" get "$RS_KIND" "$cr" -o json) || { echo "READY-SAMPLE $tag read $n: cannot read $cr"; RS_FAIL=$((RS_FAIL+1)); return 1; }
@@ -37,7 +38,15 @@ rs_sample() { # rs_sample CRNAME TAG N
         t_upd=$(echo "\"$u\"" | jq -r 'sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // empty')
         [ -n "$t_ltt" ] && [ -n "$t_upd" ] && [ $(( t_ltt - t_upd < 0 ? t_upd - t_ltt : t_ltt - t_upd )) -le "${RS_WINDOW:-15}" ] && best=$uline
       done <<< "$upd"
-      if [ -n "$best" ]; then cls=KNOWN; ctl="controller log: ${best#* } for $cr at ${best%% *} (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1)); fi
+      if [ -n "$best" ]; then
+        ctl="controller log: ${best#* } for $cr at ${best%% *} (Ready lastTransitionTime $ltt)"
+        # oasgen#1282 is the delegated UPDATE branch. A creation line is the same class at a different site (the create branch), so it
+        # has its own class and is not filed under #1282: oasgen's fix targets the update branch only.
+        case $best in
+          *"requested creation"*) cls=KNOWNCREATE; RS_KNOWN_CREATE=$((RS_KNOWN_CREATE+1)) ;;
+          *) cls=KNOWN; RS_KNOWN=$((RS_KNOWN+1)) ;;
+        esac
+      fi
       if [ -z "$best" ]; then ctl="no write line for $cr within ${RS_WINDOW:-15}s of $ltt in the log of deploy/$RS_CTRL ($(echo "$upd" | grep -c .) candidate write line(s) in the last 30m: $(echo "$upd" | tr '\n' ';' | cut -c1-400))"; fi
     fi
     [ "$cls" = FAIL ] && RS_FAIL=$((RS_FAIL+1))
@@ -45,13 +54,16 @@ rs_sample() { # rs_sample CRNAME TAG N
   line="READY-SAMPLE $tag read $n ($(date -u +%H:%M:%SZ)): ready=$st readyReason=$rr lastTransitionTime=$ltt generation=$gen observedGeneration=$og message='$msg' statusReason='$sr'"
   case $cls in
     ok) echo "$line class=ok" ;;
-    KNOWN) echo "KNOWN-FAIL (oasgen#1282): $line"; echo "    $ctl" ;;
+    KNOWN) echo "KNOWN-FAIL (oasgen#1282): $line class=known-fail-oasgen1282"; echo "    $ctl" ;;
+    KNOWNCREATE) echo "KNOWN-FAIL (create-available): $line class=known-fail-create-available"
+                 echo "    Ready=True/Available asserted after a delegated create, before the first observe (same class as oasgen#1282, create branch; pending oasgen confirmation)"
+                 echo "    $ctl" ;;
     FAIL) echo "$line class=FAIL (Ready=True with a non-empty status.reason and no write in the controller log within ${RS_WINDOW:-15}s)"; [ -n "$ctl" ] && echo "    $ctl" ;;
   esac
   [ "$cls" != FAIL ]
 }
 rs_summary() { # rs_summary TAG
-  echo "READY-SAMPLES $1 total=$RS_TOTAL ready_true=$RS_TRUE known_fail_oasgen1282=$RS_KNOWN fail=$RS_FAIL"
+  echo "READY-SAMPLES $1 total=$RS_TOTAL ready_true=$RS_TRUE known_fail_oasgen1282=$RS_KNOWN known_fail_create_available=$RS_KNOWN_CREATE fail=$RS_FAIL"
   [ "$RS_TRUE" = 0 ] && echo "XPASS-CANDIDATE $1: no Ready=True sample in $RS_TOTAL reads; not proof that oasgen#1282 is fixed (the window is short), not counted"
   return 0
 }

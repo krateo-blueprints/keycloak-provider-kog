@@ -193,5 +193,7 @@ else
   fi
   api DELETE "/roles/$MISSING" -o /dev/null
 fi
+# The mapping controller's log, so the attribution of any Ready sample can be checked from data.
+if [ -n "${OUT:-}" ]; then kubectl -n $NS logs "deploy/$RELEASE-userrealmrolemapping-controller" --tail=-1 > "$OUT/realmroles-controller-$PHASE.log" 2>&1; echo "controller log saved: $OUT/realmroles-controller-$PHASE.log ($(wc -l < "$OUT/realmroles-controller-$PHASE.log") lines)"; fi
 echo "UPGRADE-RR $PHASE FAILS=$FAILS"
 exit $FAILS

@@ -26,7 +26,8 @@ CR_STATUS=True; CR_SR=""; run; t "Ready=True with an empty status.reason -> not 
 # The shape seen in the 0.20.2 upgrade arm: the mapping's FIRST write after creation. Ready=True/Available, empty message, stamped in the same
 # second as the delegated creation's log line, then False five seconds later.
 LOG_MSG='Successfully requested creation of external resource'; LOG_TS='2026-12-14T22:19:54.311Z'; CR_STATUS=True; CR_REASON=Available; CR_LTT=2026-12-14T22:19:54Z; CR_SR="realm role(s) not found in realm r: x"
-run; t "Ready=True/Available in the second of the creation write line -> KNOWN" "$RS_KNOWN/$RS_FAIL" "1/0"
-out=$(rs_sample cr1 t 1); case $out in *"controller log: Successfully requested creation of external resource for cr1 at 2026-12-14T22:19:54.311Z"*) r=0 ;; *) r=1 ;; esac; t "the matching creation line is printed" "$r" 0
+run; t "Ready=True/Available in the second of the creation write line -> known-fail-create-available, NOT oasgen1282" "$RS_KNOWN/$RS_KNOWN_CREATE/$RS_FAIL" "0/1/0"
+out=$(rs_sample cr1 t 1); case $out in *"controller log: Successfully requested creation of external resource for cr1 at 2026-12-14T22:19:54.311Z"*"known-fail-create-available"*|*"known-fail-create-available"*"controller log: Successfully requested creation of external resource for cr1 at 2026-12-14T22:19:54.311Z"*) r=0 ;; *) r=1 ;; esac; t "the matching creation line and the create class are printed" "$r" 0
+case $out in *"oasgen#1282): "*) r=1 ;; *) r=0 ;; esac; t "...and it is not labelled oasgen#1282" "$r" 0
 LOG_TS=''; out=$(rs_sample cr1 t 1); case $out in *"no write line for cr1"*"0 candidate"*) r=0 ;; *) r=1 ;; esac; t "no write line at all -> FAIL with the candidates printed (none)" "$r" 0
 exit $FAILS
