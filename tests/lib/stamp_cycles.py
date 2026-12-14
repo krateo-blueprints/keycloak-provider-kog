@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Deterministic check for oasgen#1282, per update cycle, from the controller log and sampled Ready lastTransitionTime values.
+"""Deterministic per-cycle check for oasgen#1282, from the controller log and sampled Ready conditions.
 
-unstructured-runtime's condition.Upsert keeps lastTransitionTime only while Status is unchanged. For a CR whose upToDateExpr stays false
-(Ready must be False), each update cycle is: "Successfully requested update of external resource" (rest-dynamic-controller sets Available,
-Ready=True), then "Post-write confirmation ..." (the observe sets Ready=False again). So, sampled AFTER the confirmation:
-  stamp == the confirmation's timestamp truncated to seconds -> Ready was not False between the update and the confirmation: known-fail-oasgen1282
-  stamp older than the update (by whole seconds)             -> Ready never left False in this cycle: closed
-  anything else                                              -> ambiguous (reported, not counted as either)
-No update line for the CR at all prints "no cycle observed" and counts nothing.
+unstructured-runtime keeps a condition's lastTransitionTime only while Status is unchanged (RFC3339, whole seconds, truncated; written just
+AFTER the log line). For a CR whose upToDateExpr stays false (Ready must be False) each update cycle is: "Successfully requested update of
+external resource" (rest-dynamic-controller sets Available), then "Post-write confirmation ..." (the observe sets Ready=False again).
 
-usage: stamp_cycles.py CR LOGFILE SAMPLESFILE     (SAMPLESFILE lines: "<ISO sample time> <Ready lastTransitionTime>")
-Prints one STAMP-CYCLE line per cycle, then STAMP-CYCLES total=N known_fail_oasgen1282=K closed=C ambiguous=A, and an XPASS line when K == 0 and C >= 1.
-Exit status is always 0 for a classified run: the known-fail is tolerated by design; a malformed input exits 2."""
-import json, sys
+Only cycles that went INTO the update with Ready already False are judged: the first update after the CR's creation is excluded outright,
+and every later cycle needs a Ready sample with status False taken after the previous confirmation and before this update's log line (its
+lastTransitionTime is the "before" stamp; the latest such sample is used). With the first sample taken after this cycle's confirmation
+(its stamp is the "post" stamp), at second granularity:
+  floor(confirm) <= post <= floor(confirm) + 1 s   -> known-fail-oasgen1282  (Ready left False between the update and the confirmation)
+  post == before (both are condition stamps)       -> closed                  (Ready never left False: either legitimate fix)
+  anything else                                    -> unexplained             (FAIL, all three timestamps printed)
+A cycle without a qualifying before-sample, a confirmation or a post sample is "unjudged" and does not count.
+
+FAIL (exit 1) when: the log is missing or holds no line for the CR (the path is printed); no cycle was judged ("no cycle observed: the
+instrument saw nothing"); any cycle is unexplained; or, unless STAMP_EXPECT=fixed, no judged cycle is known-fail (the positive control on
+a controller that has the defect; with STAMP_EXPECT=fixed, K == 0 with at least one closed cycle prints the XPASS line instead).
+
+usage: stamp_cycles.py CR LOGFILE SAMPLESFILE        (SAMPLESFILE lines: "<ISO sample time> <Ready status> <Ready lastTransitionTime>")"""
+import json, os, sys
 from datetime import datetime, timezone
 
 UPDATE = "Successfully requested update of external resource"
@@ -20,14 +27,13 @@ CONFIRM = "Post-write confirmation"
 
 
 def ts(s):
-    s = s.strip()
-    base, _, frac = s.rstrip("Z").partition(".")
+    base, _, frac = s.strip().rstrip("Z").partition(".")
     d = datetime.strptime(base, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
     return d.timestamp() + (float("0." + frac) if frac else 0.0)
 
 
 def sec(s):
-    return int(ts(s))  # whole seconds, as the condition's stamp has
+    return int(ts(s))
 
 
 def events(path, cr):
@@ -37,70 +43,100 @@ def events(path, cr):
             d = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(d, dict) or d.get("name") != cr:
-            continue
-        m = d.get("msg", "")
-        if m == UPDATE:
-            out.append(("update", d["timestamp"]))
-        elif m.startswith(CONFIRM):
-            out.append(("confirm", d["timestamp"]))
+        if isinstance(d, dict) and d.get("name") == cr:
+            out.append(("line", d["timestamp"]))
+            m = d.get("msg", "")
+            if m == UPDATE:
+                out.append(("update", d["timestamp"]))
+            elif m.startswith(CONFIRM):
+                out.append(("confirm", d["timestamp"]))
     return sorted(out, key=lambda e: ts(e[1]))
 
 
-def classify(cr, logpath, samplespath):
+def judge(cr, logpath, samplespath):
+    """Returns (cycles, nlines): cycles are (update, confirm, before, post, class)."""
     samples = []
     for line in open(samplespath):
         p = line.split()
-        if len(p) == 2 and p[1] != "-":
-            samples.append((ts(p[0]), p[1]))
+        if len(p) == 3 and p[2] != "-":
+            samples.append((ts(p[0]), p[1], p[2]))
     ev = events(logpath, cr)
+    nlines = sum(1 for k, _ in ev if k == "line")
+    ups = [t for k, t in ev if k == "update"]
+    confs = [t for k, t in ev if k == "confirm"]
     cycles = []
-    for i, (k, t) in enumerate(ev):
-        if k != "update":
+    for i, u in enumerate(ups):
+        if i == 0:
+            cycles.append((u, "-", "-", "-", "unjudged: first cycle after the CR's creation"))
             continue
-        conf = next((t2 for k2, t2 in ev[i + 1:] if k2 == "confirm"), None)
-        nxt = next((t2 for k2, t2 in ev[i + 1:] if k2 == "update"), None)
-        if conf is None or (nxt is not None and ts(nxt) < ts(conf)):
-            cycles.append((t, None, None, "no-confirm"))
+        conf = next((c for c in confs if ts(c) > ts(u) and (i + 1 >= len(ups) or ts(c) < ts(ups[i + 1]))), None)
+        if conf is None:
+            cycles.append((u, "-", "-", "-", "unjudged: no confirmation for this update"))
             continue
-        after = [s for s in samples if s[0] > ts(conf)]
-        if not after:
-            cycles.append((t, conf, None, "no-sample"))
+        prev = max((c for c in confs if ts(c) < ts(u)), key=ts, default=None)
+        bef = [s for s in samples if prev is not None and ts(prev) < s[0] < ts(u) and s[1] == "False"]
+        if not bef:
+            cycles.append((u, conf, "-", "-", "unjudged: no False sample before the update"))
             continue
-        ltt = after[0][1]
-        if sec(ltt) == sec(conf):
+        before = max(bef)[2]
+        post = next((s[2] for s in sorted(samples) if s[0] > ts(conf)), None)
+        if post is None:
+            cycles.append((u, conf, before, "-", "unjudged: no sample after the confirmation"))
+            continue
+        if sec(conf) <= sec(post) <= sec(conf) + 1:
             c = "known-fail-oasgen1282"
-        elif sec(ltt) < sec(t):
+        elif sec(post) == sec(before) and post == before:
             c = "closed"
         else:
-            c = "ambiguous"
-        cycles.append((t, conf, ltt, c))
-    return cycles
+            c = "unexplained"
+        cycles.append((u, conf, before, post, c))
+    return cycles, nlines
 
 
 def main(argv):
     if len(argv) != 4:
-        print(__doc__.split("usage:")[1].splitlines()[0], file=sys.stderr)
+        print("usage: stamp_cycles.py CR LOGFILE SAMPLESFILE", file=sys.stderr)
         return 2
     cr, logpath, samplespath = argv[1:]
+    for p in (logpath, samplespath):
+        if not os.path.isfile(p):
+            print(f"STAMP-CYCLES FAIL: file missing: {p}")
+            return 1
     try:
-        cycles = classify(cr, logpath, samplespath)
+        cycles, nlines = judge(cr, logpath, samplespath)
     except (OSError, ValueError, KeyError) as e:
-        print(f"STAMP-CYCLES malformed input: {e}", file=sys.stderr)
-        return 2
-    if not cycles:
-        print(f"STAMP-CYCLES {cr}: no cycle observed (no update line in the log); nothing counted")
-        return 0
-    n = {"known-fail-oasgen1282": 0, "closed": 0, "ambiguous": 0}
-    for u, c, l, cls in cycles:
-        print(f"STAMP-CYCLE update={u} confirm={c or '-'} ready_ltt={l or '-'} class={cls}")
+        print(f"STAMP-CYCLES FAIL: malformed input: {e}")
+        return 1
+    print(f"STAMP-CYCLES read {logpath}: {nlines} log line(s) for {cr}; samples {samplespath}")
+    if nlines == 0:
+        print(f"STAMP-CYCLES FAIL: the controller log has no line for {cr}: the instrument saw nothing")
+        return 1
+    n = {"known-fail-oasgen1282": 0, "closed": 0, "unexplained": 0}
+    for u, c, b, p, cls in cycles:
         if cls in n:
             n[cls] += 1
+            print(f"STAMP-CYCLE update={u} confirm={c} before_ltt={b} post_ltt={p} class={cls}")
+            if cls == "unexplained":
+                print(f"STAMP-CYCLE unexplained stamp: confirm={c} before={b} post={p}")
+        else:
+            print(f"STAMP-CYCLE update={u} {cls}")
     total = sum(n.values())
-    print(f"STAMP-CYCLES total={total} known_fail_oasgen1282={n['known-fail-oasgen1282']} closed={n['closed']} ambiguous={n['ambiguous']}")
-    if n["known-fail-oasgen1282"] == 0 and n["closed"] >= 1:
-        print("XPASS (oasgen#1282): no cycle opened the window; make this required once the oasgen fix is pinned")
-    return 0
+    print(f"STAMP-CYCLES total={total} known_fail_oasgen1282={n['known-fail-oasgen1282']} closed={n['closed']} unexplained={n['unexplained']}")
+    rc = 0
+    if total == 0:
+        print("STAMP-CYCLES FAIL: no cycle observed: the instrument saw nothing")
+        rc = 1
+    if n["unexplained"]:
+        print("STAMP-CYCLES FAIL: unexplained stamp")
+        rc = 1
+    if total and n["known-fail-oasgen1282"] == 0:
+        if os.environ.get("STAMP_EXPECT") == "fixed":
+            if n["closed"] >= 1:
+                print("XPASS (oasgen#1282): no cycle opened the window; make this required once the oasgen fix is pinned")
+        else:
+            print("STAMP-CYCLES FAIL: no cycle showed the oasgen#1282 window on a controller expected to have it (positive control); if oasgen is fixed, set STAMP_EXPECT=fixed")
+            rc = 1
+    return rc
 
 
 if __name__ == "__main__":
