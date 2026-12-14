@@ -242,6 +242,8 @@ spec:
   (`keycloakuserrealmrolemappings-<resourceGroup>-v1alpha1`), not to the shared group. It is cluster-wide because the CR may live in any
   namespace. Without the grant `status.reason` is `cannot read the resource itself, so the declared roles are unknown: <the failure, e.g. 403 Forbidden>`
   and the CR is not Ready; nothing is guessed. If you run with `executionIdentity.enabled: false`, supply an equivalent grant yourself.
+- **A failed write surfaces.** The apply's role-mapping `POST` and `DELETE` do not tolerate failure: a 403 or 500 fails the update and the CR
+  shows `Synced=False` with the status. They are still sent when another declared role is missing, so the roles that exist are granted.
 - **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the
   user's mappings and holds the finalizer until none is left. The user itself is never touched.
 

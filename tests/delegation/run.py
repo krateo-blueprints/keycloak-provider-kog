@@ -926,8 +926,12 @@ check("apply: ONE GET per declared role (unique, url-encoded); a missing one (40
       items == [{"realm": "master", "n": "a b"}, {"realm": "master", "n": "admin"}]
       and [jq(unwrap(UA["available"]["path"]), i) for i in items] == ["/admin/realms/master/roles/a%20b", "/admin/realms/master/roles/admin"]
       and UA["available"].get("continueOnError") is True)
-check("apply: add and remove are sent even when a role lookup failed (snowplow blocks a write behind a failed read unless it sets continueOnError)",
-      UA["add"].get("continueOnError") is True and UA["remove"].get("continueOnError") is True)
+check("apply: a write's OWN failure must surface: add and remove carry no continueOnError (snowplow would record it under errorKey and still answer 200)",
+      not UA["add"].get("continueOnError") and not UA["remove"].get("continueOnError") and "errorKey" not in UA["add"] and "errorKey" not in UA["remove"])
+check("apply: the writes still run when a declared role is missing: add depends on `mapping`, a read that tolerates nothing it does not need, "
+      "never on `available` (whose 404 is an answer); remove depends on add",
+      UA["add"]["dependsOn"]["name"] == "mapping" and UA["remove"]["dependsOn"]["name"] == "add"
+      and not UA["mapping"].get("continueOnError") and UA["available"].get("continueOnError") is True)
 base1 = dict(user=UF["user"], dr=UF["dr"], available=rolecheck_for(["admin"]))
 check("add with only the existing declared role answered (one object, not a list): the missing one is skipped",
       jq(UA["add"]["dependsOn"]["iterator"], ux(spec=dict(USPEC, roles=["admin", "no-such-role"]), mapping=UF["mapping_default_only"], **base1))[0]["roles"] == [{"id": "r-admin", "name": "admin"}])

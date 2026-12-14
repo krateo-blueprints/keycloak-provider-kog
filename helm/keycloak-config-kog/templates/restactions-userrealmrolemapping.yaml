@@ -180,6 +180,12 @@ spec:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+    # THE WRITES CARRY NO continueOnError, on purpose: with it snowplow records a write's own failure (a 403 or 500 on the POST or DELETE)
+    # under errorKey and still answers 200, rest-dynamic-controller only warns, and the CR would read as updated while the observe shows drift
+    # with an empty reason. Without it the failed write fails the stage, the update fails, and Synced=False names the status. A write is
+    # sent only when the stage it dependsOn succeeded (snowplow dependent_write.go); `add` depends on `mapping`, a READ that does not fail
+    # when a declared role is missing (that 404 belongs to `available`, and a failed read does not block a later read), so the roles that do
+    # exist are still granted. `remove` depends on `add`.
     # Missing = declared, existing in the realm, and not held. Only names that exist can be sent; an unknown name is left out
     # here and named by the filter.
     - name: add
@@ -203,8 +209,6 @@ spec:
         - "Content-Type: application/json"
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
       payload: '${ .roles }'
-      continueOnError: true
-      errorKey: addError
     # Extra = held, not declared, and not the realm's default role.
     - name: remove
       dependsOn:
@@ -227,8 +231,6 @@ spec:
         - "Content-Type: application/json"
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
       payload: '${ .roles }'
-      continueOnError: true
-      errorKey: removeError
   filter: '{}'
 ---
 apiVersion: templates.krateo.io/v1
