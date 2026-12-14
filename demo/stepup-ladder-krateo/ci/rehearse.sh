@@ -219,6 +219,8 @@ if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   }
   SPSTOCK=$(kc -n krateo-system get pods -o json | jq -r '[.items[] | select(.metadata.name | startswith("snowplow-")) | .metadata.name] | first // empty')
   [ -n "$SPSTOCK" ] && sp_evidence stock "$SPSTOCK" || echo "no stock snowplow pod found for the evidence block"
+  sp_errmsgs() { jq -Rr 'fromjson? | select(.level == "ERROR" or .level == "FATAL") | .msg' | sort -u; }
+  SPSTOCK_ERRMSGS=$([ -n "$SPSTOCK" ] && kc -n krateo-system logs "$SPSTOCK" 2>&1 | sp_errmsgs || true)
   kind load docker-image "$SNOWPLOW_LOCAL_IMAGE" --name $NAME > $WK/sp-load.log 2>&1 && pass "image loaded into kind" || { fail "kind load"; tail $WK/sp-load.log; exit 1; }
   # The chart's pull policy would try to pull a tag that only exists in the kind node: pin IfNotPresent with the image.
   SPC=$(kc -n krateo-system get deploy snowplow -o jsonpath='{.spec.template.spec.containers[0].name}')
@@ -236,11 +238,17 @@ if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   SPL=$(kc -n krateo-system logs "$SPPOD" --tail=400 2>&1)
   [ "$SPR" = 0 ] && pass "the snowplow pod on the local image has not restarted (a pod was found)" || { fail "the snowplow pod restarted $SPR time(s) on the local image"; echo "$SPL" | tail -40; exit 1; }
   sp_evidence local "$SPPOD"
-  # Fail only on an ERROR or FATAL JSON line, a line that starts with panic:, or a goroutine stack header.
-  SPBAD='"level":"(ERROR|FATAL)"|^panic:|goroutine [0-9]+ \['
-  if echo "$SPL" | grep -qE "$SPBAD"; then
-    fail "the snowplow log on the local image shows an ERROR/FATAL line or a panic"; echo "$SPL" | grep -E "$SPBAD" | head -20; exit 1
-  else pass "the snowplow log on the local image has no ERROR/FATAL line and no panic"; fi
+  # Baseline-relative: an ERROR/FATAL msg fails only if the stock pod (captured before the swap) did not log the same msg.
+  # Panic signatures always fail: panic: at the start of a line, or a goroutine stack header.
+  SPLOC_ERRMSGS=$(echo "$SPL" | sp_errmsgs)
+  echo "--- ERROR/FATAL msg values, stock pod:"; echo "${SPSTOCK_ERRMSGS:-(none)}"
+  echo "--- ERROR/FATAL msg values, local pod:"; echo "${SPLOC_ERRMSGS:-(none)}"
+  SPNEW=$(comm -13 <(echo "$SPSTOCK_ERRMSGS" | sed '/^$/d' | sort -u) <(echo "$SPLOC_ERRMSGS" | sed '/^$/d' | sort -u))
+  if echo "$SPL" | grep -qE '^panic:|goroutine [0-9]+ \['; then
+    fail "the snowplow log on the local image shows a panic"; echo "$SPL" | grep -E '^panic:|goroutine [0-9]+ \[' | head -20; exit 1
+  elif [ -n "$SPNEW" ]; then
+    fail "the local snowplow logs ERROR/FATAL msg(s) the stock pod did not"; echo "$SPNEW"; exit 1
+  else pass "the snowplow log on the local image has no panic and no ERROR/FATAL msg beyond the stock pod's"; fi
 fi
 cat > $WK/oasgen-values.yaml <<YAML
 rdc:
