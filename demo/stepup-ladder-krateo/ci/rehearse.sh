@@ -250,6 +250,8 @@ kc -n krateo-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.sta
 export KUBECONFIG=$KCFG KEYCLOAK_URL=$KC_PUBLIC_URL KC_INTERNAL_URL=$KC_URL
 if [ -n "${UPGRADE_FROM:-}" ]; then
   exec > >(tee -a $OUT/upgrade.log) 2>&1
+  # Installed from a chart that already writes status.subFlow as a boolean (an XNS_UPGRADE or UPGRADE_PROBE arm): no string-to-boolean move to prove.
+  BOOLEAN_ALREADY=${XNS_UPGRADE:-${UPGRADE_PROBE:-}}
   step "UPGRADE $UPGRADE_FROM -> $KOGV: ${UPGRADE_DEMO:-the demo as it was before this change}, applied on $UPGRADE_FROM"
   BINDING=keycloakclientflowbinding.keycloak.ogen.krateo.io/stepup-test-browser
   if [ "${UPGRADE_DEMO:-}" = current ]; then
@@ -279,7 +281,7 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   # XNS_UPGRADE (installed from 0.20.1, which already writes status.subFlow as a boolean): there is no string-to-boolean move to prove, so
   # the requirement is a boolean on every execution, before and after.
   if echo "$SFB" | grep -Eq 'subflow=[1-9]' && echo "$SFB" | grep -Eq 'plain=[1-9]' \
-     && { [ -n "${XNS_UPGRADE:-}" ] && echo "$SFB" | grep -q 'status_string=0' && echo "$SFB" | grep -q 'status_absent=0' || echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; }; then
+     && { [ -n "${BOOLEAN_ALREADY:-}" ] && echo "$SFB" | grep -q 'status_string=0' && echo "$SFB" | grep -q 'status_absent=0' || echo "$SFB" | grep -q 'status_string=0 status_boolean=0'; }; then
     echo "UPGRADE PASS before the upgrade there are subflow and plain executions and none stores status.subFlow ($SFB)"
   else echo "UPGRADE FAIL before the upgrade status.subFlow is stored (string or boolean) or a kind of execution is missing: $SFB"; FAILS=$((FAILS+1)); fi
   step "snapshot (hack/check-version-move.sh --snapshot)"
@@ -288,6 +290,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   SNAP=$WK/snap.json
   "$VM" --context $CTXN --kubeconfig "$KCFG" --snapshot $SNAP --namespace krateo-system 2>&1 | tee $OUT/upgrade-snapshot.log
   [ "${PIPESTATUS[0]}" = 0 ] && pass "snapshot recorded" || { fail "snapshot"; exit 1; }
+  if [ -n "${UPGRADE_PROBE:-}" ]; then
+    step "KeycloakUserRealmRoleMapping on the OLD chart $UPGRADE_FROM (ci/realmroles-upgrade.sh PHASE=pre)"
+    PHASE=pre "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles pre-upgrade" || fail "realmroles pre-upgrade"
+  fi
   step "helm upgrade keycloak-config-kog $UPGRADE_FROM -> $KOGV (no --reuse-values)"
   hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
     --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k2.log 2>&1 \
@@ -307,7 +313,7 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   SFA=$(grep '^SUBFLOW-SUMMARY' $OUT/subflow-after.txt)
   # XNS_UPGRADE: the chart before and after write the same boolean, so the objects need not be rewritten (resourceVersions may stay).
   if echo "$SFA" | grep -q 'status_string=0' && echo "$SFA" | grep -q 'status_absent=0' && echo "$SFA" | grep -q 'not_ready=0 stale_obsgen=0' \
-     && exec_subflow_booleans_settled && { [ -n "${XNS_UPGRADE:-}" ] || ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; }; then
+     && exec_subflow_booleans_settled && { [ -n "${BOOLEAN_ALREADY:-}" ] || ! diff <(grep -o 'rv=[0-9]*' $OUT/subflow-before.txt | sort) <(grep -o 'rv=[0-9]*' $OUT/subflow-after.txt | sort) >/dev/null; }; then
     echo "UPGRADE PASS after the upgrade every execution is Ready, observedGeneration is current, status.subFlow is a boolean equal to spec.subFlow, and the objects were written after the upgrade (resourceVersions moved): $SFA"
   else echo "UPGRADE FAIL after the upgrade: $SFA"; FAILS=$((FAILS+1)); fi
   waitfor 60 rd_status_fields_unresolved; RDBAD=$(rd_status_fields_unresolved) && echo "UPGRADE PASS every RestDefinition has StatusFieldsResolved=True (or no such condition) after the upgrade" \
@@ -339,6 +345,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     kc -n krateo-system wait --for=condition=Ready $t.keycloak.ogen.krateo.io -l app.kubernetes.io/part-of=stepup-ladder-krateo --timeout=300s >/dev/null 2>&1 \
       && echo "UPGRADE PASS $t still Ready after the upgrade" || { echo "UPGRADE FAIL $t not Ready after the upgrade"; FAILS=$((FAILS+1)); }
   done
+  if [ -n "${UPGRADE_PROBE:-}" ]; then
+    step "KeycloakUserRealmRoleMapping after the upgrade (ci/realmroles-upgrade.sh PHASE=post)"
+    PHASE=post "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles post-upgrade" || fail "realmroles post-upgrade"
+  fi
   if [ -n "${XNS_UPGRADE:-}" ]; then
     step "cross-namespace guard after the upgrade, snowplow NOT restarted (ci/binding-e2e.sh XNS_PHASE=post)"
     XNS_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"

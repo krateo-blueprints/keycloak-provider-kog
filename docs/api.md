@@ -231,17 +231,11 @@ spec:
   (a `KeycloakUser` applied in the same `kubectl apply` is enough).
 - **A role that does not exist in the realm** keeps the CR not Ready and `status.reason` names it
   (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted. The reason is composed by the
-  **observe** alone, from the CR's own `spec.roles` and one `GET /roles/<name>` per declared role (200 present, 404 missing; no listing of the realm's
+  **observe** alone, from the `spec.roles` in the observe's request extras and one `GET /roles/<name>` per declared role (200 present, 404 missing; no listing of the realm's
   roles and no page cap; any other status makes the reason say the lookup failed and name the status, never "not found"), so it is the same on every reconcile and is `""` once nothing
   is missing. It is not a raised error: snowplow withholds the value of a jq error, so a raised message never reaches the CR.
-- **The observe reads its own CR.** rest-dynamic-controller hands an `observeApiRef` RESTAction only the CR's name, namespace, uid and
-  identifiers, never its spec, and `spec.roles` is an array that cannot be an identifier. The observe therefore `get`s the CR through the
-  Kubernetes API as the controller's authn identity. The chart renders the grant (`templates/delegation-identity.yaml`, with
-  `executionIdentity` enabled): a ClusterRole `<namespace>-<release>-userrealmrolemapping-get-self` allowing only `get` on
-  `keycloakuserrealmrolemappings`, bound by a ClusterRoleBinding to only that controller's authn `User`
-  (`keycloakuserrealmrolemappings-<resourceGroup>-v1alpha1`), not to the shared group. It is cluster-wide because the CR may live in any
-  namespace. Without the grant `status.reason` is `cannot read the resource itself, so the declared roles are unknown: <the failure, e.g. 403 Forbidden>`
-  and the CR is not Ready; nothing is guessed. If you run with `executionIdentity.enabled: false`, supply an equivalent grant yourself.
+- **`status.reason` is the reliable signal.** While a declared role is missing, `Ready` can read `True` for a moment after each update, because
+  rest-dynamic-controller sets `Available` after a delegated update before the next observe (oasgen#1282); the next observe sets it back to `False`.
 - **A failed write surfaces.** The apply's role-mapping `POST` and `DELETE` do not tolerate failure: a 403 or 500 fails the update and the CR
   shows `Synced=False` with the status. They are still sent when another declared role is missing, so the roles that exist are granted.
 - **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the

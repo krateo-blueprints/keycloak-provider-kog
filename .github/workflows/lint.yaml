@@ -52,6 +52,9 @@ jobs:
           jq --version
           python3 tests/delegation/run.py
 
+      - name: Ready-sample classifier (tests/lib/test-ready-samples.sh)
+        run: bash tests/lib/test-ready-samples.sh
+
   # Gating. rest-dynamic-controller skips a declared status field the server does not return, silently:
   # no error, event or log. The OAS and the RestDefinition can agree and both be wrong about Keycloak.
   # This asks a real Keycloak (the version the chart targets) for every non-delegated kind's declared
