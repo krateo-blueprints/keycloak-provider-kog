@@ -4,14 +4,14 @@
 Snowplow RESTActions backing the KeycloakUserRealmRoleMapping RestDefinition (observeApiRef / createApiRef + updateApiRef /
 deleteApiRef - see rd-userrealmrolemapping.yaml).
 
-The EXACT set of realm roles one user holds as direct mappings. Request context (extras) from rest-dynamic-controller: the
-identifiers realm and username, and for create/update the whole `spec`. Extras seed the jq dict.
+The EXACT set of realm roles one user holds as direct mappings. Request context (extras) from rest-dynamic-controller, for the observe
+as for create/update: the identifiers realm and username, the CR's name and namespace, and the whole `spec` (buildExtras in
+rest-dynamic-controller, observeViaRestAction). Extras seed the jq dict, so a stage reads the declared roles as `.spec.roles`.
 
 Observe chain (each stage dependsOn the previous one so the order is fixed; user and dr run for every invocation):
   user      GET /users?username=<username>&exact=true -> the user (exact, case-insensitive match in jq)
   dr        GET /                                      -> the realm, for its DEFAULT role name
   mapping   GET /users/<id>/role-mappings/realm        -> direct realm-role mappings (RoleRepresentation[])
-  selfcr    GET this CR through the Kubernetes API     -> the declared roles (spec.roles); see below
   rolecheck GET /roles/<name> for EACH declared role   -> existence of each declared role (200 present, 404 missing)
 Only the DECLARED names are ever mapped; composite roles are never expanded.
 
@@ -20,14 +20,10 @@ any number of roles is read without a page cap. An iterated stage keeps its succ
 so the filter takes the roles that answered 200 as present, and the rest as unaccounted for: when every error is a 404 they are missing;
 when any error is another status the reason says the lookup failed and names that status, never "missing".
 
-THE OBSERVE READS ITS OWN CR. rest-dynamic-controller hands an observeApiRef RESTAction only the CR's name, namespace, uid and
-identifiers, never the spec, and spec.roles is an array that cannot be an identifier. To name a declared role that does not exist
-in the realm, the observe therefore reads the CR itself: the selfcr stage has no endpointRef, so snowplow calls the Kubernetes API
-as the calling controller's authn identity, which templates/delegation-identity.yaml grants `get` on this kind only. status.reason is
-composed HERE and nowhere else, from the CR's spec.roles and Keycloak, so it is the same on every observe: "realm role(s) not found
-in realm <realm>: <names>" while a declared role is missing, "" otherwise. When the CR cannot be read (RBAC, the API down) the reason
-says so and names the failure, and upToDateExpr keeps the CR not Ready; nothing is guessed. A raised jq error is not used for this:
-snowplow withholds the value of a jq error, so a raised message never reaches the CR (measured).
+status.reason is composed HERE and nowhere else, from the request extras' spec.roles and Keycloak, so it is the same on every observe:
+"realm role(s) not found in realm <realm>: <names>" while a declared role is missing, "" otherwise; upToDateExpr keeps the CR not Ready
+while it is not empty. A raised jq error is not used for this: snowplow withholds the value of a jq error, so a raised message never
+reaches the CR (measured).
 
 DEFAULT ROLE. Keycloak maps the realm's default role (default-roles-<realm>) directly onto every user. It is outside the managed
 set: never removed by the apply or the delete, and not compared by the observe, unless the CR declares it in roles. Removing it
@@ -78,21 +74,13 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
       continueOnError: true
       errorKey: mappingError
-    # No endpointRef: the Kubernetes API, as the controller's identity (get on this kind only, templates/delegation-identity.yaml).
-    - name: selfcr
-      dependsOn:
-        name: mapping
-        iterator: '[{ns: .namespace, n: .name}]'
-      path: '${ "/apis/{{ .Values.resourceGroup }}/v1/namespaces/" + .ns + "/{{ lower $kogRD.userrealmrolemapping.kind }}s/" + .n }'
-      continueOnError: true
-      errorKey: selfcrError
     # One GET per DECLARED role. A role that exists answers 200 with its representation; a missing one answers 404.
     - name: rolecheck
       dependsOn:
-        name: selfcr
+        name: mapping
         iterator: >-
           .realm as $realm
-          | [((.selfcr.spec.roles // []) | if type == "array" then unique else [] end)[] | {realm: $realm, n: .}]
+          | [((.spec.roles // []) | if type == "array" then unique else [] end)[] | {realm: $realm, n: .}]
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
@@ -104,20 +92,17 @@ spec:
     def aslist: if type == "array" then . elif type == "object" then [.] else [] end;
     def errs($k): (.[$k] // []) | aslist;
     def why($e): $e | map(if type == "object" then ([.code, .status, .reason, .message] | map(select(. != null and . != "") | tostring) | join(" ")) else tostring end) | join("; ");
-    def selfok: ((.selfcr | type) == "object") and ((.selfcr.spec.roles | type) == "array");
     if hard(.userError) or hard(.drError) or hard(.mappingError)
     then error("Keycloak lookup failed: the user's realm roles are unknown") else . end
     | .username as $u
     | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
     | {realm: .realm, username: $u} as $ids
     | (if (.dr | type) == "object" then (.dr.defaultRole.name // "") else "" end) as $d
-    | (if selfok then ((.selfcr.spec.roles // []) | unique) else [] end) as $want
+    | ((.spec.roles // []) | if type == "array" then unique else [] end) as $want
     | ([(.rolecheck // []) | aslist | .[] | objects | .name]) as $present
     | ($want - $present) as $unaccounted
     | ([errs("rolecheckError")[] | select((type != "object") or (.code != 404))]) as $other
-    | (if (selfok | not) then
-         "cannot read the resource itself, so the declared roles are unknown: \(if (errs("selfcrError") | length) > 0 then why(errs("selfcrError")) else "no resource was returned" end)"
-       elif ($unaccounted | length) == 0 then ""
+    | (if ($unaccounted | length) == 0 then ""
        elif ($other | length) > 0 then
          "cannot tell whether realm role(s) exist in realm \(.realm): \($unaccounted | join(", ")): the role lookup failed: \(why($other))"
        else "realm role(s) not found in realm \(.realm): \($unaccounted | join(", "))" end) as $reason
