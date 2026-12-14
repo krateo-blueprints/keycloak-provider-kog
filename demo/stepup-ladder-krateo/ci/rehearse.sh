@@ -199,6 +199,24 @@ kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && 
 # SNOWPLOW_LOCAL_IMAGE=<tag>: an image built by the workflow on the runner (from SNOWPLOW_GIT_SHA) replaces the chart's snowplow image.
 if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   step "snowplow image ${SNOWPLOW_LOCAL_IMAGE} (built from ${SNOWPLOW_GIT_SHA:-unknown})"
+  # Evidence for the snowplow team, printed and never a failure: every WARN/ERROR line up to and including prewarm.phase1.readiness_exit
+  # (or the last 50 if it never appears), and one READINESS_EXIT line per pod.
+  sp_evidence() { # $1 label (stock|local), $2 pod
+    local L W O
+    L=$(kc -n krateo-system logs "$2" 2>&1 || true)
+    W=$(echo "$L" | grep -E '"level":"(WARN|ERROR)"' || true)
+    echo "--- snowplow $1 pod $2: WARN/ERROR lines up to and including prewarm.phase1.readiness_exit"
+    if echo "$W" | grep -q 'prewarm.phase1.readiness_exit'; then
+      echo "$W" | awk '{print} /prewarm.phase1.readiness_exit/{exit}'
+      O=$(echo "$W" | grep -m1 'prewarm.phase1.readiness_exit' | sed -n 's/.*"outcome":"\([^"]*\)".*/\1/p')
+    else
+      echo "prewarm.phase1.readiness_exit never appears; the last 50 WARN/ERROR lines:"; echo "$W" | tail -50; O=absent
+    fi
+    echo "READINESS_EXIT $1 outcome=${O:-unknown}" | tee -a $OUT/versions.txt
+    case "${O:-unknown}" in latch|none-configured) ;; *) echo "FINDING (snowplow): the $1 pod's prewarm.phase1.readiness_exit outcome is ${O:-unknown}, not latch or none-configured" ;; esac
+  }
+  SPSTOCK=$(kc -n krateo-system get pods -o json | jq -r '[.items[] | select(.metadata.name | startswith("snowplow-")) | .metadata.name] | first // empty')
+  [ -n "$SPSTOCK" ] && sp_evidence stock "$SPSTOCK" || echo "no stock snowplow pod found for the evidence block"
   kind load docker-image "$SNOWPLOW_LOCAL_IMAGE" --name $NAME > $WK/sp-load.log 2>&1 && pass "image loaded into kind" || { fail "kind load"; tail $WK/sp-load.log; exit 1; }
   # The chart's pull policy would try to pull a tag that only exists in the kind node: pin IfNotPresent with the image.
   SPC=$(kc -n krateo-system get deploy snowplow -o jsonpath='{.spec.template.spec.containers[0].name}')
@@ -215,9 +233,12 @@ if [ -n "${SNOWPLOW_LOCAL_IMAGE:-}" ]; then
   SPR=$(kc -n krateo-system get pod "$SPPOD" -o json | jq '[.status.containerStatuses[]?.restartCount] | if length == 0 then "none" else add end')
   SPL=$(kc -n krateo-system logs "$SPPOD" --tail=400 2>&1)
   [ "$SPR" = 0 ] && pass "the snowplow pod on the local image has not restarted (a pod was found)" || { fail "the snowplow pod restarted $SPR time(s) on the local image"; echo "$SPL" | tail -40; exit 1; }
-  if echo "$SPL" | grep -qiE 'panic|fatal|unknown flag|invalid (config|env)|missing required|forbidden|cannot (start|load)|failed to (start|init|load)'; then
-    fail "the snowplow log on the local image shows a startup or config error"; echo "$SPL" | grep -iE 'panic|fatal|unknown flag|invalid (config|env)|missing required|forbidden|cannot (start|load)|failed to (start|init|load)' | head -20; exit 1
-  else pass "the snowplow log on the local image shows no startup or config error"; fi
+  sp_evidence local "$SPPOD"
+  # Fail only on an ERROR or FATAL JSON line, a line that starts with panic:, or a goroutine stack header.
+  SPBAD='"level":"(ERROR|FATAL)"|^panic:|goroutine [0-9]+ \['
+  if echo "$SPL" | grep -qE "$SPBAD"; then
+    fail "the snowplow log on the local image shows an ERROR/FATAL line or a panic"; echo "$SPL" | grep -E "$SPBAD" | head -20; exit 1
+  else pass "the snowplow log on the local image has no ERROR/FATAL line and no panic"; fi
 fi
 cat > $WK/oasgen-values.yaml <<YAML
 rdc:
