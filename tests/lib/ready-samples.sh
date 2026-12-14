@@ -4,8 +4,10 @@
 # A Ready=True sample is, by default, a FAIL. The one exception is the known rest-dynamic-controller behaviour oasgen#1282: after a
 # RESTAction-delegated update the controller sets Available BEFORE the next observe. That is told apart from anything else by evidence:
 #   - Ready=True with readyReason Available, AND
-#   - the controller log has a "Successfully requested update of external resource" line for that CR whose timestamp is within
-#     RS_WINDOW seconds of the Ready condition's lastTransitionTime (one reconcile).
+#   - the controller log has a "Successfully requested update of external resource" line, or, for the first write of a CR whose kind has
+#     no get/findby verb, "Successfully requested creation of external resource" (rest-dynamic-controller marks that CR Available right
+#     after the one delegated invocation: the same set-Available-before-observe), for that CR whose timestamp is within RS_WINDOW seconds
+#     of the Ready condition's lastTransitionTime (one reconcile).
 # Such a sample prints "KNOWN-FAIL (oasgen#1282): ..." with the matching log line, is counted in RS_KNOWN, and is not a failure. When the
 # evidence cannot separate it (no matching log line, another reason) it is a FAIL. A run with Ready=True samples zero can be sampling luck,
 # so it is reported as "XPASS-CANDIDATE" and NOT counted: it only becomes proof if no sample shows the window across several runs.
@@ -27,13 +29,16 @@ rs_sample() { # rs_sample CRNAME TAG N
     RS_TRUE=$((RS_TRUE+1)); cls=FAIL
     if [ "$rr" = Available ]; then
       t_ltt=$(echo "\"$ltt\"" | jq -r 'fromdateiso8601? // empty')
-      upd=$($RS_K -n "$RS_NS" logs "deploy/$RS_CTRL" --since=30m 2>/dev/null | jq -r --arg cr "$cr" 'select(type == "object" and .msg == "Successfully requested update of external resource" and .name == $cr) | .timestamp' 2>/dev/null)
+      upd=$($RS_K -n "$RS_NS" logs "deploy/$RS_CTRL" --since=30m 2>/dev/null | jq -r --arg cr "$cr" 'select(type == "object" and (.msg == "Successfully requested update of external resource" or .msg == "Successfully requested creation of external resource") and .name == $cr) | "\(.timestamp) \(.msg)"' 2>/dev/null)
       best=""
-      for u in $upd; do
+      while IFS= read -r uline; do
+        [ -n "$uline" ] || continue
+        u=${uline%% *}
         t_upd=$(echo "\"$u\"" | jq -r 'sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // empty')
-        [ -n "$t_ltt" ] && [ -n "$t_upd" ] && [ $(( t_ltt - t_upd < 0 ? t_upd - t_ltt : t_ltt - t_upd )) -le "${RS_WINDOW:-15}" ] && best=$u
-      done
-      if [ -n "$best" ]; then cls=KNOWN; ctl="controller log: update of $cr at $best (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1)); fi
+        [ -n "$t_ltt" ] && [ -n "$t_upd" ] && [ $(( t_ltt - t_upd < 0 ? t_upd - t_ltt : t_ltt - t_upd )) -le "${RS_WINDOW:-15}" ] && best=$uline
+      done <<< "$upd"
+      if [ -n "$best" ]; then cls=KNOWN; ctl="controller log: ${best#* } for $cr at ${best%% *} (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1)); fi
+      if [ -z "$best" ]; then ctl="no write line for $cr within ${RS_WINDOW:-15}s of $ltt in the log of deploy/$RS_CTRL ($(echo "$upd" | grep -c .) candidate write line(s) in the last 30m: $(echo "$upd" | tr '\n' ';' | cut -c1-400))"; fi
     fi
     [ "$cls" = FAIL ] && RS_FAIL=$((RS_FAIL+1))
   fi
@@ -41,7 +46,7 @@ rs_sample() { # rs_sample CRNAME TAG N
   case $cls in
     ok) echo "$line class=ok" ;;
     KNOWN) echo "KNOWN-FAIL (oasgen#1282): $line"; echo "    $ctl" ;;
-    FAIL) echo "$line class=FAIL (Ready=True with a non-empty status.reason and no update in the controller log within ${RS_WINDOW:-15}s)" ;;
+    FAIL) echo "$line class=FAIL (Ready=True with a non-empty status.reason and no write in the controller log within ${RS_WINDOW:-15}s)"; [ -n "$ctl" ] && echo "    $ctl" ;;
   esac
   [ "$cls" != FAIL ]
 }

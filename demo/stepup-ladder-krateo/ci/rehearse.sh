@@ -351,7 +351,7 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   fi
   if [ -n "${XNS_UPGRADE:-}" ]; then
     step "cross-namespace guard after the upgrade, snowplow NOT restarted (ci/binding-e2e.sh XNS_PHASE=post)"
-    XNS_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
+    XNS_PHASE=post XNS_FROM_VERSION=$UPGRADE_FROM WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
   fi
   echo "SUMMARY FAILS=$FAILS $(now)"
   exit $FAILS
