@@ -443,6 +443,22 @@ done
 [ "$SAME" = 1 ] && pass "STABILITY: status.reason was identical and non-empty on 5 consecutive reads 10 s apart" || fail "STABILITY: status.reason changed or was empty between reads"
 rs_summary stability
 [ "$RS_FAIL" = 0 ] && pass "READY: no Ready=True sample outside the known oasgen#1282 window ($RS_KNOWN known of $RS_TOTAL)" || fail "READY: $RS_FAIL sample(s) were Ready=True with a non-empty status.reason and no matching update in the controller log"
+# STAMP-CYCLES (oasgen#1282, deterministic): keep bad-roles in drift for >= 2 controller updates (~90 s apart), sampling the Ready
+# condition's lastTransitionTime every 5 s, then compare each update cycle in the controller log with the stamp sampled after its
+# post-write confirmation (tests/lib/stamp_cycles.py). This adds STAMP_WINDOW seconds (200, about 3.5 minutes) to the run.
+STAMP_WINDOW=200
+: > "$WK/stamp-samples.txt"
+SW0=$(date +%s)
+while [ $(( $(date +%s) - SW0 )) -lt $STAMP_WINDOW ]; do
+  ltt=$(cr_json bad-roles | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].lastTransitionTime // "-"')
+  echo "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ) $ltt" >> "$WK/stamp-samples.txt"
+  sleep 5
+done
+kc -n $NS logs deploy/keycloak-config-kog-userrealmrolemapping-controller --tail=-1 > "$OUT/stamp-controller.log" 2>&1
+cp "$WK/stamp-samples.txt" "$OUT/stamp-samples.txt"
+python3 "$HERE/../lib/stamp_cycles.py" bad-roles "$OUT/stamp-controller.log" "$OUT/stamp-samples.txt" | tee "$OUT/stamp-cycles.txt"
+[ "${PIPESTATUS[0]}" = 0 ] && pass "STAMP-CYCLES computed from the controller log and the sampled Ready stamps" || fail "STAMP-CYCLES could not be computed"
+grep -q '^STAMP-CYCLE update=' "$OUT/stamp-cycles.txt" && pass "STAMP-CYCLES: at least one update cycle was observed" || fail "STAMP-CYCLES: no update cycle was observed in a ${STAMP_WINDOW}s window"
 # POSITIVE control: create the missing role in Keycloak; the reason must go to "" and the CR must become Ready.
 echo "creating realm role admin-does-not-exist: HTTP $(api POST "/roles" -d '{"name":"admin-does-not-exist"}' -o /dev/null -w '%{http_code}')"
 T0=$(date +%s)
