@@ -2,8 +2,9 @@ apiVersion: v2
 name: keycloak-config-kog
 description: >-
   Krateo Operator Generator (KOG) packaging that exposes Keycloak Admin API
-  resources (realm, client, protocol-mapper, client-scope, group,
-  identity-provider) as native Kubernetes custom resources. oasgen-provider +
+  resources (realms, clients, users, groups, roles, authentication flows and
+  more; see values.yaml restDefinitions for the full list) as native
+  Kubernetes custom resources. oasgen-provider +
   rest-dynamic-controller reconcile each CR against a running Keycloak's Admin
   REST API. The bearer admin token is delivered/rotated into a Secret by the
   External Secrets Operator.
