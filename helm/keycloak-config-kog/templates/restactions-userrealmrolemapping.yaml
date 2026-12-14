@@ -20,8 +20,10 @@ takes away the user's account access. The delete never removes it, declared or n
 
 FAILURE RULE. snowplow answers 200 even when a stage failed. The observe and delete record failures (continueOnError +
 errorKey) and their filters raise on any failure that is not a 404, so an unknown never reads as "absent" or "gone". The apply
-raises, AFTER it has added what it can, when a declared role does not exist in the realm: the message names it, so the CR is not
-Ready with that reason. A user that does not exist yet is not an error: the observe composes found:false and the create is a no-op
+composes status.reason, AFTER it has added what it can, when a declared role does not exist in the realm: it names the role(s), and the
+CR stays not Ready (the observe keeps reporting drift). It does not raise: snowplow withholds the value of a jq error, so a raised
+message never reaches the CR (measured). rest-dynamic-controller projects the apply's composed result into status; the observe
+composes reason empty, so the reason clears once nothing is missing. A user that does not exist yet is not an error: the observe composes found:false and the create is a no-op
 that is re-invoked until the user exists.
 */}}
 apiVersion: templates.krateo.io/v1
@@ -75,7 +77,8 @@ spec:
       else {found: true,
             userId: $usr.id,
             defaultRole: $d,
-            heldRoles: ([.mapping[] | .name] | sort | tojson)}
+            heldRoles: ([.mapping[] | .name] | sort | tojson),
+            reason: ""}
       end
     | . + $ids
 ---
@@ -179,7 +182,7 @@ spec:
     | ([.available // [] | arrays | .[] | .name]) as $have
     | ($want - $have) as $missing
     | if ($usr != null) and (($missing | length) > 0)
-      then error("realm role(s) not found in realm \(.realm): \($missing | join(", "))")
+      then {reason: "realm role(s) not found in realm \(.realm): \($missing | join(", "))"}
       else {} end
 ---
 apiVersion: templates.krateo.io/v1

@@ -221,7 +221,7 @@ spec:
 
 - **Identifiers:** `realm`, `username` (create-only: changing one re-targets the reconcile and leaves the old mappings in place).
   The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
-- **Status fields:** `found`, `userId`, `defaultRole`, `heldRoles` (the held names, sorted, as one JSON string: `statusSchema` admits scalars only).
+- **Status fields:** `found`, `userId`, `defaultRole`, `heldRoles` (the held names, sorted, as one JSON string: `statusSchema` admits scalars only), `reason`.
 - **Exactly these roles.** A role mapped by hand is removed at the next reconcile; a declared role that is missing is added. Only the
   declared names are mapped: composite roles are never expanded.
 - **The realm's default role is outside the managed set.** Keycloak maps `default-roles-<realm>` directly onto every user, and
@@ -229,8 +229,9 @@ spec:
   never removes it either, declared or not.
 - **A user that does not exist yet is waited for**, not an error: the CR is not Ready, the create is a no-op, and it converges once the user exists
   (a `KeycloakUser` applied in the same `kubectl apply` is enough).
-- **A role that does not exist in the realm** keeps the CR not Ready and the condition message names it
-  (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted.
+- **A role that does not exist in the realm** keeps the CR not Ready and `status.reason` names it
+  (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted. The apply composes the reason
+  rather than raising it, because snowplow withholds the value of a jq error and a raised message never reaches the CR.
 - **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the
   user's mappings and holds the finalizer until none is left. The user itself is never touched.
 

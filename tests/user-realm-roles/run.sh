@@ -408,9 +408,16 @@ until_cmd 72 5 ready $KU late-user && pass "late-user created" || fail "late-use
 late_ok() { ready $KM late-roles && [ "$(held_managed late-user)" = '["offline_access"]' ]; }
 until_cmd 120 10 late_ok && pass "once the user exists the mapping converges: late-user holds [offline_access] and the CR is Ready" || fail "late-roles did not converge: $(held_managed late-user)"
 map_cr bad-roles mtemp admin-does-not-exist | kc apply -f - >/dev/null
-bad_named() { kc -n $NS get $KM bad-roles -o json | jq -e '[.status.conditions[]? | select(.type == "Ready" and .status != "True")] | length > 0 and (tostring | contains("admin-does-not-exist"))' >/dev/null; }
-bad_status() { kc -n $NS get $KM bad-roles -o json | jq -c '[.status.conditions[]? | {type, status, reason, message}]'; }
-until_cmd 60 10 bad_named && pass "a missing role keeps the mapping not Ready and the condition names it: $(bad_status | cut -c1-300)" || { fail "bad-roles: not Ready with the role named, got: $(bad_status | cut -c1-300)"; }
+# The WHOLE message, never cut: a Ready condition that is not True, and status.reason naming the missing role.
+bad_json() { kc -n $NS get $KM bad-roles -o json; }
+bad_full() { bad_json | jq -r '"status.reason: \(.status.reason // "")\n" + ([.status.conditions[]? | "\(.type)=\(.status) \(.reason): \(.message)"] | join("\n"))'; }
+# reason_names TEXT ROLE: the assertion itself, so the control below runs the very same function
+reason_names() { printf %s "$1" | grep -qF -- "$2"; }
+bad_named() { reason_names "$(bad_json | jq -r '.status.reason // ""')" admin-does-not-exist && [ "$(bad_json | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status')" != True ]; }
+reason_names "realm role(s) not found in realm master: " admin-does-not-exist && fail "control: the assertion accepted a reason that lacks the role name" || pass "control: the assertion rejects a reason that does not name the role"
+reason_names "realm role(s) not found in realm master: admin-does-not-exist" admin-does-not-exist && pass "control: the assertion accepts a reason that names the role" || fail "control: the assertion rejects a reason that names the role"
+until_cmd 60 10 bad_named && pass "a missing role keeps the mapping not Ready and status.reason names it" || fail "bad-roles: not Ready with the role named in status.reason"
+echo "bad-roles, full status message:"; bad_full
 [ "$(held_managed mtemp)" = '[]' ] && pass "nothing was granted to mtemp" || fail "mtemp holds $(held_managed mtemp)"
 
 step "g. deleting the mapping removes admin"

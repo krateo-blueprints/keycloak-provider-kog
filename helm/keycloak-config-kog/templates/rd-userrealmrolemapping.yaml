@@ -23,6 +23,7 @@ spec:
       - userId
       - defaultRole
       - heldRoles
+      - reason
     # Server-generated path param, resolved from the observe: never part of the spec.
     excludedSpecFields:
       - userId
@@ -50,6 +51,7 @@ spec:
         userId: string
         defaultRole: string
         heldRoles: string
+        reason: string
       # Drift => update: the held set differs from the declared set (extra OR missing role). The realm's default role
       # is outside the managed set unless it is declared.
       upToDateExpr:

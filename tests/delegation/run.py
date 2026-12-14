@@ -829,7 +829,7 @@ def uobs(mapping, **kw):
 st = uobs(UF["mapping_exact"])
 check("observe composes found/userId/defaultRole and the held names as a sorted JSON string",
       st == {"found": True, "userId": "u-x", "defaultRole": "default-roles-master",
-             "heldRoles": '["admin","default-roles-master"]', **UIDS}, st)
+             "heldRoles": '["admin","default-roles-master"]', "reason": "", **UIDS}, st)
 check("declared set held (default role held but unmanaged) -> found, up to date",
       jq(U_NOT_FOUND, {"spec": USPEC, "status": st}) is False and jq(U_UP, {"spec": USPEC, "status": st}) is True)
 st2 = uobs(UF["mapping_default_only"])
@@ -884,8 +884,14 @@ check("apply with no user yet -> every mutation skipped (no-op create)",
 UAF = uras["apply"]["spec"]["filter"]
 check("apply filter: every declared role exists -> {}", jq(UAF, ux(mapping=UF["mapping_exact"], **base)) == {})
 msg = sh(["jq", "-c", UAF], input=json.dumps(ux(spec=spec_unknown, mapping=UF["mapping_default_only"], **base))).stderr
-check("apply filter: a missing role raises and the message names it and the realm",
-      "no-such-role" in msg and "master" in msg and "admin" not in msg.replace("no-such-role", ""), msg)
+got = jq(UAF, ux(spec=spec_unknown, mapping=UF["mapping_default_only"], **base))
+check("apply filter: a missing role is NAMED in status.reason (with the realm), not raised: snowplow withholds a jq error's value",
+      list(got) == ["reason"] and "no-such-role" in got["reason"] and "master" in got["reason"] and "admin" not in got["reason"].replace("no-such-role", ""), got)
+# paired control: the same assertion must reject a reason that lacks the role's name
+check("control: the assertion rejects a reason that does not name the role", not ("no-such-role" in "realm role(s) not found in realm master: "))
+check("apply filter: two missing roles are both named",
+      all(n in jq(UAF, ux(spec=dict(USPEC, roles=["x-one", "x-two"]), mapping=UF["mapping_default_only"], **base))["reason"] for n in ("x-one", "x-two")))
+check("observe composes an empty reason (clears a stale one)", uobs(UF["mapping_exact"])["reason"] == "")
 check("apply filter: no user yet is not an error", jq(UAF, ux(spec=spec_unknown, user=[], dr=UF["dr"], available=UF["available"])) == {})
 
 # --- delete: remove every held role but the default role, verify by re-reading
