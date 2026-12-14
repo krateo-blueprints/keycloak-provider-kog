@@ -296,6 +296,10 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   waitfor 120 kc get crd keycloakclientflowbindings.keycloak.ogen.krateo.io && echo "UPGRADE PASS the KeycloakClientFlowBinding CRD exists" || { echo "UPGRADE FAIL no KeycloakClientFlowBinding CRD"; FAILS=$((FAILS+1)); }
   kc -n krateo-system wait --for=condition=Ready restdefinition/keycloak-config-kog-clientflowbinding --timeout=600s >/dev/null 2>&1 \
     && echo "UPGRADE PASS the new RestDefinition keycloak-config-kog-clientflowbinding is Ready" || { echo "UPGRADE FAIL the new RestDefinition is not Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
+  # Every RestDefinition of the chart moved to, not only the one named above: a kind the target chart adds (and the controller
+  # deployment oasgen generates for it) must exist before check-version-move reads the deployments, or that read races it.
+  kc -n krateo-system wait --for=condition=Ready restdefinition --all --timeout=600s >/dev/null 2>&1 \
+    && echo "UPGRADE PASS every RestDefinition of the target chart is Ready" || { echo "UPGRADE FAIL not every RestDefinition is Ready"; FAILS=$((FAILS+1)); kc -n krateo-system get restdefinitions; }
   step "status.subFlow of every KeycloakAuthenticationExecution AFTER the upgrade"
   # The upgraded observe writes status.subFlow as a boolean; that write is the status update this waits for.
   waitfor 60 exec_subflow_booleans_settled

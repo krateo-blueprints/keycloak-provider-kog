@@ -1,0 +1,85 @@
+openapi: 3.0.3
+info:
+  title: Keycloak Admin API - User Realm Role Mapping (KOG subset)
+  version: v1
+  description: >-
+    Hand-curated OpenAPI 3.0 subset of the Keycloak Admin REST API for the REALM-role mappings
+    of ONE user. Keycloak has no call that replaces a role set (POST adds roles, DELETE removes the roles
+    in its body) and addresses the user only by its server UUID, so the RestDefinition delegates its
+    lifecycle to Snowplow RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that resolve
+    the user by username and converge the declared set. Keycloak has no per-mapping GET that a deletion
+    could be verified against (the user's role-mappings list always answers 200 and always holds the
+    realm's default role), so no get verb is declared, existence is the observe RESTAction's lookup and
+    the delete RESTAction verifies its own outcome. This OAS exists to generate the CRD spec shape from
+    the create request body; the status fields are typed by the RestDefinition's observeApiRef.statusSchema.
+    Declares the http/bearer security scheme that the upstream Keycloak OAS omits.
+    NOTE - this asset is hand-maintained (not emitted by hack/gen_oas_assets.py).
+servers:
+- url: '{{ .Values.keycloak.baseUrl }}'
+  description: Keycloak base URL (no trailing slash).
+security:
+- bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Keycloak admin access token (OAuth2 Bearer).
+  schemas:
+    UserRealmRoleMappingInput:
+      type: object
+      description: >-
+        The exact set of REALM roles that one user (username) holds as direct mappings. The CR
+        owns that whole set - a realm role mapped by hand is removed, and deleting the CR removes every
+        managed mapping. The realm's own DEFAULT role (the role Keycloak maps onto every user, named
+        default-roles-<realm> unless renamed) is NOT part of the managed set unless it is declared in
+        roles - it is neither compared nor removed - because removing it takes away the user's account
+        access. Composite roles are never expanded; only the declared names are mapped. The natural key is
+        (realm, username); those fields are effectively CREATE-ONLY - changing them re-targets the
+        reconcile and leaves the old mappings in place. Until the user exists the CR stays unready and
+        retries. A role name that does not exist in the realm cannot be granted: the CR stays unready and
+        its condition names the missing role.
+      required:
+      - username
+      - roles
+      properties:
+        username:
+          type: string
+          minLength: 1
+          description: Username (not the UUID) of the user that receives the roles. Matched exactly, and
+            case-insensitively because Keycloak stores usernames in lower case.
+        roles:
+          type: array
+          uniqueItems: true
+          description: Names of the realm roles the user must hold, e.g. admin. Compared as a set.
+          items:
+            type: string
+            minLength: 1
+paths:
+  /admin/realms/{realm}/users/{userId}/role-mappings/realm:
+    post:
+      operationId: createUserrealmrolemapping
+      summary: Add realm-role mappings to the user (the RESTActions send the RoleRepresentation array Keycloak expects, this body only shapes the CRD)
+      tags:
+      - userrealmrolemapping
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: User id (resolved by the RESTActions, never part of the spec).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserRealmRoleMappingInput'
+      responses:
+        '204':
+          description: Roles added.

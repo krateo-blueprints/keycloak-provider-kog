@@ -1,0 +1,318 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.userrealmrolemapping.enabled }}
+{{- /*
+Snowplow RESTActions backing the KeycloakUserRealmRoleMapping RestDefinition (observeApiRef / createApiRef + updateApiRef /
+deleteApiRef - see rd-userrealmrolemapping.yaml).
+
+The EXACT set of realm roles one user holds as direct mappings. Request context (extras) from rest-dynamic-controller: the
+identifiers realm and username, and for create/update the whole `spec`. Extras seed the jq dict.
+
+Observe chain (each stage dependsOn the previous one so the order is fixed; user and dr run for every invocation):
+  user      GET /users?username=<username>&exact=true -> the user (exact, case-insensitive match in jq)
+  dr        GET /                                      -> the realm, for its DEFAULT role name
+  mapping   GET /users/<id>/role-mappings/realm        -> direct realm-role mappings (RoleRepresentation[])
+  selfcr    GET this CR through the Kubernetes API     -> the declared roles (spec.roles); see below
+  rolecheck GET /roles/<name> for EACH declared role   -> existence of each declared role (200 present, 404 missing)
+Only the DECLARED names are ever mapped; composite roles are never expanded.
+
+EXISTENCE IS CHECKED PER DECLARED ROLE, never by listing the realm's roles: the cost is bounded by the declared list, and a realm with
+any number of roles is read without a page cap. An iterated stage keeps its successes and its errors apart (errors carry no role name),
+so the filter takes the roles that answered 200 as present, and the rest as unaccounted for: when every error is a 404 they are missing;
+when any error is another status the reason says the lookup failed and names that status, never "missing".
+
+THE OBSERVE READS ITS OWN CR. rest-dynamic-controller hands an observeApiRef RESTAction only the CR's name, namespace, uid and
+identifiers, never the spec, and spec.roles is an array that cannot be an identifier. To name a declared role that does not exist
+in the realm, the observe therefore reads the CR itself: the selfcr stage has no endpointRef, so snowplow calls the Kubernetes API
+as the calling controller's authn identity, which templates/delegation-identity.yaml grants `get` on this kind only. status.reason is
+composed HERE and nowhere else, from the CR's spec.roles and Keycloak, so it is the same on every observe: "realm role(s) not found
+in realm <realm>: <names>" while a declared role is missing, "" otherwise. When the CR cannot be read (RBAC, the API down) the reason
+says so and names the failure, and upToDateExpr keeps the CR not Ready; nothing is guessed. A raised jq error is not used for this:
+snowplow withholds the value of a jq error, so a raised message never reaches the CR (measured).
+
+DEFAULT ROLE. Keycloak maps the realm's default role (default-roles-<realm>) directly onto every user. It is outside the managed
+set: never removed by the apply or the delete, and not compared by the observe, unless the CR declares it in roles. Removing it
+takes away the user's account access. The delete never removes it, declared or not (a delete cannot see the spec).
+
+FAILURE RULE. snowplow answers 200 even when a stage failed. The observe and delete record failures (continueOnError +
+errorKey) and their filters raise on any Keycloak failure that is not a 404, so an unknown never reads as "absent" or "gone". The
+apply (create and update) only adds the declared roles that exist and removes the held ones that are not declared; it composes no status.
+A user that does not exist yet is not an error: the observe composes found:false and the create is a no-op that is re-invoked until
+the user exists.
+*/}}
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-userrealmrolemapping-observe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    - name: user
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
+      continueOnError: true
+      errorKey: userError
+    - name: dr
+      dependsOn:
+        name: user
+        iterator: '[{realm: .realm}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+      continueOnError: true
+      errorKey: drError
+    - name: mapping
+      dependsOn:
+        name: dr
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+      continueOnError: true
+      errorKey: mappingError
+    # No endpointRef: the Kubernetes API, as the controller's identity (get on this kind only, templates/delegation-identity.yaml).
+    - name: selfcr
+      dependsOn:
+        name: mapping
+        iterator: '[{ns: .namespace, n: .name}]'
+      path: '${ "/apis/{{ .Values.resourceGroup }}/v1/namespaces/" + .ns + "/{{ lower $kogRD.userrealmrolemapping.kind }}s/" + .n }'
+      continueOnError: true
+      errorKey: selfcrError
+    # One GET per DECLARED role. A role that exists answers 200 with its representation; a missing one answers 404.
+    - name: rolecheck
+      dependsOn:
+        name: selfcr
+        iterator: >-
+          .realm as $realm
+          | [((.selfcr.spec.roles // []) | if type == "array" then unique else [] end)[] | {realm: $realm, n: .}]
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/roles/" + (.n|@uri) }'
+      continueOnError: true
+      errorKey: rolecheckError
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    def aslist: if type == "array" then . elif type == "object" then [.] else [] end;
+    def errs($k): (.[$k] // []) | aslist;
+    def why($e): $e | map(if type == "object" then ([.code, .status, .reason, .message] | map(select(. != null and . != "") | tostring) | join(" ")) else tostring end) | join("; ");
+    def selfok: ((.selfcr | type) == "object") and ((.selfcr.spec.roles | type) == "array");
+    if hard(.userError) or hard(.drError) or hard(.mappingError)
+    then error("Keycloak lookup failed: the user's realm roles are unknown") else . end
+    | .username as $u
+    | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+    | {realm: .realm, username: $u} as $ids
+    | (if (.dr | type) == "object" then (.dr.defaultRole.name // "") else "" end) as $d
+    | (if selfok then ((.selfcr.spec.roles // []) | unique) else [] end) as $want
+    | ([(.rolecheck // []) | aslist | .[] | objects | .name]) as $present
+    | ($want - $present) as $unaccounted
+    | ([errs("rolecheckError")[] | select((type != "object") or (.code != 404))]) as $other
+    | (if (selfok | not) then
+         "cannot read the resource itself, so the declared roles are unknown: \(if (errs("selfcrError") | length) > 0 then why(errs("selfcrError")) else "no resource was returned" end)"
+       elif ($unaccounted | length) == 0 then ""
+       elif ($other | length) > 0 then
+         "cannot tell whether realm role(s) exist in realm \(.realm): \($unaccounted | join(", ")): the role lookup failed: \(why($other))"
+       else "realm role(s) not found in realm \(.realm): \($unaccounted | join(", "))" end) as $reason
+    | if ($usr == null) or ((.mapping | type) != "array") then {found: false, reason: $reason}
+      else {found: true,
+            userId: $usr.id,
+            defaultRole: $d,
+            heldRoles: ([.mapping[] | .name] | sort | tojson),
+            reason: $reason}
+      end
+    | . + $ids
+---
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-userrealmrolemapping-apply
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # Create and update: add the declared roles that are missing, remove the held ones that are not declared. The resolution
+    # stages carry NO continueOnError, so a hard failure truncates the chain before any mutation (retried on the next
+    # reconcile). A user that does not exist yet resolves to an empty iterator and the invocation is a no-op.
+    - name: user
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
+    - name: dr
+      dependsOn:
+        name: user
+        iterator: '[{realm: .realm}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+    # One GET per DECLARED role (id and existence): a role that exists answers 200 with its representation, a missing one 404, which is
+    # not an error here - it is left out of the add, and the observe names it in status.reason.
+    - name: available
+      dependsOn:
+        name: dr
+        iterator: >-
+          .realm as $realm
+          | [((.spec.roles // []) | unique)[] | {realm: $realm, n: .}]
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/roles/" + (.n|@uri) }'
+      continueOnError: true
+      errorKey: availableError
+    - name: mapping
+      dependsOn:
+        name: available
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+    # THE WRITES CARRY NO continueOnError, on purpose: with it snowplow records a write's own failure (a 403 or 500 on the POST or DELETE)
+    # under errorKey and still answers 200, rest-dynamic-controller only warns, and the CR would read as updated while the observe shows drift
+    # with an empty reason. Without it the failed write fails the stage, the update fails, and Synced=False names the status. A write is
+    # sent only when the stage it dependsOn succeeded (snowplow dependent_write.go); `add` depends on `mapping`, a READ that does not fail
+    # when a declared role is missing (that 404 belongs to `available`, and a failed read does not block a later read), so the roles that do
+    # exist are still granted. `remove` depends on `add`.
+    # Missing = declared, existing in the realm, and not held. Only names that exist can be sent; an unknown name is left out
+    # here and named by the filter.
+    - name: add
+      dependsOn:
+        name: mapping
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | ([.mapping // [] | arrays | .[] | .name]) as $held
+          | ((.spec.roles // []) | unique) as $want
+          | ([.available // [] | if type == "array" then . elif type == "object" then [.] else [] end | .[]
+              | select(.name as $n | ($want | any(. == $n)) and (($held | any(. == $n)) | not))
+              | {id, name}]) as $missing
+          | if ($usr == null) or ($missing | length) == 0 then []
+            else [{realm: .realm, uid: $usr.id, roles: $missing}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: POST
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+      payload: '${ .roles }'
+    # Extra = held, not declared, and not the realm's default role.
+    - name: remove
+      dependsOn:
+        name: add
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | (if (.dr | type) == "object" then (.dr.defaultRole.name // "") else "" end) as $d
+          | ((.spec.roles // []) | unique) as $want
+          | ([.mapping // [] | arrays | .[]
+              | select(.name as $n | (($want | any(. == $n)) | not) and ($n != $d))
+              | {id, name}]) as $extra
+          | if ($usr == null) or ($extra | length) == 0 then []
+            else [{realm: .realm, uid: $usr.id, roles: $extra}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: DELETE
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+      payload: '${ .roles }'
+  filter: '{}'
+---
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-userrealmrolemapping-delete
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # Remove every direct realm-role mapping except the realm's default role. A user that is already gone resolves to nothing:
+    # the delete is a no-op. The RE-READ below is the verification the finalizer waits for.
+    - name: user
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
+      continueOnError: true
+      errorKey: userError
+    - name: dr
+      dependsOn:
+        name: user
+        iterator: '[{realm: .realm}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+      continueOnError: true
+      errorKey: drError
+    - name: mapping
+      dependsOn:
+        name: dr
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+      continueOnError: true
+      errorKey: mappingError
+    - name: del
+      dependsOn:
+        name: mapping
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | (if (.dr | type) == "object" then (.dr.defaultRole.name // "") else "" end) as $d
+          | ([.mapping // [] | arrays | .[] | select(.name != $d) | {id, name}]) as $held
+          | if ($usr == null) or ($held | length) == 0 then []
+            else [{realm: .realm, uid: $usr.id, roles: $held}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: DELETE
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+      payload: '${ .roles }'
+      continueOnError: true
+      errorKey: deleteError
+    - name: verify
+      dependsOn:
+        name: del
+        iterator: >-
+          .username as $u
+          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
+      continueOnError: true
+      errorKey: verifyError
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    (if (.dr | type) == "object" then (.dr.defaultRole.name // "") else "" end) as $d
+    | if hard(.userError) or hard(.drError) or hard(.mappingError) or hard(.verifyError)
+      then error("Keycloak call failed: the removal of the realm roles is not confirmed")
+      elif ([.verify // [] | arrays | .[] | select(.name != $d) | .name] | length) > 0
+      then error("realm roles are still mapped to the user: \([.verify[] | select(.name != $d) | .name] | join(", "))")
+      else {} end
+{{- end }}

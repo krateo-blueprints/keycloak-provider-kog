@@ -6,7 +6,7 @@
 What each RESTAction-delegated kind needs beyond its RestDefinition and RESTActions, so nobody
 applies it by hand. The delegated kinds are KeycloakAuthenticationExecution (four RESTActions:
 observe/create/update/delete), KeycloakServiceAccountRoleMapping and KeycloakClientOptionalClientScope and KeycloakClientFlowBinding
-(three each: observe/apply/delete).
+and KeycloakUserRealmRoleMapping (three each: observe/apply/delete).
 For every enabled one:
 
   1. an authn ServiceAccount allowlist CR: the kind's controller may exchange its projected
@@ -33,6 +33,9 @@ keeps them.
 {{- end }}
 {{- if $kogRD.clientflowbinding.enabled }}
 {{- $delegated = append $delegated (dict "key" "clientflowbinding" "kind" $kogRD.clientflowbinding.kind "actions" (list "observe" "apply" "delete")) }}
+{{- end }}
+{{- if $kogRD.userrealmrolemapping.enabled }}
+{{- $delegated = append $delegated (dict "key" "userrealmrolemapping" "kind" $kogRD.userrealmrolemapping.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}
 {{- if and $delegated (ne (toString $ei.enabled) "false") }}
 {{- $group := $ei.group | default "krateo:rdc" }}
@@ -122,6 +125,41 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: User
     name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.clientflowbinding.kind) .Values.resourceGroup }}
+{{- end }}
+{{- if and $kogRD.userrealmrolemapping.enabled (ne (toString $ei.enabled) "false") }}
+---
+{{- /* KeycloakUserRealmRoleMapping's observe reads ITS OWN CR (restactions-userrealmrolemapping.yaml): rest-dynamic-controller hands
+an observe RESTAction no spec, and spec.roles is how it names a declared role that is missing from the realm. The CR may live in any
+namespace, so the grant is cluster-wide. It is the narrowest one that works: ONLY `get`, ONE resource, bound to ONLY this controller's
+authn identity (a `User` named after its authn ServiceAccount CR above), never to the group krateo:rdc that every delegated kind shares. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-userrealmrolemapping-get-self
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - {{ .Values.resourceGroup }}
+    resources:
+      - {{ lower $kogRD.userrealmrolemapping.kind }}s
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-userrealmrolemapping-get-self
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-userrealmrolemapping-get-self
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.userrealmrolemapping.kind) .Values.resourceGroup }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

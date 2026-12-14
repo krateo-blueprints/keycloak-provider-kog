@@ -482,6 +482,25 @@
             }
           }
         },
+        "userrealmrolemapping": {
+          "type": "object",
+          "title": "User realm role mapping",
+          "description": "KeycloakUserRealmRoleMapping RestDefinition: the exact set of REALM roles one user holds as direct mappings; the realm's default role is outside the managed set unless declared. Lifecycle verbs are delegated to Snowplow RESTActions because Keycloak has no set-replace call for role mappings and addresses the user only by UUID. Requires the snowplow endpoint Secret (snowplow.endpointSecretName) and snowplow + authn wired into the rdc deployment.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enabled",
+              "description": "Emit the KeycloakUserRealmRoleMapping RestDefinition plus its backing RESTActions.",
+              "default": true
+            },
+            "kind": {
+              "type": "string",
+              "title": "Kind",
+              "description": "Kubernetes kind for the generated CRD.",
+              "default": "KeycloakUserRealmRoleMapping"
+            }
+          }
+        },
         "clientflowbinding": {
           "type": "object",
           "title": "Client flow binding",

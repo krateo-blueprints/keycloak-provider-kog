@@ -11,6 +11,25 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-13 — unreleased: KeycloakUserRealmRoleMapping, and a create-only credential on KeycloakUser
+
+**Why.** A named, permanent administrator can replace Keycloak 26's temporary bootstrap admin: its initial password is generated outside
+Keycloak, and Keycloak forces a password change and TOTP setup at first sign-in. Two capabilities were missing.
+
+**What.** (1) `KeycloakUserRealmRoleMapping`: the exact set of realm roles of one user by `(realm, username)`, delegated to RESTActions
+like `KeycloakClientOptionalClientScope` (no get verb, self-verifying delete). Keycloak maps the realm's default role onto every user,
+so that role is outside the managed set unless declared; otherwise "exactly [admin]" would strip it and the user's account access with it.
+(2) `KeycloakUser.spec.credentials[].applyOn` (`always` when absent, `create`): a `create` credential is dropped from the update request by
+the update `requestTransform`, so a password the user changed is never reset by a later update.
+A declared realm role that does not exist is named in `KeycloakUserRealmRoleMapping.status.reason`, composed by the observe alone from the CR's own
+spec and Keycloak. An observe RESTAction is not handed the spec, so the observe reads its own CR through the Kubernetes API under a `get`-only
+grant bound to that controller's identity (rendered by the chart). snowplow withholds the value of a jq error, so a raised message cannot carry it.
+
+**Evidence.** tests/delegation covers the filters, iterators and the update transform. The `user-realm-roles` workflow
+(tests/user-realm-roles/run.sh) runs the full stack on kind with a real Keycloak: the mappings minus the default role are exactly
+[admin]; a hand-added role is removed; an out-of-band password survives a KeycloakUser update (direct grant against master, and the
+password credential's id and createdDate unchanged) while the applyOn=always control is reset; deleting the mapping removes admin.
+
 ## 2026-12-13 — 0.20.2: the flow-binding second-writer guard lists KeycloakClients cluster-wide
 
 **Why.** A KeycloakClient in another namespace that declares the same override key writes the same Keycloak client, so it is a

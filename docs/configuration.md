@@ -91,6 +91,7 @@ avoid crdgen collisions with same-named lowercase body properties (the Nova KOG'
 | `clientflowbinding` | `KeycloakClientFlowBinding` | `true` |
 | `authenticationexecution` | `KeycloakAuthenticationExecution` | `true` |
 | `serviceaccountrolemapping` | `KeycloakServiceAccountRoleMapping` | `true` |
+| `userrealmrolemapping` | `KeycloakUserRealmRoleMapping` | `true` |
 
 `KeycloakUser` requires oasgen-provider **>= 0.56.0** (the release ships
 rest-dynamic-controller at the same version). 0.56.0 is the first release that both

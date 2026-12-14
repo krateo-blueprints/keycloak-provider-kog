@@ -775,6 +775,251 @@ check("the KeycloakClient update still merges authenticationFlowBindingOverrides
       "authenticationFlowBindingOverrides" in next(v for v in next(d for d in docs if d.get("kind") == "RestDefinition"
           and d["metadata"]["name"].endswith("-client"))["spec"]["resource"]["verbsDescription"] if v["action"] == "update")["partialFields"])
 
+
+# ===========================================================================
+# KeycloakUserRealmRoleMapping (observe / apply / delete RESTActions, NO get verb)
+# ===========================================================================
+print()
+print("KeycloakUserRealmRoleMapping")
+uras = {d["metadata"]["name"].split("-userrealmrolemapping-")[-1]: d
+        for d in docs if d.get("kind") == "RESTAction" and "userrealmrolemapping" in d["metadata"]["name"]}
+check("rendered RESTActions observe/apply/delete", set(uras) == {"observe", "apply", "delete"}, sorted(uras))
+urd = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("userrealmrolemapping"))
+ures = urd["spec"]["resource"]
+check("no get verb (the list always holds the default role: a get would hold the finalizer forever)",
+      [v["action"] for v in ures["verbsDescription"]] == ["create"])
+check("create and update both delegate to the apply RESTAction",
+      ures["createApiRef"]["name"] == ures["updateApiRef"]["name"] == "kog-userrealmrolemapping-apply")
+check("status is typed by statusSchema, covering exactly the composed fields",
+      sorted(ures["identifiers"] + ures["additionalStatusFields"]) == sorted(ures["observeApiRef"]["statusSchema"])
+      and set(ures["observeApiRef"]["statusSchema"].values()) <= {"string", "boolean"})
+U_NOT_FOUND = ures["observeApiRef"]["notFoundExpr"]["inline"]
+U_UP = ures["observeApiRef"]["upToDateExpr"]["inline"]
+UF = json.load(open(os.path.join(FIXTURES, "userrealmrolemapping.json")))
+USPEC = {"realm": "master", "username": "Admin-E2E", "roles": ["admin"]}
+UO = {s["name"]: s for s in uras["observe"]["spec"]["api"]}
+UA = {s["name"]: s for s in uras["apply"]["spec"]["api"]}
+UD = {s["name"]: s for s in uras["delete"]["spec"]["api"]}
+UIDS = {"realm": "master", "username": "Admin-E2E"}
+
+
+def ux(spec=USPEC, **stages):
+    d = {"name": "admin-e2e-roles", "namespace": "kogns", "realm": "master", "username": spec.get("username", "Admin-E2E"), "spec": spec}
+    d.update(stages)
+    return d
+
+
+def selfcr(roles):
+    return {"apiVersion": "keycloak.ogen.krateo.io/v1", "kind": "KeycloakUserRealmRoleMapping", "metadata": {"name": "admin-e2e-roles"},
+            "spec": {"realm": "master", "username": "Admin-E2E", "roles": roles}}
+
+
+check("observe chain order user -> dr -> mapping -> selfcr -> rolecheck",
+      [s["name"] for s in uras["observe"]["spec"]["api"]] == ["user", "dr", "mapping", "selfcr", "rolecheck"])
+check("selfcr reads THIS CR through the Kubernetes API: no endpointRef, the namespaced get of this kind by name",
+      "endpointRef" not in UO["selfcr"] and jq(unwrap(UO["selfcr"]["path"]), jq(UO["selfcr"]["dependsOn"]["iterator"], ux())[0])
+      == "/apis/keycloak.ogen.krateo.io/v1/namespaces/kogns/keycloakuserrealmrolemappings/admin-e2e-roles")
+items = jq(UO["rolecheck"]["dependsOn"]["iterator"], ux(selfcr=selfcr(["admin", "a b", "admin"])))
+check("rolecheck: ONE GET per declared role (unique), by name, url-encoded; no listing and no page size anywhere",
+      items == [{"realm": "master", "n": "a b"}, {"realm": "master", "n": "admin"}]
+      and [jq(unwrap(UO["rolecheck"]["path"]), i) for i in items] == ["/admin/realms/master/roles/a%20b", "/admin/realms/master/roles/admin"]
+      and "max=" not in json.dumps(uras["observe"]["spec"]["api"]) and "max=" not in json.dumps(uras["apply"]["spec"]["api"]))
+check("rolecheck: no declared roles, or an unreadable CR -> nothing to check",
+      jq(UO["rolecheck"]["dependsOn"]["iterator"], ux(selfcr=selfcr([]))) == [] and jq(UO["rolecheck"]["dependsOn"]["iterator"], ux()) == [])
+check("rolecheck and selfcr are reads that tolerate a failure (404 = missing role is an answer, not a failure)",
+      UO["rolecheck"].get("continueOnError") is True and UO["selfcr"].get("continueOnError") is True)
+check("user lookup is the exact username query",
+      jq(unwrap(UO["user"]["path"]), ux()) == "/admin/realms/master/users?exact=true&username=Admin-E2E")
+items = jq(UO["mapping"]["dependsOn"]["iterator"], ux(user=UF["user"], dr=UF["dr"]))
+check("mapping iterator: exact, case-insensitive match; a near-miss (admin-e2e2) is not the user",
+      items == [{"realm": "master", "uid": "u-x"}], items)
+check("mapping path", jq(unwrap(UO["mapping"]["path"]), items[0]) == "/admin/realms/master/users/u-x/role-mappings/realm")
+check("mapping iterator: no such user -> skipped", jq(UO["mapping"]["dependsOn"]["iterator"], ux(user=[UF["user"][1]])) == [])
+
+UOF = uras["observe"]["spec"]["filter"]
+
+
+def rolecheck_for(roles):
+    """What snowplow leaves in dict.rolecheck: the representations of the roles that answered 200 (one -> an object)."""
+    have = [r for r in UF["available"] if r["name"] in roles]
+    return have[0] if len(have) == 1 else have
+
+
+def uobs(mapping, roles=("admin",), errors=None, **kw):
+    d = dict(user=UF["user"], dr=UF["dr"], rolecheck=rolecheck_for(roles), selfcr=selfcr(list(roles)), mapping=mapping)
+    if errors is not None:
+        d["rolecheckError"] = errors
+    d.update(kw)
+    return jq(UOF, ux(**d))
+
+
+st = uobs(UF["mapping_exact"])
+check("observe composes found/userId/defaultRole and the held names as a sorted JSON string",
+      st == {"found": True, "userId": "u-x", "defaultRole": "default-roles-master",
+             "heldRoles": '["admin","default-roles-master"]', "reason": "", **UIDS}, st)
+check("declared set held (default role held but unmanaged) -> found, up to date",
+      jq(U_NOT_FOUND, {"spec": USPEC, "status": st}) is False and jq(U_UP, {"spec": USPEC, "status": st}) is True)
+st2 = uobs(UF["mapping_default_only"])
+check("only the default role held -> found, drift (adopt then add)", jq(U_UP, {"spec": USPEC, "status": st2}) is False, st2)
+st3 = uobs(UF["mapping_with_extra"])
+check("an extra role held by hand -> drift", jq(U_UP, {"spec": USPEC, "status": st3}) is False, st3)
+check("an empty declared set with only the default role held -> up to date (default role unmanaged)",
+      jq(U_UP, {"spec": dict(USPEC, roles=[]), "status": st2}) is True)
+check("the default role DECLARED and held -> up to date; declared and not held -> drift",
+      jq(U_UP, {"spec": dict(USPEC, roles=["admin", "default-roles-master"]), "status": st}) is True
+      and jq(U_UP, {"spec": dict(USPEC, roles=["admin", "default-roles-master"]), "status": {**st, "heldRoles": '["admin"]'}}) is False)
+check("declared set in another order -> still up to date",
+      jq(U_UP, {"spec": dict(USPEC, roles=["admin", "admin"]), "status": st}) is True)
+st4 = jq(UOF, ux(user=[], selfcr=selfcr(["admin"]), rolecheck=rolecheck_for(["admin"])))
+check("user not created yet -> {found:false} -> notFound", st4 == {"found": False, "reason": "", **UIDS} and jq(U_NOT_FOUND, {"spec": USPEC, "status": st4}) is True, st4)
+st4 = jq(UOF, ux(userError=[{"code": 404}], selfcr=selfcr(["admin"])))
+check("realm gone (404) -> {found:false}", st4["found"] is False, st4)
+# --- status.reason: composed by the OBSERVE only, from the CR's own spec.roles and the realm's roles
+MISSING = "realm role(s) not found in realm master: "
+r_none = uobs(UF["mapping_exact"])["reason"]
+N404 = {"code": 404, "status": "Failure", "reason": "NotFound"}
+r_one = uobs(UF["mapping_default_only"], roles=("admin", "no-such-role"), errors=[N404])["reason"]
+r_two = uobs(UF["mapping_default_only"], roles=("admin", "x-one", "x-two"), errors=[N404, N404])["reason"]
+check("reason: none missing -> empty", r_none == "", r_none)
+check("reason: one missing -> names it and the realm, and only it", r_one == MISSING + "no-such-role", r_one)
+check("reason: two missing -> both named, sorted", r_two == MISSING + "x-one, x-two", r_two)
+check("reason is a pure function of the spec and Keycloak: the same inputs give the same reason, whatever is held",
+      uobs(UF["mapping_exact"], roles=("admin", "no-such-role"), errors=[N404])["reason"] == r_one
+      == uobs(UF["mapping_with_extra"], roles=("admin", "no-such-role"), errors=[N404])["reason"])
+r_500 = uobs(UF["mapping_exact"], roles=("admin", "no-such-role"), errors=[{"code": 500, "status": "Failure", "reason": "InternalError", "message": "boom"}])["reason"]
+check("reason: a NON-404 error on a role lookup is NOT folded into 'missing': it says the lookup failed and names the status",
+      r_500.startswith("cannot tell whether realm role(s) exist in realm master: no-such-role") and "500" in r_500 and "InternalError" in r_500 and "not found" not in r_500, r_500)
+r_mixed = uobs(UF["mapping_exact"], roles=("admin", "x-one", "x-two"), errors=[N404, {"code": 503}])["reason"]
+check("reason: a 404 next to a 503 -> the lookup failed (the unaccounted roles are not declared missing)",
+      r_mixed.startswith("cannot tell whether") and "503" in r_mixed and "not found" not in r_mixed, r_mixed)
+r_txt = uobs(UF["mapping_exact"], roles=("admin", "no-such-role"), errors=["dial tcp: refused"])["reason"]
+check("reason: a transport failure recorded as text is also not 'missing'", r_txt.startswith("cannot tell whether") and "dial tcp" in r_txt, r_txt)
+check("reason: every declared role present -> empty even with several roles", uobs(UF["mapping_exact"], roles=("admin", "create-realm"))["reason"] == "")
+check("reason: a missing user does not hide a missing role",
+      jq(UOF, ux(user=[], selfcr=selfcr(["no-such-role"]), rolecheck=[], rolecheckError=[{"code": 404}]))["reason"] == MISSING + "no-such-role")
+got403 = uobs(UF["mapping_exact"], selfcr=None, selfcrError=[{"code": 403, "status": "Failure", "reason": "Forbidden", "message": "keycloakuserrealmrolemappings is forbidden"}])["reason"]
+check("reason: the CR cannot be read (403) -> says it cannot read itself and names the 403 and Forbidden",
+      got403.startswith("cannot read the resource itself") and "403" in got403 and "Forbidden" in got403, got403)
+gotnone = uobs(UF["mapping_exact"], selfcr=None)["reason"]
+check("reason: the CR read returned nothing -> says it cannot read itself", gotnone.startswith("cannot read the resource itself"), gotnone)
+check("a missing role keeps the CR NOT up to date even when the held set equals the declared set",
+      jq(U_UP, {"spec": dict(USPEC, roles=["admin", "no-such-role"]), "status": {**st, "reason": r_one, "heldRoles": '["admin","no-such-role"]'}}) is False)
+check("a CR that could not read itself is NOT up to date", jq(U_UP, {"spec": USPEC, "status": {**st, "reason": got403}}) is False)
+check("the reason is composed by the observe only: the apply composes nothing and the delete none",
+      uras["apply"]["spec"]["filter"] == "{}" and '"reason"' not in json.dumps(uras["apply"]["spec"]["api"])
+      and not re.search(r"\breason\s*:", uras["delete"]["spec"]["filter"]))
+# the assertion the e2e makes on the message, with a paired control
+check("control: a reason that lacks the role name does not satisfy the name assertion; one that has it does",
+      ("no-such-role" in MISSING) is False and ("no-such-role" in r_one) is True)
+for desc, kw in (("user lookup 401", dict(userError=[{"code": 401}])),
+                 ("mapping read 500", dict(user=UF["user"], dr=UF["dr"], mappingError=[{"code": 500}])),
+                 ("realm read 503", dict(user=UF["user"], drError=[{"code": 503}])),
+                 ("a transport failure recorded as plain text", dict(userError=["dial tcp: refused"]))):
+    check(f"observe: {desc} -> raises, never absent", raises(UOF, ux(**kw)))
+
+# --- apply: add exactly the missing existing roles (with ids), remove exactly the extra ones, never the default role
+check("apply: the user, realm and mapping reads fail hard (no continueOnError before any mutation)",
+      all(not UA[n].get("continueOnError") for n in ("user", "dr", "mapping")))
+check("apply chain order", [s["name"] for s in uras["apply"]["spec"]["api"]] == ["user", "dr", "available", "mapping", "add", "remove"])
+items = jq(UA["available"]["dependsOn"]["iterator"], ux(spec=dict(USPEC, roles=["admin", "a b", "admin"])))
+check("apply: ONE GET per declared role (unique, url-encoded); a missing one (404) is an answer, so the stage tolerates it",
+      items == [{"realm": "master", "n": "a b"}, {"realm": "master", "n": "admin"}]
+      and [jq(unwrap(UA["available"]["path"]), i) for i in items] == ["/admin/realms/master/roles/a%20b", "/admin/realms/master/roles/admin"]
+      and UA["available"].get("continueOnError") is True)
+check("apply: a write's OWN failure must surface: add and remove carry no continueOnError (snowplow would record it under errorKey and still answer 200)",
+      not UA["add"].get("continueOnError") and not UA["remove"].get("continueOnError") and "errorKey" not in UA["add"] and "errorKey" not in UA["remove"])
+check("apply: the writes still run when a declared role is missing: add depends on `mapping`, a read that tolerates nothing it does not need, "
+      "never on `available` (whose 404 is an answer); remove depends on add",
+      UA["add"]["dependsOn"]["name"] == "mapping" and UA["remove"]["dependsOn"]["name"] == "add"
+      and not UA["mapping"].get("continueOnError") and UA["available"].get("continueOnError") is True)
+base1 = dict(user=UF["user"], dr=UF["dr"], available=rolecheck_for(["admin"]))
+check("add with only the existing declared role answered (one object, not a list): the missing one is skipped",
+      jq(UA["add"]["dependsOn"]["iterator"], ux(spec=dict(USPEC, roles=["admin", "no-such-role"]), mapping=UF["mapping_default_only"], **base1))[0]["roles"] == [{"id": "r-admin", "name": "admin"}])
+base = dict(user=UF["user"], dr=UF["dr"], available=UF["available"])
+items = jq(UA["add"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_default_only"], **base))
+check("add: POST body = the missing declared role, with its id", items == [{"realm": "master", "uid": "u-x", "roles": [{"id": "r-admin", "name": "admin"}]}], items)
+check("add: verb POST + payload is the role array", UA["add"].get("verb") == "POST" and jq(unwrap(UA["add"]["payload"]), items[0]) == items[0]["roles"])
+items = jq(UA["remove"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_with_extra"], **base))
+check("remove: DELETE body = the extra held role only (not the declared one, not the default role)",
+      items == [{"realm": "master", "uid": "u-x", "roles": [{"id": "r-cr", "name": "create-realm"}]}], items)
+check("remove: verb DELETE, runs after add", UA["remove"].get("verb") == "DELETE" and UA["remove"]["dependsOn"]["name"] == "add")
+check("remove: the default role alone is never removed",
+      jq(UA["remove"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_default_only"], **base)) == [])
+check("remove: a DECLARED default role is not removed either",
+      jq(UA["remove"]["dependsOn"]["iterator"], ux(spec=dict(USPEC, roles=["admin", "default-roles-master"]), mapping=UF["mapping_exact"], **base)) == [])
+check("exact set -> add and remove both skipped",
+      jq(UA["add"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_exact"], **base)) == []
+      and jq(UA["remove"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_exact"], **base)) == [])
+check("composite roles are never expanded: the lookup is the direct mapping (role-mappings/realm, not /composite)",
+      "composite" not in unwrap(UA["mapping"]["path"]))
+spec_unknown = dict(USPEC, roles=["admin", "no-such-role"])
+items = jq(UA["add"]["dependsOn"]["iterator"], ux(spec=spec_unknown, mapping=UF["mapping_default_only"], **base))
+check("add: an unknown role name is not sent", items[0]["roles"] == [{"id": "r-admin", "name": "admin"}], items)
+check("apply with no user yet -> every mutation skipped (no-op create)",
+      jq(UA["add"]["dependsOn"]["iterator"], ux(user=[], dr=UF["dr"], available=UF["available"])) == []
+      and jq(UA["remove"]["dependsOn"]["iterator"], ux(user=[], dr=UF["dr"], available=UF["available"])) == [])
+check("apply composes nothing: its filter is {}", uras["apply"]["spec"]["filter"] == "{}")
+
+# --- delete: remove every held role but the default role, verify by re-reading
+check("delete chain order", [s["name"] for s in uras["delete"]["spec"]["api"]] == ["user", "dr", "mapping", "del", "verify"])
+items = jq(UD["del"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_with_extra"], user=UF["user"], dr=UF["dr"]))
+check("delete: DELETE body = every held role except the default role",
+      len(items) == 1 and sorted(r["name"] for r in items[0]["roles"]) == ["admin", "create-realm"] and UD["del"].get("verb") == "DELETE", items)
+check("delete: only the default role held -> no-op", jq(UD["del"]["dependsOn"]["iterator"], ux(mapping=UF["mapping_default_only"], user=UF["user"], dr=UF["dr"])) == [])
+check("delete: user already gone -> no-op", jq(UD["del"]["dependsOn"]["iterator"], ux(user=[])) == [])
+UDF = uras["delete"]["spec"]["filter"]
+check("delete: only the default role remains -> released",
+      jq(UDF, ux(user=UF["user"], dr=UF["dr"], verify=UF["mapping_default_only"])) == {})
+check("delete: a managed role is STILL mapped -> raises (finalizer held), naming it",
+      "admin" in sh(["jq", "-c", UDF], input=json.dumps(ux(user=UF["user"], dr=UF["dr"], verify=UF["mapping_exact"]))).stderr)
+for desc, kw in (("user lookup 401", dict(userError=[{"code": 401}])),
+                 ("verification read 503", dict(user=UF["user"], dr=UF["dr"], verifyError=[{"code": 503}])),
+                 ("delete call 500", dict(user=UF["user"], dr=UF["dr"], mappingError=[{"code": 500}]))):
+    check(f"delete: {desc} -> raises (finalizer held)", raises(UDF, ux(**kw)))
+for desc, kw in (("realm gone (404)", dict(userError=[{"code": 404}])), ("user gone", dict(user=[])),
+                 ("user deleted mid-way (404 on the re-read)", dict(user=UF["user"], dr=UF["dr"], verifyError=[{"code": 404}]))):
+    check(f"delete: {desc} -> released", jq(UDF, ux(**kw)) == {})
+
+ur_role = [d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"].endswith("-userrealmrolemapping-get-self")]
+ur_bind = [d for d in docs if d.get("kind") == "ClusterRoleBinding" and d["metadata"]["name"].endswith("-userrealmrolemapping-get-self")]
+check("RBAC: ONE ClusterRole that may only GET keycloakuserrealmrolemappings",
+      len(ur_role) == 1 and ur_role[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakuserrealmrolemappings"], "verbs": ["get"]}],
+      ur_role)
+check("RBAC: bound to ONLY this controller's authn User, not the shared group krateo:rdc",
+      len(ur_bind) == 1 and ur_bind[0]["subjects"] == [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User",
+                                                       "name": "keycloakuserrealmrolemappings-keycloak.ogen.krateo.io-v1alpha1"}]
+      and ur_bind[0]["roleRef"]["name"] == ur_role[0]["metadata"]["name"], ur_bind)
+
+# ===========================================================================
+# KeycloakUser credentials[].applyOn: the update body (requestTransform) drops a create-only credential
+# ===========================================================================
+print()
+print("KeycloakUser credentials[].applyOn")
+urd2 = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("-user"))
+upd = next(v for v in urd2["spec"]["resource"]["verbsDescription"] if v["action"] == "update")
+RT = upd["requestTransform"]["inline"]
+crt = next(v for v in urd2["spec"]["resource"]["verbsDescription"] if v["action"] == "create")["requestTransform"]["inline"]
+check("create: applyOn is stripped from every credential (Keycloak rejects it) and the credential is kept, whatever its applyOn",
+      jq(crt, {"username": "a", "credentials": [{"type": "password", "value": "x", "applyOn": "create"}, {"type": "otp", "applyOn": "always"}]})
+      == {"username": "a", "credentials": [{"type": "password", "value": "x"}, {"type": "otp"}]})
+check("create: no credentials -> the body is unchanged", jq(crt, {"username": "a"}) == {"username": "a"})
+PW = {"type": "password", "temporary": True, "value": "x"}
+OTP = {"type": "otp", "secretData": "y"}
+check("applyOn create: the password is NOT in the update body (and no empty credentials key is left)",
+      jq(RT, {"username": "a", "credentials": [dict(PW, applyOn="create")]}) == {"username": "a"})
+check("applyOn always: the password stays in the update body, applyOn removed",
+      jq(RT, {"username": "a", "credentials": [dict(PW, applyOn="always")]}) == {"username": "a", "credentials": [PW]})
+check("applyOn absent behaves as always (existing CRs)",
+      jq(RT, {"username": "a", "credentials": [PW]}) == {"username": "a", "credentials": [PW]})
+check("an OTP credential is still dropped from the update body",
+      jq(RT, {"username": "a", "credentials": [PW, OTP]}) == {"username": "a", "credentials": [PW]})
+check("mixed: only the applyOn create credential is dropped",
+      jq(RT, {"username": "a", "credentials": [dict(PW, applyOn="create"), dict(OTP, applyOn="always")]}) == {"username": "a"})
+check("no credentials -> the body is unchanged", jq(RT, {"username": "a", "firstName": "f"}) == {"username": "a", "firstName": "f"})
+aoy = yaml.safe_load(open(os.path.join(CHART, "assets", "user.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
+ao = aoy["components"]["schemas"]["CredentialRepresentation"]["properties"]["applyOn"]
+check("the applyOn schema is an enum always|create with NO default (an absent applyOn means always, so existing resources are not rewritten)", ao["enum"] == ["always", "create"] and "default" not in ao, ao)
+
 # ---------------------------------------------------------------------------
 print()
 if FAILS:

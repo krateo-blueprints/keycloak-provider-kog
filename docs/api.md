@@ -88,6 +88,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakClientFlowBinding` | bind/clear on `…/clients/{uuid}` (the one key of `authenticationFlowBindingOverrides`), delegated to RESTActions (0.19.0) | natural key `realm` + `clientId` + `type`; the flow is named by `flowAlias`, the UUIDs are resolved |
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
+| `KeycloakUserRealmRoleMapping` | delegated — see below | `(realm, username)` |
 
 `KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` in any namespace declares
 `authenticationFlowBindingOverrides.<type>` for the same realm and `clientId`, the binding is not bound, writes nothing and its
@@ -195,6 +196,72 @@ spec:
 Same deployment requirements as `KeycloakAuthenticationExecution`: Snowplow + authn wired into the
 rest-dynamic-controller deployment and the Endpoint Secret (`snowplow.endpointSecretName`). The chart
 renders the controller's authn allowlist CR and least-privilege RBAC (`executionIdentity`).
+
+## KeycloakUserRealmRoleMapping — the delegated contract
+
+The exact set of **realm** roles one user (`username`, in `realm`) holds as direct mappings, for example a named administrator of the
+`master` realm. Keycloak has no call that replaces a role set and addresses the user only by UUID, so the verbs
+are delegated to Snowplow `RESTAction`s (`rd-userrealmrolemapping.yaml` + `restactions-userrealmrolemapping.yaml`) that resolve the user
+by username. The shape is that of `KeycloakClientOptionalClientScope`: no `get` verb, and a delete that verifies its own outcome.
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUserRealmRoleMapping
+metadata:
+  name: admin-e2e-roles
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: master
+  username: admin-e2e
+  roles:
+    - admin
+```
+
+- **Identifiers:** `realm`, `username` (create-only: changing one re-targets the reconcile and leaves the old mappings in place).
+  The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
+- **Status fields:** `found`, `userId`, `defaultRole`, `heldRoles` (the held names, sorted, as one JSON string: `statusSchema` admits scalars only), `reason` (see below).
+- **Exactly these roles.** A role mapped by hand is removed at the next reconcile; a declared role that is missing is added. Only the
+  declared names are mapped: composite roles are never expanded.
+- **The realm's default role is outside the managed set.** Keycloak maps `default-roles-<realm>` directly onto every user, and
+  removing it takes away the user's account access, so it is neither compared nor removed unless the CR declares it. The delete
+  never removes it either, declared or not.
+- **A user that does not exist yet is waited for**, not an error: the CR is not Ready, the create is a no-op, and it converges once the user exists
+  (a `KeycloakUser` applied in the same `kubectl apply` is enough).
+- **A role that does not exist in the realm** keeps the CR not Ready and `status.reason` names it
+  (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted. The reason is composed by the
+  **observe** alone, from the CR's own `spec.roles` and one `GET /roles/<name>` per declared role (200 present, 404 missing; no listing of the realm's
+  roles and no page cap; any other status makes the reason say the lookup failed and name the status, never "not found"), so it is the same on every reconcile and is `""` once nothing
+  is missing. It is not a raised error: snowplow withholds the value of a jq error, so a raised message never reaches the CR.
+- **The observe reads its own CR.** rest-dynamic-controller hands an `observeApiRef` RESTAction only the CR's name, namespace, uid and
+  identifiers, never its spec, and `spec.roles` is an array that cannot be an identifier. The observe therefore `get`s the CR through the
+  Kubernetes API as the controller's authn identity. The chart renders the grant (`templates/delegation-identity.yaml`, with
+  `executionIdentity` enabled): a ClusterRole `<namespace>-<release>-userrealmrolemapping-get-self` allowing only `get` on
+  `keycloakuserrealmrolemappings`, bound by a ClusterRoleBinding to only that controller's authn `User`
+  (`keycloakuserrealmrolemappings-<resourceGroup>-v1alpha1`), not to the shared group. It is cluster-wide because the CR may live in any
+  namespace. Without the grant `status.reason` is `cannot read the resource itself, so the declared roles are unknown: <the failure, e.g. 403 Forbidden>`
+  and the CR is not Ready; nothing is guessed. If you run with `executionIdentity.enabled: false`, supply an equivalent grant yourself.
+- **A failed write surfaces.** The apply's role-mapping `POST` and `DELETE` do not tolerate failure: a 403 or 500 fails the update and the CR
+  shows `Synced=False` with the status. They are still sent when another declared role is missing, so the roles that exist are granted.
+- **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the
+  user's mappings and holds the finalizer until none is left. The user itself is never touched.
+
+Same deployment requirements as `KeycloakServiceAccountRoleMapping` (Snowplow + authn wired into the rest-dynamic-controller
+deployment, the Endpoint Secret, and the controller identity the chart renders).
+
+## `KeycloakUser` `credentials[].applyOn`
+
+`spec.credentials[].applyOn` (`always` | `create`; absent means `always`, there is no schema default) chooses when a credential is sent to Keycloak.
+
+- `always` (what an absent field means, and the behaviour of every release before this field): the credential is sent on create **and on every
+  update**, so the password in `valueSecretRef` is re-applied whenever the user is updated (rotation).
+- `create`: the credential is sent **only when the user is created**. The update request drops it, so a password the user later
+  changed (for example after a forced `UPDATE_PASSWORD`) is never reset by a later update of the `KeycloakUser`, whatever the Secret
+  holds afterwards. Use it for a human's initial password. Changing `applyOn` on an existing user changes nothing in Keycloak by itself.
+
+`temporary: true` is sent on create like any credential field, so Keycloak adds `UPDATE_PASSWORD`; `requiredActions` is create-only
+as before. A new initial password for a user that already exists is a deliberate act outside this resource (reset it in Keycloak).
 
 ## `KeycloakRealm.emailTheme`
 

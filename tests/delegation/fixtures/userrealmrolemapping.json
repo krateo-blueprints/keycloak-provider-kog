@@ -1,0 +1,25 @@
+{
+  "user": [
+    {"id": "u-x", "username": "admin-e2e"},
+    {"id": "u-y", "username": "admin-e2e2"}
+  ],
+  "dr": {"realm": "master", "defaultRole": {"id": "r-def", "name": "default-roles-master"}},
+  "available": [
+    {"id": "r-def", "name": "default-roles-master", "composite": true},
+    {"id": "r-admin", "name": "admin", "composite": true},
+    {"id": "r-cr", "name": "create-realm", "composite": true},
+    {"id": "r-off", "name": "offline_access"}
+  ],
+  "mapping_default_only": [
+    {"id": "r-def", "name": "default-roles-master", "composite": true}
+  ],
+  "mapping_exact": [
+    {"id": "r-def", "name": "default-roles-master", "composite": true},
+    {"id": "r-admin", "name": "admin", "composite": true}
+  ],
+  "mapping_with_extra": [
+    {"id": "r-def", "name": "default-roles-master", "composite": true},
+    {"id": "r-admin", "name": "admin", "composite": true},
+    {"id": "r-cr", "name": "create-realm", "composite": true}
+  ]
+}
