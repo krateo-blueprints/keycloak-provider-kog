@@ -52,14 +52,16 @@ spec:
         defaultRole: string
         heldRoles: string
         reason: string
-      # Drift => update: the held set differs from the declared set (extra OR missing role). The realm's default role
-      # is outside the managed set unless it is declared.
+      # Drift => update: the held set differs from the declared set (extra OR missing role), or status.reason is not empty (a declared
+      # role does not exist in the realm, or the CR could not read itself): nothing the apply can do fixes either, so the CR stays not Ready
+      # until the realm has the role / the grant is back. The realm's default role is outside the managed set unless it is declared.
       upToDateExpr:
         inline: >-
           (.status.defaultRole // "") as $d
           | ((.spec.roles // []) | unique) as $want
-          | ((((.status.heldRoles // "[]") | fromjson)
-              | map(select((. != $d) or ($want | any(. == $d)))) | sort) == $want)
+          | ((.status.reason // "") == "")
+            and ((((.status.heldRoles // "[]") | fromjson)
+                  | map(select((. != $d) or ($want | any(. == $d)))) | sort) == $want)
     # Create and update are the same idempotent convergence: add missing, remove extra.
     createApiRef:
       name: {{ .Release.Name }}-userrealmrolemapping-apply

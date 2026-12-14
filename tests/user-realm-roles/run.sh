@@ -19,7 +19,12 @@
 #                are unchanged. NEGATIVE CONTROL: with applyOn=always the same steps reset the password
 #   exact        a role added by hand is removed by the controller; the default role is not
 #   waiting      a mapping for a user that does not exist yet is not Ready and is not an error; once the user exists it converges
-#   missing role a declared role that does not exist keeps the mapping not Ready, and the message names it
+#   missing role a declared role that does not exist keeps the mapping not Ready, and status.reason (composed by the observe from
+#                the CR's own spec and Keycloak) names it, identically on 5 consecutive reads; creating the role clears the reason and
+#                makes the CR Ready
+#   spec edit    dropping the missing role from spec.roles clears the reason and makes the CR Ready within a stated bound (the
+#                measured seconds are printed): this is the test that would catch a stale CR served to the observe
+#   RBAC         with the controller's get grant removed the CR says it cannot read itself (403) and is not Ready; restored, it recovers
 #   delete       deleting the mapping removes admin and leaves the default role and the user
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -408,17 +413,60 @@ until_cmd 72 5 ready $KU late-user && pass "late-user created" || fail "late-use
 late_ok() { ready $KM late-roles && [ "$(held_managed late-user)" = '["offline_access"]' ]; }
 until_cmd 120 10 late_ok && pass "once the user exists the mapping converges: late-user holds [offline_access] and the CR is Ready" || fail "late-roles did not converge: $(held_managed late-user)"
 map_cr bad-roles mtemp admin-does-not-exist | kc apply -f - >/dev/null
-# The WHOLE message, never cut: a Ready condition that is not True, and status.reason naming the missing role.
-bad_json() { kc -n $NS get $KM bad-roles -o json; }
-bad_full() { bad_json | jq -r '"status.reason: \(.status.reason // "")\n" + ([.status.conditions[]? | "\(.type)=\(.status) \(.reason): \(.message)"] | join("\n"))'; }
-# reason_names TEXT ROLE: the assertion itself, so the control below runs the very same function
+# status.reason is composed by the observe alone, from the CR's own spec.roles and the realm's roles (the observe reads its own CR
+# through the Kubernetes API). Everything below prints the WHOLE message, never a cut one.
+cr_json() { kc -n $NS get $KM "$1" -o json; }
+reason_of() { cr_json "$1" | jq -r '.status.reason // ""'; }
+ready_of() { cr_json "$1" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status // "none"'; }
+full_of() { cr_json "$1" | jq -r '"status.reason: \(.status.reason // "")\n" + ([.status.conditions[]? | "\(.type)=\(.status) \(.reason): \(.message)"] | join("\n"))'; }
+# reason_names TEXT ROLE: the assertion itself, so the paired control below runs the very same function
 reason_names() { printf %s "$1" | grep -qF -- "$2"; }
-bad_named() { reason_names "$(bad_json | jq -r '.status.reason // ""')" admin-does-not-exist && [ "$(bad_json | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status')" != True ]; }
 reason_names "realm role(s) not found in realm master: " admin-does-not-exist && fail "control: the assertion accepted a reason that lacks the role name" || pass "control: the assertion rejects a reason that does not name the role"
 reason_names "realm role(s) not found in realm master: admin-does-not-exist" admin-does-not-exist && pass "control: the assertion accepts a reason that names the role" || fail "control: the assertion rejects a reason that names the role"
+bad_named() { reason_names "$(reason_of bad-roles)" admin-does-not-exist && [ "$(ready_of bad-roles)" != True ]; }
 until_cmd 60 10 bad_named && pass "a missing role keeps the mapping not Ready and status.reason names it" || fail "bad-roles: not Ready with the role named in status.reason"
-echo "bad-roles, full status message:"; bad_full
+echo "bad-roles, full status message:"; full_of bad-roles
+WANT_REASON="realm role(s) not found in realm master: admin-does-not-exist"
+[ "$(reason_of bad-roles)" = "$WANT_REASON" ] && pass "bad-roles reason is exactly: $WANT_REASON" || fail "bad-roles reason is not the expected text: $(reason_of bad-roles)"
 [ "$(held_managed mtemp)" = '[]' ] && pass "nothing was granted to mtemp" || fail "mtemp holds $(held_managed mtemp)"
+# STABILITY control: the reason is one pure function of the spec and Keycloak, so it is identical on every read, never cleared between.
+R0=$(reason_of bad-roles); SAME=1
+for i in 1 2 3 4; do sleep 10; Ri=$(reason_of bad-roles); echo "stability read $i (+$((i*10)) s): ready=$(ready_of bad-roles) reason='$Ri'"; [ "$Ri" = "$R0" ] && [ -n "$Ri" ] || SAME=0; done
+[ "$SAME" = 1 ] && pass "STABILITY: status.reason was identical and non-empty on 5 consecutive reads 10 s apart" || fail "STABILITY: status.reason changed or was empty between reads"
+# POSITIVE control: create the missing role in Keycloak; the reason must go to "" and the CR must become Ready.
+echo "creating realm role admin-does-not-exist: HTTP $(api POST "/roles" -d '{"name":"admin-does-not-exist"}' -o /dev/null -w '%{http_code}')"
+T0=$(date +%s)
+bad_fixed() { [ -z "$(reason_of bad-roles)" ] && [ "$(ready_of bad-roles)" = True ]; }
+until_cmd 60 5 bad_fixed && pass "POSITIVE: after the role exists the reason is empty and the CR is Ready ($(( $(date +%s) - T0 )) s)" || { fail "POSITIVE: the reason did not clear / the CR is not Ready within 300 s"; full_of bad-roles; }
+[ "$(held_managed mtemp)" = '["admin-does-not-exist"]' ] && pass "mtemp now holds [admin-does-not-exist]" || fail "mtemp holds $(held_managed mtemp)"
+
+step "f2. spec-edit control: dropping the missing role from spec.roles clears the reason (would catch a stale CR served to the observe)"
+user_cr medit always false medit '[]' mtemp-pw | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU medit && pass "medit created" || fail "medit not Ready"
+map_cr edit-roles medit offline_access edit-missing-role | kc apply -f - >/dev/null
+edit_named() { reason_names "$(reason_of edit-roles)" edit-missing-role; }
+until_cmd 60 10 edit_named && pass "edit-roles: reason names edit-missing-role: $(reason_of edit-roles)" || fail "edit-roles: the missing role is not named"
+full_of edit-roles
+SPECEDIT_BOUND=300
+kc -n $NS patch $KM edit-roles --type merge -p '{"spec":{"roles":["offline_access"]}}' >/dev/null && echo "edit-roles spec.roles edited to [offline_access] at $(now)"
+T0=$(date +%s)
+edit_fixed() { [ -z "$(reason_of edit-roles)" ] && [ "$(ready_of edit-roles)" = True ]; }
+until_cmd $((SPECEDIT_BOUND/5)) 5 edit_fixed; EDIT_RC=$?
+SPECEDIT_S=$(( $(date +%s) - T0 ))
+echo "SPECEDIT seconds=$SPECEDIT_S bound=${SPECEDIT_BOUND}s"
+[ $EDIT_RC = 0 ] && pass "SPEC-EDIT: after the spec edit the reason is empty and the CR is Ready in $SPECEDIT_S s (bound ${SPECEDIT_BOUND} s)" || { fail "SPEC-EDIT: reason/Ready did not follow the spec edit within ${SPECEDIT_BOUND} s: a stale CR is served to the observe, or the observe did not re-run"; full_of edit-roles; }
+
+step "f3. negative RBAC control: without its get grant the CR says it cannot read itself, and is not Ready; restored, it recovers"
+CRB=$NS-keycloak-config-kog-userrealmrolemapping-get-self
+kc get clusterrolebinding $CRB -o json | jq 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.managedFields)' > $WK/crb.json
+[ -s $WK/crb.json ] && pass "the controller's get grant exists ($CRB) and is saved" || fail "no ClusterRoleBinding $CRB"
+kc delete clusterrolebinding $CRB >/dev/null && echo "grant removed at $(now)"
+rbac_denied() { reason_names "$(reason_of edit-roles)" "cannot read the resource itself" && reason_names "$(reason_of edit-roles)" 403 && [ "$(ready_of edit-roles)" != True ]; }
+until_cmd 60 5 rbac_denied && pass "NEGATIVE: without the grant the reason says the CR cannot read itself and names 403, and the CR is not Ready" || fail "NEGATIVE: the denial is not reported"
+echo "edit-roles, full status message without the grant:"; full_of edit-roles
+kc apply -f $WK/crb.json >/dev/null && echo "grant restored at $(now)"
+T0=$(date +%s)
+until_cmd 60 5 edit_fixed && pass "RESTORED: with the grant back the reason is empty and the CR is Ready again ($(( $(date +%s) - T0 )) s)" || { fail "RESTORED: the CR did not recover"; full_of edit-roles; }
 
 step "g. deleting the mapping removes admin"
 kc -n $NS delete $KM madmin-roles --wait=false >/dev/null
@@ -426,12 +474,12 @@ gone_cr() { [ -z "$(kc -n $NS get $KM madmin-roles -o name 2>/dev/null)" ]; }
 until_cmd 120 10 gone_cr && pass "the mapping CR is gone (the finalizer was released after the delete verified)" || { fail "madmin-roles was not released in 20 min"; kc -n $NS get $KM madmin-roles -o yaml | tail -30; }
 [ "$(held_managed madmin)" = '[]' ] && pass "admin was removed from madmin: mappings minus the default role == []" || fail "madmin still holds $(held_managed madmin)"
 [ "$(held madmin | jq -r --arg d "$DEFROLE" 'index($d) != null')" = true ] && pass "the default role is still held and the user still exists" || fail "default role or user lost: $(held madmin)"
-kc -n $NS delete $KM late-roles bad-roles --wait=false >/dev/null 2>&1
+kc -n $NS delete $KM late-roles bad-roles edit-roles --wait=false >/dev/null 2>&1
 
 step "cleanup users"
-kc -n $NS delete $KU madmin mctl mtemp mrot late-user --ignore-not-found --wait=false >/dev/null 2>&1
+kc -n $NS delete $KU madmin mctl mtemp mrot medit late-user --ignore-not-found --wait=false >/dev/null 2>&1
 all_gone() { [ -z "$(kc -n $NS get $KU,$KM -o name 2>/dev/null)" ]; }
 until_cmd 72 5 all_gone || { echo "still present:"; kc -n $NS get $KU,$KM -o name; }
-for u in madmin mctl mtemp mrot late-user; do [ -z "$(uid_of $u)" ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
+for u in madmin mctl mtemp mrot medit late-user; do [ -z "$(uid_of $u)" ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
 echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS

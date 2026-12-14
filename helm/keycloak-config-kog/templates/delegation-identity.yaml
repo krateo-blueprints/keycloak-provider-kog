@@ -126,6 +126,41 @@ subjects:
     kind: User
     name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.clientflowbinding.kind) .Values.resourceGroup }}
 {{- end }}
+{{- if and $kogRD.userrealmrolemapping.enabled (ne (toString $ei.enabled) "false") }}
+---
+{{- /* KeycloakUserRealmRoleMapping's observe reads ITS OWN CR (restactions-userrealmrolemapping.yaml): rest-dynamic-controller hands
+an observe RESTAction no spec, and spec.roles is how it names a declared role that is missing from the realm. The CR may live in any
+namespace, so the grant is cluster-wide. It is the narrowest one that works: ONLY `get`, ONE resource, bound to ONLY this controller's
+authn identity (a `User` named after its authn ServiceAccount CR above), never to the group krateo:rdc that every delegated kind shares. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-userrealmrolemapping-get-self
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - {{ .Values.resourceGroup }}
+    resources:
+      - {{ lower $kogRD.userrealmrolemapping.kind }}s
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-userrealmrolemapping-get-self
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-userrealmrolemapping-get-self
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.userrealmrolemapping.kind) .Values.resourceGroup }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

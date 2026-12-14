@@ -221,7 +221,7 @@ spec:
 
 - **Identifiers:** `realm`, `username` (create-only: changing one re-targets the reconcile and leaves the old mappings in place).
   The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
-- **Status fields:** `found`, `userId`, `defaultRole`, `heldRoles` (the held names, sorted, as one JSON string: `statusSchema` admits scalars only), `reason`.
+- **Status fields:** `found`, `userId`, `defaultRole`, `heldRoles` (the held names, sorted, as one JSON string: `statusSchema` admits scalars only), `reason` (see below).
 - **Exactly these roles.** A role mapped by hand is removed at the next reconcile; a declared role that is missing is added. Only the
   declared names are mapped: composite roles are never expanded.
 - **The realm's default role is outside the managed set.** Keycloak maps `default-roles-<realm>` directly onto every user, and
@@ -230,8 +230,17 @@ spec:
 - **A user that does not exist yet is waited for**, not an error: the CR is not Ready, the create is a no-op, and it converges once the user exists
   (a `KeycloakUser` applied in the same `kubectl apply` is enough).
 - **A role that does not exist in the realm** keeps the CR not Ready and `status.reason` names it
-  (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted. The apply composes the reason
-  rather than raising it, because snowplow withholds the value of a jq error and a raised message never reaches the CR.
+  (`realm role(s) not found in realm <realm>: <names>`); the roles that do exist are still granted. The reason is composed by the
+  **observe** alone, from the CR's own `spec.roles` and the realm's roles, so it is the same on every reconcile and is `""` once nothing
+  is missing. It is not a raised error: snowplow withholds the value of a jq error, so a raised message never reaches the CR.
+- **The observe reads its own CR.** rest-dynamic-controller hands an `observeApiRef` RESTAction only the CR's name, namespace, uid and
+  identifiers, never its spec, and `spec.roles` is an array that cannot be an identifier. The observe therefore `get`s the CR through the
+  Kubernetes API as the controller's authn identity. The chart renders the grant (`templates/delegation-identity.yaml`, with
+  `executionIdentity` enabled): a ClusterRole `<namespace>-<release>-userrealmrolemapping-get-self` allowing only `get` on
+  `keycloakuserrealmrolemappings`, bound by a ClusterRoleBinding to only that controller's authn `User`
+  (`keycloakuserrealmrolemappings-<resourceGroup>-v1alpha1`), not to the shared group. It is cluster-wide because the CR may live in any
+  namespace. Without the grant `status.reason` is `cannot read the resource itself, so the declared roles are unknown: <the failure, e.g. 403 Forbidden>`
+  and the CR is not Ready; nothing is guessed. If you run with `executionIdentity.enabled: false`, supply an equivalent grant yourself.
 - **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the
   user's mappings and holds the finalizer until none is left. The user itself is never touched.
 
