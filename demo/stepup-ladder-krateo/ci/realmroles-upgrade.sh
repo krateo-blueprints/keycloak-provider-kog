@@ -150,6 +150,12 @@ elif [ "$PHASE" = pre ]; then
   until_cmd 36 5 has_present && ok "BEFORE: the role that exists ($PRESENT) is granted: $(held)" || bad "BEFORE: $PRESENT is not granted: $(held)"
   rs_crd_schema
   rs_sample rr-probe-roles before 1 || true
+  # The stamp of a Ready=False sample, kept for the after phase (STAMP-CLASS): poll until Ready is False (a True sample is the #1282 window).
+  for _ in $(seq 1 18); do
+    [ "$RS_LAST_STATUS" = False ] && break
+    sleep 5; rs_sample rr-probe-roles before-stamp 1 >/dev/null || true
+  done
+  [ "$RS_LAST_STATUS" = False ] && echo "$RS_LAST_LTT" > "${OUT:-.}/realmroles-before-stamp" && echo "BEFORE: Ready=False stamp kept for the after phase: $RS_LAST_LTT" || echo "BEFORE: no Ready=False sample to keep"
   rs_summary before
   [ "$RS_FAIL" = 0 ] && ok "BEFORE: no Ready=True sample outside the known oasgen#1282 window" || bad "BEFORE: Ready=True with a non-empty status.reason and no matching update in the controller log"
 else
@@ -167,10 +173,22 @@ else
   for i in 1 2 3 4 5; do
     [ "$i" -gt 1 ] && sleep 10
     r=$(reason_of); rs_sample rr-probe-roles after-stability "$i" || true
+    if [ "$RS_LAST_STATUS" = False ]; then [ -n "${FIRST_FALSE:-}" ] || FIRST_FALSE=$RS_LAST_LTT; LAST_FALSE=$RS_LAST_LTT; fi
     [ "$r" = "$WANT" ] || SAME=0
   done
   [ "$SAME" = 1 ] && ok "AFTER: status.reason was identical on 5 consecutive reads 10 s apart" || bad "AFTER: status.reason changed between reads"
   rs_summary after
+  # STAMP-CLASS: a NEW Ready=False stamp means Ready was non-False in between (condition.Upsert keeps the stamp while Status is unchanged).
+  # Classified against the controller logs (the old controller's, saved before the upgrade, and the current one's).
+  BEFORE_STAMP=$(cat "${OUT:-.}/realmroles-before-stamp" 2>/dev/null || true); [ -n "$BEFORE_STAMP" ] || BEFORE_STAMP=${FIRST_FALSE:-}
+  if [ -n "$BEFORE_STAMP" ] && [ -n "${LAST_FALSE:-}" ]; then
+    kubectl -n $NS logs "deploy/$RELEASE-userrealmrolemapping-controller" --tail=-1 > "${OUT:-.}/realmroles-controller-stamp.log" 2>&1
+    SC_LOGS=("${OUT:-.}/realmroles-controller-stamp.log"); [ -s "${OUT:-.}/realmroles-controller-pre.log" ] && SC_LOGS=("${OUT:-.}/realmroles-controller-pre.log" "${SC_LOGS[@]}")
+    python3 "$ROOT/tests/lib/stamp_class.py" rr-probe-roles "$BEFORE_STAMP" "$LAST_FALSE" "${SC_LOGS[@]}"
+    [ $? = 0 ] && ok "STAMP-CLASS: the Ready=False stamp is explained" || bad "STAMP-CLASS: the Ready=False stamp moved and nothing explains it, or the instrument saw no write lines"
+  else
+    bad "STAMP-CLASS: no Ready=False sample on both sides (before='${BEFORE_STAMP:-}' after='${LAST_FALSE:-}')"
+  fi
   [ "$RS_FAIL" = 0 ] && ok "AFTER: no Ready=True sample outside the known oasgen#1282 window" || bad "AFTER: Ready=True with a non-empty status.reason and no matching update in the controller log"
   T0=$(date +%s)
   echo "creating realm role $MISSING: HTTP $(api POST "/roles" -d "$(jq -cn --arg n "$MISSING" '{name: $n}')" -o /dev/null -w '%{http_code}')"

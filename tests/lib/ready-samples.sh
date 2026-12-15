@@ -30,7 +30,7 @@ rs_sample() { # rs_sample CRNAME TAG N
   ltt=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].lastTransitionTime // "-"')
   gen=$(echo "$j" | jq -r '.metadata.generation // "-"'); og=$(echo "$j" | jq -r '.status.observedGeneration // "-"')
   sr=$(echo "$j" | jq -r '.status.reason // ""')
-  RS_TOTAL=$((RS_TOTAL+1)); cls=ok; ctl=""
+  RS_TOTAL=$((RS_TOTAL+1)); cls=ok; ctl=""; RS_LAST_STATUS=$st; RS_LAST_LTT=$ltt
   # INSTRUMENT CONTROL, before anything is classified: the log must hold at least one delegated write line for this CR over the whole run.
   # A log that cannot show one (wrong source, parse failure, truncation) must fail the run, not classify samples against nothing.
   rs_fetch_log

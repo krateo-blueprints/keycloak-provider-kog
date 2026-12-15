@@ -50,6 +50,24 @@ OGJ='{"metadata":{"generation":3},"status":{"conditions":[{"type":"Ready","statu
 RS_OG_WAIT=0 rs_og_control cr9 > "$D/og.out"; t "unset after a clean observe is reported as a finding" "$(grep -c 'UNSET after a clean up-to-date observe' "$D/og.out")" 1
 mk "Successfully requested update of external resource" 2026-12-14T10:00:30Z
 RS_OG_WAIT=0 rs_og_control cr9 > "$D/og.out"; t "a newer write after the observe -> control not reached" "$(grep -c 'control not reached' "$D/og.out")" 1
+# rs_summary: zero True samples prints XPASS-CANDIDATE and counts nothing; with known samples it prints the counts
+RS_TOTAL=5; RS_TRUE=0; RS_KNOWN=0; RS_FAIL=0; out=$(rs_summary t)
+case $out in *"READY-SAMPLES t total=5 ready_true=0 known_fail_oasgen1282=0 fail=0"*"XPASS-CANDIDATE t: no Ready=True sample in 5 reads"*) r=0 ;; *) r=1 ;; esac; t "rs_summary: no True sample -> counts and XPASS-CANDIDATE" "$r" 0
+t "...and XPASS-CANDIDATE is not a failure" "$RS_FAIL" 0
+RS_TOTAL=5; RS_TRUE=2; RS_KNOWN=2; RS_FAIL=0; out=$(rs_summary t)
+case $out in *"READY-SAMPLES t total=5 ready_true=2 known_fail_oasgen1282=2 fail=0"*) r=0 ;; *) r=1 ;; esac; t "rs_summary: with known samples -> the counts" "$r" 0
+case $out in *XPASS-CANDIDATE*) r=1 ;; *) r=0 ;; esac; t "...and no XPASS-CANDIDATE" "$r" 0
+# STAMP-CLASS on the REAL log of the 0.21.0 arm (a cycle where the stamp moved 23:29:07Z -> 23:32:07Z while the arm passed silently)
+SC="$HERE/stamp_class.py"; L21="$HERE/fixtures/mapping-controller-0.21.0-post.log"
+out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$L21"); rc=$?
+t "STAMP-CLASS real log: stamp moved to the confirmation's second -> known-fail-oasgen1282, exit 0" "$rc" 0
+case $out in *"matched=[2026-12-14T23:32:02.040599652Z Successfully requested update of external resource] + [2026-12-14T23:32:07.150369117Z Post-write confirmation"*"class=known-fail-oasgen1282"*) r=0 ;; *) r=1 ;; esac; t "...printing the matched update and confirmation lines" "$r" 0
+out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:29:07Z "$L21"); t "STAMP-CLASS: stamp == before -> closed" "$(echo "$out" | grep -c 'class=closed')" 1
+out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:30:41Z "$L21"); rc=$?; t "STAMP-CLASS: a moved stamp no confirmation explains -> FAIL exit 1" "$rc" 1
+out=$(python3 "$SC" some-other-cr 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$L21"); rc=$?; t "STAMP-CLASS: instrument control, no write line for the CR -> FAIL" "$rc$(echo "$out" | grep -c 'instrument saw no write lines for some-other-cr; log source')" "11"
+STAMP_EXPECT=fixed python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$L21" >/dev/null; t "STAMP-CLASS: STAMP_EXPECT=fixed turns the known-fail into FAIL" "$?" 1
+# two logs (old controller, then the new one), oldest first
+out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$HERE/fixtures/mapping-controller-0.21.0-pre.log" "$L21"); t "STAMP-CLASS: two logs are merged" "$(echo "$out" | grep -c 'class=known-fail-oasgen1282')" 1
 # ROOT CAUSE of the live miss, reproduced: a plain jq stops at the klog text lines of the real log and never reaches the write lines.
 plain=$(jq -r 'select(.msg == "Successfully requested update of external resource") | .timestamp' "$HERE/fixtures/mapping-controller-0.20.2-post.log" 2>/dev/null | wc -l | tr -d ' ')
 t "root cause: a plain jq over the real log finds no update line (parse error at the klog text lines)" "$plain" 0
