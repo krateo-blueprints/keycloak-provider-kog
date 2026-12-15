@@ -292,7 +292,7 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   [ "${PIPESTATUS[0]}" = 0 ] && pass "snapshot recorded" || { fail "snapshot"; exit 1; }
   if [ -n "${UPGRADE_PROBE:-}" ]; then
     step "KeycloakUserRealmRoleMapping on the OLD chart $UPGRADE_FROM (ci/realmroles-upgrade.sh PHASE=pre)"
-    PHASE=pre "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles pre-upgrade" || fail "realmroles pre-upgrade"
+    PHASE=pre OUT=$OUT "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles pre-upgrade" || fail "realmroles pre-upgrade"
   fi
   step "helm upgrade keycloak-config-kog $UPGRADE_FROM -> $KOGV (no --reuse-values)"
   hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
@@ -347,11 +347,11 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   done
   if [ -n "${UPGRADE_PROBE:-}" ]; then
     step "KeycloakUserRealmRoleMapping after the upgrade (ci/realmroles-upgrade.sh PHASE=post)"
-    PHASE=post "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles post-upgrade" || fail "realmroles post-upgrade"
+    PHASE=post OUT=$OUT "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles post-upgrade" || fail "realmroles post-upgrade"
   fi
   if [ -n "${XNS_UPGRADE:-}" ]; then
     step "cross-namespace guard after the upgrade, snowplow NOT restarted (ci/binding-e2e.sh XNS_PHASE=post)"
-    XNS_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
+    XNS_PHASE=post XNS_FROM_VERSION=$UPGRADE_FROM WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
   fi
   echo "SUMMARY FAILS=$FAILS $(now)"
   exit $FAILS

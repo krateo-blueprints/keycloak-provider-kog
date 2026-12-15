@@ -19,38 +19,15 @@ instrument saw nothing"); any cycle is unexplained; or, unless STAMP_EXPECT=fixe
 a controller that has the defect; with STAMP_EXPECT=fixed, K == 0 with at least one closed cycle prints the XPASS line instead).
 
 usage: stamp_cycles.py CR LOGFILE SAMPLESFILE        (SAMPLESFILE lines: "<ISO sample time> <Ready status> <Ready lastTransitionTime>")"""
-import json, os, sys
-from datetime import datetime, timezone
+import os, sys
 
-UPDATE = "Successfully requested update of external resource"
-CONFIRM = "Post-write confirmation"
-
-
-def ts(s):
-    base, _, frac = s.strip().rstrip("Z").partition(".")
-    d = datetime.strptime(base, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-    return d.timestamp() + (float("0." + frac) if frac else 0.0)
-
-
-def sec(s):
-    return int(ts(s))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from stamp_rule import ts, sec, read_events, classify  # the one rule; see stamp_rule.py
 
 
 def events(path, cr):
-    out = []
-    for line in open(path, encoding="utf-8", errors="replace"):
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(d, dict) and d.get("name") == cr:
-            out.append(("line", d["timestamp"]))
-            m = d.get("msg", "")
-            if m == UPDATE:
-                out.append(("update", d["timestamp"]))
-            elif m.startswith(CONFIRM):
-                out.append(("confirm", d["timestamp"]))
-    return sorted(out, key=lambda e: ts(e[1]))
+    """Compatibility view of stamp_rule.read_events: ('line'|'update'|'confirm', timestamp), sorted."""
+    return [(k, t) for _, t, k, _ in read_events(path, cr) if k in ("line", "update", "confirm")]
 
 
 def judge(cr, logpath, samplespath):
@@ -83,12 +60,8 @@ def judge(cr, logpath, samplespath):
         if post is None:
             cycles.append((u, conf, before, "-", "unjudged: no sample after the confirmation"))
             continue
-        if sec(conf) <= sec(post) <= sec(conf) + 1:
-            c = "known-fail-oasgen1282"
-        elif sec(post) == sec(before) and post == before:
-            c = "closed"
-        else:
-            c = "unexplained"
+        cls, _ = classify(before, post, [(ts(conf), conf, "confirm", "")])
+        c = {"known-fail-oasgen1282": "known-fail-oasgen1282", "closed": "closed"}.get(cls, "unexplained")
         cycles.append((u, conf, before, post, c))
     return cycles, nlines
 

@@ -432,7 +432,8 @@ WANT_REASON="realm role(s) not found in realm master: admin-does-not-exist"
 # Ready samples are classified by tests/lib/ready-samples.sh: Ready=True while status.reason is non-empty is a FAIL, unless it is the known
 # oasgen#1282 window (Available set right after a delegated update), proven by the controller's own update log line.
 . "$HERE/../lib/ready-samples.sh"
-RS_K=kc; RS_NS=$NS; RS_KIND=$KM; RS_CTRL=keycloak-config-kog-userrealmrolemapping-controller
+RS_K=kc; RS_NS=$NS; RS_KIND=$KM; RS_CTRL=keycloak-config-kog-userrealmrolemapping-controller; RS_CRD=keycloakuserrealmrolemappings.keycloak.ogen.krateo.io
+rs_crd_schema
 R0=$(reason_of bad-roles); SAME=1
 for i in 1 2 3 4 5; do
   [ "$i" -gt 1 ] && sleep 10
@@ -464,6 +465,7 @@ echo "creating realm role admin-does-not-exist: HTTP $(api POST "/roles" -d '{"n
 T0=$(date +%s)
 bad_fixed() { [ -z "$(reason_of bad-roles)" ] && [ "$(ready_of bad-roles)" = True ]; }
 until_cmd 60 5 bad_fixed && pass "POSITIVE: after the role exists the reason is empty and the CR is Ready ($(( $(date +%s) - T0 )) s)" || { fail "POSITIVE: the reason did not clear / the CR is not Ready within 300 s"; full_of bad-roles; }
+rs_og_control bad-roles
 [ "$(held_managed mtemp)" = '["admin-does-not-exist"]' ] && pass "mtemp now holds [admin-does-not-exist]" || fail "mtemp holds $(held_managed mtemp)"
 
 step "f2. spec-edit control: dropping the missing role from spec.roles clears the reason (the observe follows a spec edit through its request extras)"

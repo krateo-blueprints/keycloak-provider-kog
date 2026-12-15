@@ -329,7 +329,16 @@ xns_phase_post() {
   BF=$(pj '.flows["xns-b-browser"] // ""')
   xwaitbound
   res 8 $? "post-upgrade: the binding in e2e-tenant-a is bound and Ready (snowplow not restarted)"
-  RA=kres
+  # snowplow#1815 (a stale cluster-wide KeycloakClient list cell) only arises when the chart before the upgrade wrote that cell with 0.20.1's
+  # ITERATOR stage. A cluster that already ran 0.20.2 or later had the plain cluster-scope stage write it first, so the cell is fresh and the
+  # rival is detected without a snowplow restart: for those starting versions the assertions are REQUIRED. Derived from the starting chart
+  # version (XNS_FROM_VERSION), never from the arm's name; an unknown version keeps the conservative KNOWN-FAIL marking.
+  if [ -n "${XNS_FROM_VERSION:-}" ] && [ "$(printf '%s\n0.20.2\n' "${XNS_FROM_VERSION#v}" | sort -V | head -1)" = 0.20.2 ]; then
+    echo "    starting chart $XNS_FROM_VERSION >= 0.20.2: the cross-namespace rival assertions are REQUIRED (no snowplow#1815 stale cell)"
+    RA=res
+  else
+    RA=kres
+  fi
   xns_b_binding
   xns_x_check
   xns_late_new
