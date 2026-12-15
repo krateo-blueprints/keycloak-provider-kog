@@ -9,20 +9,20 @@
 #     after the one delegated invocation: the same set-Available-before-observe), for that CR whose timestamp is within RS_WINDOW seconds
 #     of the Ready condition's lastTransitionTime (one reconcile).
 # Such a sample prints "KNOWN-FAIL (oasgen#1282): ..." with the matching log line, is counted in RS_KNOWN, and is not a failure. A match on a
-# CREATION line is its own class, known-fail-create-available (RS_KNOWN_CREATE), when the log also holds rdc's "createApiRef is set but the
-# resource has no get/findby verb ... marked Available after one invocation" line: the create branch, not the update branch oasgen#1282 names. When the
+# A match on a CREATION line alone is NOT explained: rest-dynamic-controller does not write Available on create (handleCreate sets Creating), so
+# a Ready=True sample whose nearest write is a creation is a FAIL.
 # evidence cannot separate it (no matching log line, another reason) it is a FAIL. A run with Ready=True samples zero can be sampling luck,
 # so it is reported as "XPASS-CANDIDATE" and NOT counted: it only becomes proof if no sample shows the window across several runs.
 #
 # Caller defines: RS_K (a command name that runs kubectl against the right cluster), RS_NS, RS_KIND (resource), RS_CTRL (controller
 # deployment name). Optional: RS_WINDOW (default 15). Counters: RS_TOTAL RS_TRUE RS_KNOWN RS_FAIL.
-RS_TOTAL=0; RS_TRUE=0; RS_KNOWN=0; RS_KNOWN_CREATE=0; RS_FAIL=0
+RS_TOTAL=0; RS_TRUE=0; RS_KNOWN=0; RS_FAIL=0
 RS_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The controller's whole log (--tail=-1: for a deployment kubectl would otherwise show 10 lines) in a file; JSON lines are mixed with klog text
 # lines, so every parse skips what is not JSON (a plain `jq` stops at the first text line and silently drops everything after it).
 rs_fetch_log() { RS_LOGFILE=$(mktemp); $RS_K -n "$RS_NS" logs "deploy/$RS_CTRL" --tail=-1 > "$RS_LOGFILE" 2>/dev/null; }
 rs_sample() { # rs_sample CRNAME TAG N
-  local cr=$1 tag=$2 n=$3 j line st rr msg ltt gen og sr cls ctl m writes mtype mline mech t_l
+  local cr=$1 tag=$2 n=$3 j line st rr msg ltt gen og sr cls ctl m writes mtype mline t_l
   j=$($RS_K -n "$RS_NS" get "$RS_KIND" "$cr" -o json) || { echo "READY-SAMPLE $tag read $n: cannot read $cr"; RS_FAIL=$((RS_FAIL+1)); return 1; }
   st=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status // "none"')
   rr=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].reason // "-"')
@@ -35,7 +35,7 @@ rs_sample() { # rs_sample CRNAME TAG N
   # A log that cannot show one (wrong source, parse failure, truncation) must fail the run, not classify samples against nothing.
   rs_fetch_log
   m=$(python3 "$RS_LIB_DIR/write_match.py" "$cr" "$ltt" "${RS_WINDOW:-15}" "$RS_LOGFILE")
-  writes=$(echo "$m" | sed -n 's/^writes=//p'); mtype=$(echo "$m" | sed -n 's/^match=//p'); mline=$(echo "$m" | sed -n 's/^line=//p'); mech=$(echo "$m" | sed -n 's/^mech=//p')
+  writes=$(echo "$m" | sed -n 's/^writes=//p'); mtype=$(echo "$m" | sed -n 's/^match=//p'); mline=$(echo "$m" | sed -n 's/^line=//p')
   if [ "${writes:-0}" = 0 ]; then
     echo "READY-SAMPLE $tag read $n: FAIL instrument saw no write lines for $cr; log source: kubectl logs deploy/$RS_CTRL --tail=-1 ($(wc -l < "$RS_LOGFILE") lines read)"
     RS_FAIL=$((RS_FAIL+1)); rm -f "$RS_LOGFILE"; return 1
@@ -47,14 +47,7 @@ rs_sample() { # rs_sample CRNAME TAG N
         update)
           # oasgen#1282: the delegated UPDATE branch sets Available before the next observe.
           cls=KNOWN; ctl="controller log: $mline (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1)) ;;
-        create)
-          # A createApiRef kind without a get/findby verb: rest-dynamic-controller marks it Available after one create invocation, which its
-          # own log line states. Needs that line together with the creation line, else it is unexplained.
-          if [ -n "$mech" ]; then
-            cls=KNOWNCREATE; ctl="controller log: $mline; and at $mech: 'createApiRef is set but the resource has no get/findby verb' (Ready lastTransitionTime $ltt)"; RS_KNOWN_CREATE=$((RS_KNOWN_CREATE+1))
-          else
-            ctl="creation line without the 'createApiRef is set but the resource has no get/findby verb' line: $mline"
-          fi ;;
+        create) ctl="unexplained: nearest write is a creation (rdc does not write Available on create): $mline" ;;
         *) ctl="no write line for $cr within ${RS_WINDOW:-15}s of $ltt ($writes write line(s) in the whole log of deploy/$RS_CTRL)" ;;
       esac
     fi
@@ -69,9 +62,6 @@ rs_sample() { # rs_sample CRNAME TAG N
   case $cls in
     ok) echo "$line class=ok" ;;
     KNOWN) echo "KNOWN-FAIL (oasgen#1282): $line class=known-fail-oasgen1282"; echo "    $ctl" ;;
-    KNOWNCREATE) echo "KNOWN-FAIL (create-available): $line class=known-fail-create-available"
-                 echo "    rdc marks a createApiRef kind without get/findby Available after one create invocation (log: 'createApiRef is set but the resource has no get/findby verb')"
-                 echo "    $ctl" ;;
     FAIL) echo "$line class=FAIL (Ready=True with a non-empty status.reason and no explaining write in the controller log within ${RS_WINDOW:-15}s)"; [ -n "$ctl" ] && echo "    $ctl" ;;
   esac
   [ "$cls" != FAIL ]
@@ -83,11 +73,32 @@ rs_crd_schema() {
   echo "CRD status schema of ${RS_CRD}:"
   $RS_K get crd "$RS_CRD" -o json | jq -c '.spec.versions[] | {name, og: .schema.openAPIV3Schema.properties.status.properties.observedGeneration, xpres: .schema.openAPIV3Schema.properties.status["x-kubernetes-preserve-unknown-fields"]}'
 }
-rs_og_control() { # rs_og_control CR: call once the CR is converged and Ready=True legitimately
-  local j og gen
-  j=$($RS_K -n "$RS_NS" get "$RS_KIND" "$1" -o json) || return 1
-  og=$(echo "$j" | jq -r '.status.observedGeneration // "unset"'); gen=$(echo "$j" | jq -r '.metadata.generation')
-  echo "OBSERVEDGENERATION-CONTROL $1 (converged, Ready=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status')): status.observedGeneration=$og metadata.generation=$gen"
-  [ "$og" = unset ] && echo "OBSERVEDGENERATION-CONTROL: observedGeneration not observable for this kind (unset even when converged): not evidence for any attribution"
+rs_summary() { # rs_summary TAG
+  echo "READY-SAMPLES $1 total=$RS_TOTAL ready_true=$RS_TRUE known_fail_oasgen1282=$RS_KNOWN fail=$RS_FAIL"
+  [ "$RS_TRUE" = 0 ] && echo "XPASS-CANDIDATE $1: no Ready=True sample in $RS_TOTAL reads; not proof that oasgen#1282 is fixed (the window is short), not counted"
+  return 0
+}
+rs_og_control() { # rs_og_control CR
+  # The CR must be CONVERGED by an observe, not just Ready: Ready=True shortly after a delegated update comes from the update branch (oasgen#1282),
+  # which never stamps observedGeneration. So wait (up to 3 min, one resync) for the controller log to show, AFTER the CR's last write line, an
+  # "External resource is up to date" observe, and read the values only if no newer write line exists. Otherwise: control not reached.
+  local deadline=$(( $(date +%s) + ${RS_OG_WAIT:-180} )) r r2 j og gen
+  while :; do
+    rs_fetch_log; r=$(python3 "$RS_LIB_DIR/up_to_date.py" "$1" "$RS_LOGFILE"); rm -f "$RS_LOGFILE"
+    if [ -n "$(echo "$r" | sed -n 's/^uptodate=//p')" ]; then
+      j=$($RS_K -n "$RS_NS" get "$RS_KIND" "$1" -o json) || return 1
+      rs_fetch_log; r2=$(python3 "$RS_LIB_DIR/up_to_date.py" "$1" "$RS_LOGFILE"); rm -f "$RS_LOGFILE"   # nothing newer written between the match and the read
+      if [ "$(echo "$r2" | sed -n 's/^lastwrite=//p')" = "$(echo "$r" | sed -n 's/^lastwrite=//p')" ]; then
+        og=$(echo "$j" | jq -r '.status.observedGeneration // "unset"'); gen=$(echo "$j" | jq -r '.metadata.generation')
+        echo "OBSERVEDGENERATION-CONTROL $1: after the last write ($(echo "$r" | sed -n 's/^lastwrite=//p')) the controller observed it up to date: $(echo "$r" | sed -n 's/^line=//p')"
+        echo "OBSERVEDGENERATION-CONTROL $1: status.observedGeneration=$og metadata.generation=$gen Ready=$(echo "$j" | jq -r '[.status.conditions[]? | select(.type == "Ready")][0].status')"
+        [ "$og" = unset ] && echo "OBSERVEDGENERATION-CONTROL: observedGeneration is UNSET after a clean up-to-date observe: a finding for oasgen"
+        return 0
+      fi
+    fi
+    [ "$(date +%s)" -ge "$deadline" ] && break
+    sleep 10
+  done
+  echo "OBSERVEDGENERATION-CONTROL $1: control not reached: no 'External resource is up to date' observe after the last write line within ${RS_OG_WAIT:-180}s (no value read)"
   return 0
 }
