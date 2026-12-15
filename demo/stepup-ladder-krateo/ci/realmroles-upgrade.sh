@@ -170,26 +170,27 @@ else
   named() { [ "$(reason_of)" = "$WANT" ]; }
   until_cmd 72 5 named && ok "AFTER: the same status.reason is reported on the new chart: $(reason_of)" || bad "AFTER: status.reason is '$(reason_of)', not '$WANT'"
   SAME=1
+  STAMPS=$(mktemp)
   for i in 1 2 3 4 5; do
     [ "$i" -gt 1 ] && sleep 10
     r=$(reason_of); rs_sample rr-probe-roles after-stability "$i" || true
-    if [ "$RS_LAST_STATUS" = False ]; then [ -n "${FIRST_FALSE:-}" ] || FIRST_FALSE=$RS_LAST_LTT; LAST_FALSE=$RS_LAST_LTT; fi
+    [ "$RS_LAST_STATUS" = False ] && echo "$RS_LAST_LTT" >> "$STAMPS"
     [ "$r" = "$WANT" ] || SAME=0
   done
   [ "$SAME" = 1 ] && ok "AFTER: status.reason was identical on 5 consecutive reads 10 s apart" || bad "AFTER: status.reason changed between reads"
   rs_summary after
   # STAMP-CLASS: a NEW Ready=False stamp means Ready was non-False in between (condition.Upsert keeps the stamp while Status is unchanged).
   # Classified against the controller logs (the old controller's, saved before the upgrade, and the current one's).
-  BEFORE_STAMP=$(cat "${OUT:-.}/realmroles-before-stamp" 2>/dev/null || true); [ -n "$BEFORE_STAMP" ] || BEFORE_STAMP=${FIRST_FALSE:-}
-  if [ -n "$BEFORE_STAMP" ] && [ -n "${LAST_FALSE:-}" ]; then
+  # The "before" stamp is the one kept by the pre phase (when there was one), else the first False stamp read here.
+  [ -s "${OUT:-.}/realmroles-before-stamp" ] && { cat "${OUT:-.}/realmroles-before-stamp"; cat "$STAMPS"; } > "$STAMPS.all" || cp "$STAMPS" "$STAMPS.all"
+  if [ -s "$STAMPS.all" ]; then
     kubectl -n $NS logs "deploy/$RELEASE-userrealmrolemapping-controller" --tail=-1 > "${OUT:-.}/realmroles-controller-stamp.log" 2>&1
     SC_LOGS=("${OUT:-.}/realmroles-controller-stamp.log"); [ -s "${OUT:-.}/realmroles-controller-pre.log" ] && SC_LOGS=("${OUT:-.}/realmroles-controller-pre.log" "${SC_LOGS[@]}")
-    python3 "$ROOT/tests/lib/stamp_class.py" rr-probe-roles "$BEFORE_STAMP" "$LAST_FALSE" "${SC_LOGS[@]}"
-    [ $? = 0 ] && ok "STAMP-CLASS: the Ready=False stamp is explained" || bad "STAMP-CLASS: the Ready=False stamp moved and nothing explains it, or the instrument saw no write lines"
+    python3 "$ROOT/tests/lib/stamp_class.py" rr-probe-roles "$STAMPS.all" "${SC_LOGS[@]}"
+    [ $? = 0 ] && ok "STAMP-CLASS: every change of the Ready=False stamp is explained (or there was none)" || bad "STAMP-CLASS: a Ready=False stamp change is unexplained, or the instrument saw no write lines"
   else
-    bad "STAMP-CLASS: no Ready=False sample on both sides (before='${BEFORE_STAMP:-}' after='${LAST_FALSE:-}')"
+    bad "STAMP-CLASS: no Ready=False sample was taken"
   fi
-  [ "$RS_FAIL" = 0 ] && ok "AFTER: no Ready=True sample outside the known oasgen#1282 window" || bad "AFTER: Ready=True with a non-empty status.reason and no matching update in the controller log"
   T0=$(date +%s)
   echo "creating realm role $MISSING: HTTP $(api POST "/roles" -d "$(jq -cn --arg n "$MISSING" '{name: $n}')" -o /dev/null -w '%{http_code}')"
   fixed() { [ -z "$(reason_of)" ] && [ "$(ready_of)" = True ]; }

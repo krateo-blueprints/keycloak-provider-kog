@@ -59,15 +59,24 @@ case $out in *"READY-SAMPLES t total=5 ready_true=2 known_fail_oasgen1282=2 fail
 case $out in *XPASS-CANDIDATE*) r=1 ;; *) r=0 ;; esac; t "...and no XPASS-CANDIDATE" "$r" 0
 # STAMP-CLASS on the REAL log of the 0.21.0 arm (a cycle where the stamp moved 23:29:07Z -> 23:32:07Z while the arm passed silently)
 SC="$HERE/stamp_class.py"; L21="$HERE/fixtures/mapping-controller-0.21.0-post.log"
-out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$L21"); rc=$?
+stamps() { printf '%s\n' "$@" > "$D/stamps"; }
+sc() { python3 "$SC" rr-probe-roles "$D/stamps" "$@"; }
+stamps 2026-12-14T23:29:07Z 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z 2026-12-14T23:32:07Z; out=$(sc "$L21"); rc=$?
 t "STAMP-CLASS real log: stamp moved to the confirmation's second -> known-fail-oasgen1282, exit 0" "$rc" 0
 case $out in *"matched=[2026-12-14T23:32:02.040599652Z Successfully requested update of external resource] + [2026-12-14T23:32:07.150369117Z Post-write confirmation"*"class=known-fail-oasgen1282"*) r=0 ;; *) r=1 ;; esac; t "...printing the matched update and confirmation lines" "$r" 0
-out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:29:07Z "$L21"); t "STAMP-CLASS: stamp == before -> closed" "$(echo "$out" | grep -c 'class=closed')" 1
-out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:30:41Z "$L21"); rc=$?; t "STAMP-CLASS: a moved stamp no confirmation explains -> FAIL exit 1" "$rc" 1
-out=$(python3 "$SC" some-other-cr 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$L21"); rc=$?; t "STAMP-CLASS: instrument control, no write line for the CR -> FAIL" "$rc$(echo "$out" | grep -c 'instrument saw no write lines for some-other-cr; log source')" "11"
-STAMP_EXPECT=fixed python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$L21" >/dev/null; t "STAMP-CLASS: STAMP_EXPECT=fixed turns the known-fail into FAIL" "$?" 1
-# two logs (old controller, then the new one), oldest first
-out=$(python3 "$SC" rr-probe-roles 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z "$HERE/fixtures/mapping-controller-0.21.0-pre.log" "$L21"); t "STAMP-CLASS: two logs are merged" "$(echo "$out" | grep -c 'class=known-fail-oasgen1282')" 1
+t "...one STAMP-CLASS line for the one change" "$(echo "$out" | grep -c '^STAMP-CLASS')" 1
+stamps 2026-12-14T23:29:07Z 2026-12-14T23:29:07Z; out=$(sc "$L21"); t "no change at all -> one closed line" "$(echo "$out" | grep -c 'class=closed')/$(echo "$out" | grep -c '^STAMP-CLASS')" "1/1"
+stamps 2026-12-14T23:29:07Z 2026-12-14T23:30:41Z; sc "$L21" >/dev/null; t "a moved stamp no confirmation explains -> FAIL exit 1" "$?" 1
+# TWO changes: the first (23:29:07Z -> 23:30:41Z) is unexplained, the second (23:30:41Z -> 23:32:07Z)... only a later change is explained: the arm must FAIL
+stamps 2026-12-14T23:29:07Z 2026-12-14T23:30:41Z 2026-12-14T23:32:07Z; out=$(sc "$L21"); rc=$?
+t "two changes, only the second explained -> FAIL" "$rc" 1
+t "...both changes are printed, one line each" "$(echo "$out" | grep -c '^STAMP-CLASS .*before=')" 2
+case $out in *"before=2026-12-14T23:29:07Z after=2026-12-14T23:30:41Z"*"class=FAIL"*"before=2026-12-14T23:30:41Z after=2026-12-14T23:32:07Z"*"class=known-fail-oasgen1282"*) r=0 ;; *) r=1 ;; esac; t "...the first FAIL, the second known-fail" "$r" 0
+# two changes both explained: 23:29:01 stamp (before) -> 23:29:07 (confirm of the 23:29:01 update) -> 23:32:07
+stamps 2026-12-14T23:28:00Z 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z; sc "$L21" >/dev/null; t "two changes, both explained -> exit 0" "$?" 0
+stamps 2026-12-14T23:29:07Z 2026-12-14T23:32:07Z; python3 "$SC" some-other-cr "$D/stamps" "$L21" > "$D/o"; rc=$?; t "instrument control, no write line for the CR -> FAIL" "$rc$(grep -c 'instrument saw no write lines for some-other-cr; log source' "$D/o")" "11"
+STAMP_EXPECT=fixed sc "$L21" >/dev/null; t "STAMP_EXPECT=fixed turns a known-fail into FAIL" "$?" 1
+out=$(sc "$HERE/fixtures/mapping-controller-0.21.0-pre.log" "$L21"); t "two logs are merged (oldest first)" "$(echo "$out" | grep -c 'class=known-fail-oasgen1282')" 1
 # ROOT CAUSE of the live miss, reproduced: a plain jq stops at the klog text lines of the real log and never reaches the write lines.
 plain=$(jq -r 'select(.msg == "Successfully requested update of external resource") | .timestamp' "$HERE/fixtures/mapping-controller-0.20.2-post.log" 2>/dev/null | wc -l | tr -d ' ')
 t "root cause: a plain jq over the real log finds no update line (parse error at the klog text lines)" "$plain" 0
