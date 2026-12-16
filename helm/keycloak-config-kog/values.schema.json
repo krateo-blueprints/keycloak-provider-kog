@@ -573,6 +573,33 @@
         }
       }
     },
+    "admission": {
+      "type": "object",
+      "title": "Admission",
+      "description": "Which namespaces may hold KOG resources. When enabled, a ValidatingAdmissionPolicy refuses the CREATE of every resource of resourceGroup (the generated kinds and their <Kind>Configuration kinds) outside the release namespace and allowedNamespaces, even where RBAC allows it. A KOG resource names, through spec.configurationRef, the Configuration (and so the Keycloak admin token) it acts with in any namespace, so create rights on a KOG kind are admin rights. Requires Kubernetes >= 1.30. CREATE only: objects that predate the policy stay updatable and deletable.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "Enabled",
+          "default": true,
+          "description": "Render the ValidatingAdmissionPolicy and its binding."
+        },
+        "allowedNamespaces": {
+          "type": "array",
+          "title": "Allowed namespaces",
+          "description": "Namespaces that may hold KOG resources in addition to the release namespace, which is always accepted. Empty means the release namespace only. Each entry is a DNS-1123 label.",
+          "default": [],
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+          }
+        }
+      }
+    },
     "resourceGroup": {
       "type": "string",
       "title": "Resource group",

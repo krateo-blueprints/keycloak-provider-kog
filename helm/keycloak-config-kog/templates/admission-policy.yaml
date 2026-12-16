@@ -1,0 +1,73 @@
+{{- /*
+Namespace allowlist for every resource this chart's RestDefinitions generate (admission.*).
+
+WHY. Any KOG resource can name, through spec.configurationRef, a <Kind>Configuration in ANY namespace, and
+rest-dynamic-controller reads that Configuration (and the admin token Secret it points at) with its OWN identity,
+not the requester's. Kubernetes RBAC on the KOG kinds therefore decides who may act with the Keycloak admin token: a
+subject granted `create` on any KOG kind in any namespace acts as the admin. This policy keeps KOG resources out of
+every namespace that is not named in values, even where RBAC would allow the create.
+
+SCOPE. The whole API group the chart registers (resourceGroup): every kind its RestDefinitions generate (version v1)
+and every <Kind>Configuration companion (version v1alpha1) share it, so no kind name is hard-coded and a kind added
+to restDefinitions is covered without touching this file. apiVersions is "*" for the same reason.
+
+CREATE ONLY, ON PURPOSE. metadata.namespace is immutable, so refusing CREATE keeps a resource out of a namespace for
+good. Validating UPDATE (or DELETE) as well would not add protection but would break the controller: it updates
+metadata (finalizers, annotations) and status of resources that predate this policy, and a refused update there leaves
+the object stuck and its deletion hanging. An object created before the policy keeps working and can be deleted.
+
+ALWAYS INCLUDES THE RELEASE NAMESPACE. The chart's own Secrets, ExternalSecret and the Configurations that point at them
+live there, and an empty allowedNamespaces must mean "the release namespace only" rather than "nothing is accepted".
+The effective list is the release namespace plus admission.allowedNamespaces, de-duplicated and sorted.
+
+failurePolicy: Fail, so a policy that cannot be evaluated refuses the create instead of letting it through. Requires
+Kubernetes >= 1.30 (admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy); on an older cluster the install fails
+loudly on the unknown kind, which is intended: a security control must not be silently absent.
+
+`helm upgrade --reuse-values` from a release that has no `admission` key reaches this template with the key absent:
+it is ON by default there too.
+*/ -}}
+{{- $adm := .Values.admission | default dict }}
+{{- if ne (toString $adm.enabled) "false" }}
+{{- $allowed := concat (list .Release.Namespace) ($adm.allowedNamespaces | default list) | uniq | sortAlpha }}
+{{- $name := printf "%s-%s-namespace-allowlist" .Release.Namespace .Release.Name }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - {{ .Values.resourceGroup | quote }}
+        apiVersions:
+          - "*"
+        operations:
+          - CREATE
+        resources:
+          - "*"
+  variables:
+    - name: allowed
+      expression: {{ $allowed | toJson | quote }}
+  validations:
+    - expression: "request.namespace in variables.allowed"
+      reason: Forbidden
+      messageExpression: >-
+        '{{ .Values.resourceGroup }} resources are accepted only in namespaces [' + variables.allowed.join(', ') +
+        '], not in "' + request.namespace + '"; add "' + request.namespace +
+        '" to admission.allowedNamespaces of the keycloak-config-kog release {{ .Release.Name }} (namespace {{ .Release.Namespace }})'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions:
+    - Deny
+{{- end }}
