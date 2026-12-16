@@ -11,6 +11,23 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-16 — namespace allowlist admission policy (admission.*)
+
+**Why.** A KOG resource names its `<Kind>Configuration` through `spec.configurationRef`, in any namespace, and rest-dynamic-controller reads it
+with its own identity (`definitiongetter.processConfigurationRef`). Anyone granted `create` on any KOG kind in any namespace therefore acted with
+the Keycloak admin token.
+
+**What.** A `ValidatingAdmissionPolicy` and binding (`failurePolicy: Fail`, `Deny`) over the whole `resourceGroup` (the generated kinds and their
+Configuration kinds), CREATE only, accepting the release namespace plus `admission.allowedNamespaces` (default empty, `admission.enabled`
+default `true`) plus the namespaces matching `admission.namespaceSelector` (a LabelSelector, absent by default; `{}` is refused because an empty selector matches every namespace), for dynamically created tenant namespaces. CREATE only because the namespace is immutable and a validated UPDATE would block the controller's finalizer writes on objects
+that predate the policy. Proven by helm-unittest (what renders, the closed schema) and by `ci/admission-e2e.sh` in the rehearsal: a create in an
+unlisted namespace is refused with the message naming the namespace and the value, the same resource is accepted in a listed one, and an object
+created before the policy in a now-refused namespace is still updated and deleted after the upgrade. The rehearsal installs list the namespaces
+it creates KOG resources in (`e2e-tenant-a`, `e2e-tenant-b`, `e2e-admission-allowed`); the policy is never switched off.
+
+**Rollout.** Every namespace that already holds, or will be given, KOG resources must be in `admission.allowedNamespaces` before the chart that
+carries the policy is installed: a create there is refused afterwards. Existing objects are untouched.
+
 ## 2026-12-14 — 0.21.1: no self-read grant for KeycloakUserRealmRoleMapping
 
 The observe RESTAction already receives the whole `spec` in its request extras (rest-dynamic-controller `buildExtras`, used by

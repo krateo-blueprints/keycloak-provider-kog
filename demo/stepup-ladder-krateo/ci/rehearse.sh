@@ -218,7 +218,23 @@ hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n krateo-sy
 hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n krateo-system -f $WK/oasgen-values.yaml --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
 
 step "keycloak-config-kog $INSTALLV, krateo-keycloak-realm $REALMV"
-hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-system \
+# The chart under test refuses a KOG resource created outside the release namespace (krateo-system) and admission.allowedNamespaces
+# (templates/admission-policy.yaml). The namespaces this rehearsal creates KOG resources in are listed, never the policy switched off:
+# e2e-tenant-a and e2e-tenant-b (ci/binding-e2e.sh section 8) and e2e-admission-allowed (ci/admission-e2e.sh); namespaces labelled e2e-admission=allowed are accepted by the selector (e2e-admission-selected).
+# e2e-admission-denied, e2e-admission-wrongvalue and e2e-admission-legacy are deliberately NOT listed and do not match. An older chart has no such key, so the file is passed to the chart under test only.
+cat > $WK/kog-admission-values.yaml <<'YAML'
+admission:
+  allowedNamespaces:
+    - e2e-admission-allowed
+    - e2e-tenant-a
+    - e2e-tenant-b
+  namespaceSelector:
+    matchLabels:
+      e2e-admission: allowed
+YAML
+KOG_ADM=()
+[ "$INSTALLV" = "$KOGV" ] && KOG_ADM=(-f $WK/kog-admission-values.yaml)
+hm install keycloak-config-kog ./keycloak-config-kog-$INSTALLV.tgz -n krateo-system "${KOG_ADM[@]}" \
   --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k1.log 2>&1 \
   && pass "keycloak-config-kog $INSTALLV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
 waitfor 120 kc -n krateo-system get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n krateo-system get externalsecret,secretstore; exit 1; }
@@ -290,12 +306,14 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
   SNAP=$WK/snap.json
   "$VM" --context $CTXN --kubeconfig "$KCFG" --snapshot $SNAP --namespace krateo-system 2>&1 | tee $OUT/upgrade-snapshot.log
   [ "${PIPESTATUS[0]}" = 0 ] && pass "snapshot recorded" || { fail "snapshot"; exit 1; }
+  step "an object that predates the admission policy (ci/admission-e2e.sh ADMISSION_PHASE=pre)"
+  ADMISSION_PHASE=pre WAIT_S=900 OUT=$OUT "$DEMO/ci/admission-e2e.sh" 2>&1 | tee $OUT/admission-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "admission pre-upgrade" || fail "admission pre-upgrade"
   if [ -n "${UPGRADE_PROBE:-}" ]; then
     step "KeycloakUserRealmRoleMapping on the OLD chart $UPGRADE_FROM (ci/realmroles-upgrade.sh PHASE=pre)"
     PHASE=pre OUT=$OUT "$DEMO/ci/realmroles-upgrade.sh" 2>&1 | tee $OUT/realmroles-pre.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "realmroles pre-upgrade" || fail "realmroles pre-upgrade"
   fi
   step "helm upgrade keycloak-config-kog $UPGRADE_FROM -> $KOGV (no --reuse-values)"
-  hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system \
+  hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n krateo-system -f $WK/kog-admission-values.yaml \
     --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k2.log 2>&1 \
     && echo "UPGRADE PASS helm upgrade $UPGRADE_FROM -> $KOGV" || { echo "UPGRADE FAIL helm upgrade"; tail -20 $WK/k2.log; fail "helm upgrade"; exit 1; }
   T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -353,6 +371,8 @@ if [ -n "${UPGRADE_FROM:-}" ]; then
     step "cross-namespace guard after the upgrade, snowplow NOT restarted (ci/binding-e2e.sh XNS_PHASE=post)"
     XNS_PHASE=post XNS_FROM_VERSION=$UPGRADE_FROM WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/xns-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "xns post-upgrade" || fail "xns post-upgrade"
   fi
+  step "namespace allowlist admission policy after the upgrade (ci/admission-e2e.sh ADMISSION_PHASE=post)"
+  ADMISSION_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/admission-e2e.sh" 2>&1 | tee $OUT/admission-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "admission post-upgrade" || fail "admission post-upgrade"
   echo "SUMMARY FAILS=$FAILS $(now)"
   exit $FAILS
 fi
@@ -418,6 +438,8 @@ step "accept again after the flap (state still good?)"
 ./run.sh accept 2>&1 | tee $OUT/accept-after-flap.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "accept after flap" || fail "accept after flap"
 step "KeycloakClientFlowBinding e2e (ci/binding-e2e.sh)"
 WAIT_S=900 OUT=$OUT "$DEMO/ci/binding-e2e.sh" 2>&1 | tee $OUT/binding-e2e.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "binding e2e" || fail "binding e2e"
+step "namespace allowlist admission policy (ci/admission-e2e.sh ADMISSION_PHASE=post)"
+ADMISSION_PHASE=post WAIT_S=900 OUT=$OUT "$DEMO/ci/admission-e2e.sh" 2>&1 | tee $OUT/admission-post.log; [ "${PIPESTATUS[0]}" = 0 ] && pass "admission e2e" || fail "admission e2e"
 kc -n krateo-system delete oidcconfig -l app.kubernetes.io/part-of=stepup-rehearsal-control --ignore-not-found >/dev/null && pass "control OIDCConfig removed" || fail "control OIDCConfig not removed"
 step "cleanup via run.sh"
 # The authn Secrets exist before cleanup (accept made them; names only), else the assertion below proves nothing.

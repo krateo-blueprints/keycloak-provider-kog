@@ -45,6 +45,15 @@ jobs:
           find . -type f -name Chart.yaml -not -path '*/charts/*' -not -path './.git/*' \
             -exec sed -i "s/CHART_VERSION/0.0.0-ci/g" {} +
 
+      # Gating. The namespace allowlist admission policy (helm/keycloak-config-kog/templates/admission-policy.yaml): helm-unittest
+      # proves what it renders (group, CREATE only, namespace list, disabled, absent key) and that the closed schema refuses a bad
+      # namespace name. Its behaviour on a live API server is the rehearsal's (ci/admission-e2e.sh).
+      - name: Install helm-unittest
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1 --verify=false
+
+      - name: Chart unit tests (helm unittest)
+        run: helm unittest helm/keycloak-config-kog
+
       - name: Delegation wiring tests (tests/delegation)
         run: |
           set -euo pipefail

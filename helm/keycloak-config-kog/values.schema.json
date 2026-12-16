@@ -573,6 +573,93 @@
         }
       }
     },
+    "admission": {
+      "type": "object",
+      "title": "Admission",
+      "description": "Which namespaces may hold KOG resources. When enabled, a ValidatingAdmissionPolicy refuses the CREATE of every resource of resourceGroup (the generated kinds and their <Kind>Configuration kinds) outside the release namespace, allowedNamespaces and the namespaces matching namespaceSelector, even where RBAC allows it. A KOG resource names, through spec.configurationRef, the Configuration (and so the Keycloak admin token) it acts with in any namespace, so create rights on a KOG kind are admin rights. Requires Kubernetes >= 1.30. CREATE only: objects that predate the policy stay updatable and deletable.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "Enabled",
+          "default": true,
+          "description": "Render the ValidatingAdmissionPolicy and its binding."
+        },
+        "allowedNamespaces": {
+          "type": "array",
+          "title": "Allowed namespaces",
+          "description": "Namespaces that may hold KOG resources in addition to the release namespace, which is always accepted. Empty means the release namespace only (unless namespaceSelector selects more). Each entry is a DNS-1123 label.",
+          "default": [],
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+          }
+        },
+        "namespaceSelector": {
+          "type": "object",
+          "title": "Namespace selector",
+          "description": "A Kubernetes LabelSelector. A namespace whose labels match it is accepted in addition to the release namespace and allowedNamespaces, for namespaces created dynamically (e.g. one per tenant) that cannot be listed. Labelling a namespace is a cluster-level permission, so the selector does not widen who can open a namespace. Absent means no selector (there is deliberately no default). An EMPTY selector would match every namespace in Kubernetes, so {} and a matchLabels or matchExpressions that is empty are refused: give at least one label or expression.",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "matchLabels": {
+              "type": "object",
+              "title": "matchLabels",
+              "description": "Every listed label must be present with that value.",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"
+              }
+            },
+            "matchExpressions": {
+              "type": "array",
+              "title": "matchExpressions",
+              "description": "Every expression must hold.",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key",
+                  "operator"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 317,
+                    "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?(/))?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+                  },
+                  "operator": {
+                    "type": "string",
+                    "enum": [
+                      "In",
+                      "NotIn",
+                      "Exists",
+                      "DoesNotExist"
+                    ]
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"
+                    },
+                    "description": "Required and non-empty for In and NotIn, empty or absent for Exists and DoesNotExist; the template refuses a violation (the schema is turned into a CRD by core-provider, which cannot carry if/then)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "resourceGroup": {
       "type": "string",
       "title": "Resource group",

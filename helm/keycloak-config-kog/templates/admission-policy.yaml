@@ -1,0 +1,120 @@
+{{- /*
+Namespace allowlist for every resource this chart's RestDefinitions generate (admission.*).
+
+WHY. Any KOG resource can name, through spec.configurationRef, a <Kind>Configuration in ANY namespace, and
+rest-dynamic-controller reads that Configuration (and the admin token Secret it points at) with its OWN identity,
+not the requester's. Kubernetes RBAC on the KOG kinds therefore decides who may act with the Keycloak admin token: a
+subject granted `create` on any KOG kind in any namespace acts as the admin. This policy keeps KOG resources out of
+every namespace that is not named in values, even where RBAC would allow the create.
+
+SCOPE. The whole API group the chart registers (resourceGroup): every kind its RestDefinitions generate (version v1)
+and every <Kind>Configuration companion (version v1alpha1) share it, so no kind name is hard-coded and a kind added
+to restDefinitions is covered without touching this file. apiVersions is "*" for the same reason.
+
+CREATE ONLY, ON PURPOSE. metadata.namespace is immutable, so refusing CREATE keeps a resource out of a namespace for
+good. Validating UPDATE (or DELETE) as well would not add protection but would break the controller: it updates
+metadata (finalizers, annotations) and status of resources that predate this policy, and a refused update there leaves
+the object stuck and its deletion hanging. An object created before the policy keeps working and can be deleted.
+
+ALWAYS INCLUDES THE RELEASE NAMESPACE. The chart's own Secrets, ExternalSecret and the Configurations that point at them
+live there, and an empty allowedNamespaces must mean "the release namespace only" rather than "nothing is accepted".
+The effective list is the release namespace plus admission.allowedNamespaces, de-duplicated and sorted.
+
+NAMESPACE SELECTOR. admission.namespaceSelector (a Kubernetes LabelSelector) additionally accepts every namespace whose labels
+match it, for namespaces that are created dynamically (e.g. one host namespace per tenant) and cannot be listed. It is evaluated in
+CEL on namespaceObject.metadata.labels, in the same validation as the list, so there is ONE refusal and ONE message that names both.
+(A binding namespaceSelector was rejected: it chooses where the policy APPLIES, so it could only exempt namespaces, and expressing
+"not matching the selector" there needs the inverse selector, which a LabelSelector cannot state in general.) Who may opt a namespace
+in is who may label it, a cluster-level permission, so the selector does not widen who can open a namespace. An EMPTY selector matches
+EVERY namespace in Kubernetes, so it is never rendered: absent or null means no selector, and a selector that yields no term fails the
+render (the schema refuses it first).
+
+failurePolicy: Fail, so a policy that cannot be evaluated refuses the create instead of letting it through. Requires
+Kubernetes >= 1.30 (admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy); on an older cluster the install fails
+loudly on the unknown kind, which is intended: a security control must not be silently absent.
+
+`helm upgrade --reuse-values` from a release that has no `admission` key reaches this template with the key absent:
+it is ON by default there too.
+*/ -}}
+{{- $adm := .Values.admission | default dict }}
+{{- if ne (toString $adm.enabled) "false" }}
+{{- $allowed := concat (list .Release.Namespace) ($adm.allowedNamespaces | default list) | uniq | sortAlpha }}
+{{- $name := printf "%s-%s-namespace-allowlist" .Release.Namespace .Release.Name }}
+{{- /* The selector as CEL terms over variables.labels, ANDed like a LabelSelector. */ -}}
+{{- $sel := $adm.namespaceSelector }}
+{{- $terms := list }}
+{{- if not (kindIs "invalid" $sel) }}
+{{- range $k, $v := ($sel.matchLabels | default dict) }}
+{{- $terms = append $terms (printf "(%s in variables.labels && variables.labels[%s] == %s)" (toJson $k) (toJson $k) (toJson (toString $v))) }}
+{{- end }}
+{{- range $e := ($sel.matchExpressions | default list) }}
+{{- $k := toJson $e.key }}
+{{- $vals := toJson ($e.values | default list) }}
+{{- if and (has $e.operator (list "In" "NotIn")) (not $e.values) }}
+{{- fail (printf "admission.namespaceSelector.matchExpressions: operator %s on key %q needs a non-empty values list" $e.operator $e.key) }}
+{{- end }}
+{{- if and (has $e.operator (list "Exists" "DoesNotExist")) $e.values }}
+{{- fail (printf "admission.namespaceSelector.matchExpressions: operator %s on key %q must have no values" $e.operator $e.key) }}
+{{- end }}
+{{- if eq $e.operator "In" }}
+{{- $terms = append $terms (printf "(%s in variables.labels && variables.labels[%s] in %s)" $k $k $vals) }}
+{{- else if eq $e.operator "NotIn" }}
+{{- $terms = append $terms (printf "(!(%s in variables.labels) || !(variables.labels[%s] in %s))" $k $k $vals) }}
+{{- else if eq $e.operator "Exists" }}
+{{- $terms = append $terms (printf "(%s in variables.labels)" $k) }}
+{{- else if eq $e.operator "DoesNotExist" }}
+{{- $terms = append $terms (printf "(!(%s in variables.labels))" $k) }}
+{{- else }}
+{{- fail (printf "admission.namespaceSelector: unknown operator %q" $e.operator) }}
+{{- end }}
+{{- end }}
+{{- if not $terms }}
+{{- fail "admission.namespaceSelector selects nothing as written, and an empty LabelSelector would match EVERY namespace: give matchLabels or matchExpressions, or leave it out" }}
+{{- end }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - {{ .Values.resourceGroup | quote }}
+        apiVersions:
+          - "*"
+        operations:
+          - CREATE
+        resources:
+          - "*"
+  variables:
+    - name: allowed
+      expression: {{ $allowed | toJson | quote }}
+{{- if $terms }}
+    - name: labels
+      expression: "has(namespaceObject.metadata.labels) ? namespaceObject.metadata.labels : {}"
+    - name: selected
+      expression: {{ join " && " $terms | quote }}
+{{- end }}
+  validations:
+    - expression: {{ ternary "request.namespace in variables.allowed || variables.selected" "request.namespace in variables.allowed" (not (empty $terms)) | quote }}
+      reason: Forbidden
+      messageExpression: >-
+        '{{ .Values.resourceGroup }} resources are accepted only in namespaces [' + variables.allowed.join(', ') +
+        ']{{ if $terms }} or in a namespace whose labels match {{ toJson $sel }}{{ end }}, not in "' + request.namespace + '"; add "' + request.namespace +
+        '" to admission.allowedNamespaces of the keycloak-config-kog release {{ .Release.Name }} (namespace {{ .Release.Namespace }})'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions:
+    - Deny
+{{- end }}

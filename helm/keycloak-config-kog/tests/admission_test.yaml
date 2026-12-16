@@ -1,0 +1,299 @@
+suite: namespace allowlist admission policy
+templates:
+  - templates/admission-policy.yaml
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: renders the policy and the binding for the default values, release namespace only
+    asserts:
+      - hasDocuments:
+          count: 2
+      - containsDocument:
+          kind: ValidatingAdmissionPolicy
+          apiVersion: admissionregistration.k8s.io/v1
+          name: krateo-system-kog-namespace-allowlist
+        documentIndex: 0
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+        documentIndex: 0
+      - equal:
+          path: spec.variables[0].expression
+          value: '["krateo-system"]'
+        documentIndex: 0
+      - containsDocument:
+          kind: ValidatingAdmissionPolicyBinding
+          apiVersion: admissionregistration.k8s.io/v1
+          name: krateo-system-kog-namespace-allowlist
+        documentIndex: 1
+      - equal:
+          path: spec.policyName
+          value: krateo-system-kog-namespace-allowlist
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value:
+            - Deny
+        documentIndex: 1
+
+  - it: scopes the policy to the chart's API group, CREATE only, every kind and version
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups:
+                - keycloak.ogen.krateo.io
+              apiVersions:
+                - "*"
+              operations:
+                - CREATE
+              resources:
+                - "*"
+
+  - it: follows resourceGroup
+    set:
+      resourceGroup: other.example.org
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].apiGroups
+          value:
+            - other.example.org
+
+  - it: the release namespace is always accepted and allowedNamespaces is added, sorted, and not repeated when it is also listed
+    set:
+      admission:
+        allowedNamespaces:
+          - tenant-b
+          - tenant-a
+          - krateo-system
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.variables[0].expression
+          value: '["krateo-system","tenant-a","tenant-b"]'
+
+  - it: the release namespace follows the install namespace
+    release:
+      namespace: other-ns
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.variables[0].expression
+          value: '["other-ns"]'
+      - equal:
+          path: metadata.name
+          value: other-ns-kog-namespace-allowlist
+
+  - it: refuses with a message that names the namespace and the value to set
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: request.namespace in variables.allowed
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'request\.namespace'
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'admission\.allowedNamespaces'
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'accepted only in namespaces'
+
+  - it: renders nothing when disabled
+    set:
+      admission:
+        enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: is on when the admission key is absent (helm upgrade --reuse-values from an older release)
+    set:
+      admission: null
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: the schema refuses a namespace that is not a DNS-1123 label (upper case)
+    set:
+      admission:
+        allowedNamespaces:
+          - Tenant_A
+    asserts:
+      - failedTemplate:
+          errorPattern: allowedNamespaces
+
+  - it: the schema refuses a namespace name longer than 63 characters
+    set:
+      admission:
+        allowedNamespaces:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: allowedNamespaces
+
+  - it: the schema refuses a duplicate namespace
+    set:
+      admission:
+        allowedNamespaces:
+          - tenant-a
+          - tenant-a
+    asserts:
+      - failedTemplate:
+          errorPattern: allowedNamespaces
+
+  - it: the schema refuses an undeclared admission key
+    set:
+      admission:
+        allowedNamespace:
+          - tenant-a
+    asserts:
+      - failedTemplate:
+          errorPattern: admission
+
+  - it: with the selector absent a namespace that is not listed is still refused (the expression is the list alone)
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: request.namespace in variables.allowed
+      - lengthEqual:
+          path: spec.variables
+          count: 1
+
+  - it: matchLabels adds a selector term and keeps the list, in one validation
+    set:
+      admission:
+        allowedNamespaces:
+          - tenant-a
+        namespaceSelector:
+          matchLabels:
+            krateo.io/tenant: "true"
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: request.namespace in variables.allowed || variables.selected
+      - equal:
+          path: spec.variables[0].expression
+          value: '["krateo-system","tenant-a"]'
+      - equal:
+          path: spec.variables[1].name
+          value: labels
+      - equal:
+          path: spec.variables[2].expression
+          value: '("krateo.io/tenant" in variables.labels && variables.labels["krateo.io/tenant"] == "true")'
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'or in a namespace whose labels match \{"matchLabels":\{"krateo.io/tenant":"true"\}\}'
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'admission\.allowedNamespaces'
+
+  - it: matchExpressions render every operator and are ANDed with matchLabels
+    set:
+      admission:
+        namespaceSelector:
+          matchLabels:
+            a: b
+          matchExpressions:
+            - key: env
+              operator: In
+              values: [dev, qa]
+            - key: env
+              operator: NotIn
+              values: [prod]
+            - key: tenant
+              operator: Exists
+            - key: frozen
+              operator: DoesNotExist
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.variables[2].expression
+          value: '("a" in variables.labels && variables.labels["a"] == "b") && ("env" in variables.labels && variables.labels["env"] in ["dev","qa"]) && (!("env" in variables.labels) || !(variables.labels["env"] in ["prod"])) && ("tenant" in variables.labels) && (!("frozen" in variables.labels))'
+
+  - it: the schema refuses an empty selector, which Kubernetes reads as every namespace
+    set:
+      admission:
+        namespaceSelector: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: the schema refuses an empty matchLabels
+    set:
+      admission:
+        namespaceSelector:
+          matchLabels: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: the schema refuses an empty matchExpressions
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions: []
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: the schema refuses an operator outside the LabelSelector set
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - key: k
+              operator: Gt
+              values: ["1"]
+    asserts:
+      - failedTemplate:
+          errorPattern: operator
+
+  - it: the schema refuses an expression without a key
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - operator: Exists
+    asserts:
+      - failedTemplate:
+          errorPattern: key
+
+  - it: the schema refuses an undeclared selector field
+    set:
+      admission:
+        namespaceSelector:
+          matchLabel:
+            a: b
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: In without values is refused
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - key: k
+              operator: In
+    asserts:
+      - failedTemplate:
+          errorPattern: needs a non-empty values list
+
+  - it: Exists with values is refused
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - key: k
+              operator: Exists
+              values: [x]
+    asserts:
+      - failedTemplate:
+          errorPattern: must have no values

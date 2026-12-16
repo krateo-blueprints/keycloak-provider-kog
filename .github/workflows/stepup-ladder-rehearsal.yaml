@@ -126,6 +126,8 @@ jobs:
             grep -hE '^CHECK |^RESULT |id_token claims|authn step-up groups|issuer base' "$OUT/accept.log" 2>/dev/null || echo "no acceptance log"
             echo '--- KeycloakClientFlowBinding e2e'
             grep -hE '^E2E ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
+            echo '--- namespace allowlist admission policy'
+            grep -hE '^ADMISSION ' "$OUT/admission-pre.log" "$OUT/admission-post.log" 2>/dev/null || echo "no admission log"
             echo '--- upgrade'
             grep -hE '^UPGRADE |^BEFORE|^before:|^after:|READY-SAMPLE|^KNOWN-FAIL|XPASS-CANDIDATE|^    controller log' "$OUT/upgrade.log" 2>/dev/null || echo "not an upgrade arm"
             echo '--- Ready flap under edit'

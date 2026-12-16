@@ -198,3 +198,25 @@ executionIdentity:
 # Kubernetes API group the generated CRDs register under. Resource kinds are <group>/v1 (each OAS
 # asset's info.version); their <Kind>Configuration companions are <group>/v1alpha1.
 resourceGroup: keycloak.ogen.krateo.io
+
+# ---------------------------------------------------------------------------
+# Admission: which namespaces may hold KOG resources
+# ---------------------------------------------------------------------------
+# A KOG resource names, through spec.configurationRef, the <Kind>Configuration (and so the Keycloak admin token) it acts
+# with, in any namespace; rest-dynamic-controller reads it with its own identity. So whoever may create a KOG kind in a
+# namespace acts as the Keycloak admin there. This renders a ValidatingAdmissionPolicy that refuses the CREATE of every
+# resource of `resourceGroup` (the generated kinds and their <Kind>Configuration kinds) outside the namespaces below, even
+# where RBAC allows it. Allowed = the release namespace, allowedNamespaces and the namespaces matching namespaceSelector. Needs Kubernetes >= 1.30. CREATE only: an object that predates the policy stays updatable and deletable.
+admission:
+  enabled: true
+  # Namespaces that may hold KOG resources, IN ADDITION to the release namespace, which is always accepted.
+  # Empty = the release namespace only. Each entry is a DNS-1123 label. List here every namespace a composition,
+  # a tenant or a script creates KOG resources in, BEFORE installing or upgrading: a create elsewhere is refused.
+  allowedNamespaces: []
+  # Namespaces matching this Kubernetes LabelSelector are accepted too, for namespaces created dynamically (one per tenant, say)
+  # that cannot be listed. Left out on purpose: an EMPTY selector matches EVERY namespace in Kubernetes, so {} is refused by the
+  # schema and absent/null means no selector. Give at least one label or expression, e.g.
+  # namespaceSelector:
+  #   matchLabels:
+  #     krateo.io/tenant: "true"
+  # matchExpressions (In, NotIn, Exists, DoesNotExist) are ANDed with matchLabels. Whoever may label a namespace may opt it in.

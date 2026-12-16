@@ -11,7 +11,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 Everything is `chart/values.yaml`, typed by `chart/values.schema.json`
 (title `Keycloak Config KOG`). The top-level keys are `keycloak`, `auth`,
-`restDefinitions`, `snowplow`, `resourceGroup`.
+`restDefinitions`, `snowplow`, `executionIdentity`, `admission`, `resourceGroup`.
 
 ## Keycloak target (`keycloak.*`)
 
@@ -188,6 +188,52 @@ Verified live: with these objects removed, the execution controller is refused b
 ServiceAccount mapping … not in the exchange allowlist`); with the chart rendering them, every
 execution reconciles. The controllers still need the RDC wiring (`URL_SNOWPLOW`, `URL_AUTHN`, the
 projected authn token), which are oasgen-provider chart values (see ARCHITECTURE).
+
+## Which namespaces may hold KOG resources (`admission.*`)
+
+A KOG resource names, through `spec.configurationRef`, the `<Kind>Configuration` (and so the Keycloak admin token Secret) it acts with,
+in **any** namespace, and rest-dynamic-controller reads that Configuration with its own identity, not the requester's. Create rights on a KOG
+kind in any namespace are therefore Keycloak admin rights. The chart closes that with a native `ValidatingAdmissionPolicy` and binding
+(`templates/admission-policy.yaml`, `failurePolicy: Fail`, action `Deny`): a resource of `resourceGroup` created in a namespace that is not
+accepted is refused, even where RBAC allows the create.
+
+| key | default | effect |
+|---|---|---|
+| `admission.enabled` | `true` | render the policy and its binding. Needs Kubernetes **>= 1.30** (`admissionregistration.k8s.io/v1`); on an older cluster the install fails on the unknown kind rather than silently running without it. |
+| `admission.allowedNamespaces` | `[]` | namespaces that may hold KOG resources **in addition to the release namespace**. Each entry is a DNS-1123 label (the schema refuses anything else, and duplicates). |
+| `admission.namespaceSelector` | *(absent)* | a Kubernetes `LabelSelector` (`matchLabels`, `matchExpressions` with `In`/`NotIn`/`Exists`/`DoesNotExist`): namespaces whose labels match are accepted too, for namespaces created dynamically (one per tenant, say) that cannot be listed. **Absent means no selector.** An empty selector matches **every** namespace in Kubernetes, so `{}`, an empty `matchLabels` and an empty `matchExpressions` are refused by the schema, and `In`/`NotIn` without values (or `Exists`/`DoesNotExist` with values) by the template. |
+
+- **Allowed = the release namespace (always) + `allowedNamespaces` + the namespaces matching `namespaceSelector`.** Empty list and no selector
+  mean the release namespace only. The selector is evaluated in the same validation as the list (CEL on `namespaceObject.metadata.labels`), so
+  there is one refusal and one message, which names the namespace, the accepted list and the selector. A binding-level `namespaceSelector` was not
+  used: it chooses where a policy applies, so it could only exempt namespaces and cannot state "not matching". Whoever may label a namespace
+  may opt it in, a cluster-level permission, so the selector does not widen who can open a namespace. Pick a label that only the platform
+  sets (the selfservice blueprint's tenant host namespaces carry `krateo.io/tenant: "true"`, stamped by its tenant-onboarding policy).
+- **The release namespace is always accepted**, so an empty list means "the release namespace only", never "nothing". The chart's own
+  token Secret, ExternalSecret and Configurations live there.
+- **Scope is the API group, not a list of kinds.** Every kind the enabled RestDefinitions generate (`<resourceGroup>/v1`) and every
+  `<Kind>Configuration` companion (`<resourceGroup>/v1alpha1`) share `resourceGroup`, so a kind added to `restDefinitions` is covered with no
+  change to the policy.
+- **CREATE only, on purpose.** `metadata.namespace` is immutable, so refusing the create keeps a resource out of a namespace for good.
+  Validating UPDATE too would block the controller's finalizer and metadata writes on objects that predate the policy and leave their deletion
+  hanging. Such an object keeps working and can be deleted (the rehearsal proves it on an upgrade).
+- **Before installing or upgrading, list every namespace something creates KOG resources in.** A composition of `krateo-keycloak-realm` creates
+  its KOG resources in the composition's own namespace, a tenant in its own; a create anywhere else is refused with
+  `<group> resources are accepted only in namespaces [...], not in "<ns>"; add "<ns>" to admission.allowedNamespaces of the keycloak-config-kog release ...`.
+  Never switch the policy off to get past a refusal: add the namespace.
+- The policy and binding are cluster-scoped and named `<release namespace>-<release name>-namespace-allowlist`.
+- `helm upgrade --reuse-values` from a release without the key still gets the policy (on, release namespace only).
+
+```yaml
+admission:
+  enabled: true
+  allowedNamespaces:
+    - tenant-a
+    - tenant-b
+  namespaceSelector:
+    matchLabels:
+      krateo.io/tenant: "true"
+```
 
 ## Group (`resourceGroup`)
 
