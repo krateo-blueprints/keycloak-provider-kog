@@ -19,7 +19,7 @@ the Keycloak admin token.
 
 **What.** A `ValidatingAdmissionPolicy` and binding (`failurePolicy: Fail`, `Deny`) over the whole `resourceGroup` (the generated kinds and their
 Configuration kinds), CREATE only, accepting the release namespace plus `admission.allowedNamespaces` (default empty, `admission.enabled`
-default `true`). CREATE only because the namespace is immutable and a validated UPDATE would block the controller's finalizer writes on objects
+default `true`) plus the namespaces matching `admission.namespaceSelector` (a LabelSelector, absent by default; `{}` is refused because an empty selector matches every namespace), for dynamically created tenant namespaces. CREATE only because the namespace is immutable and a validated UPDATE would block the controller's finalizer writes on objects
 that predate the policy. Proven by helm-unittest (what renders, the closed schema) and by `ci/admission-e2e.sh` in the rehearsal: a create in an
 unlisted namespace is refused with the message naming the namespace and the value, the same resource is accepted in a listed one, and an object
 created before the policy in a now-refused namespace is still updated and deleted after the upgrade. The rehearsal installs list the namespaces

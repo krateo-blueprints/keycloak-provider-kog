@@ -15,6 +15,9 @@
 #     d  NEGATIVE: the <Kind>Configuration kinds are refused too (the Configuration is what names the admin token)
 #     e  POSITIVE controls, the same resource: accepted in the release namespace and in a listed namespace; created for real in the
 #        listed namespace it reaches Ready, and is deleted
+#     g  the SELECTOR: a resource in a namespace that is not listed but carries the selected label is accepted (and reaches Ready when
+#        created for real); in a namespace with the label key but another value, or none, it is refused with a message that
+#        names the selector; labelling the refused namespace makes it accepted, unlabelling refuses it again
 #     f  (when the pre phase ran) an object created BEFORE the policy, in a namespace the policy refuses, can still be updated and
 #        deleted: CREATE-only validation must not block the controller's finalizer and metadata writes
 #
@@ -26,6 +29,8 @@ RELNS=krateo-system
 ALLOWED_NS=e2e-admission-allowed
 DENIED_NS=e2e-admission-denied
 LEGACY_NS=e2e-admission-legacy
+SELECTED_NS=e2e-admission-selected
+WRONG_NS=e2e-admission-wrongvalue
 PART_OF=stepup-admission-e2e
 WAIT_S="${WAIT_S:-600}"
 ACTIVE_S="${ACTIVE_S:-180}"
@@ -34,7 +39,9 @@ FAILS=0
 res() { # res <ok 0|1> <text>
   if [ "$1" = 0 ]; then echo "ADMISSION PASS $2"; else echo "ADMISSION FAIL $2"; FAILS=$((FAILS+1)); fi
 }
-mkns() { kubectl get ns "$1" >/dev/null 2>&1 || kubectl create ns "$1" >/dev/null && kubectl label ns "$1" "app.kubernetes.io/part-of=$PART_OF" --overwrite >/dev/null; }
+mkns() { # mkns <namespace> [label=value]
+  { kubectl get ns "$1" >/dev/null 2>&1 || kubectl create ns "$1" >/dev/null; } && kubectl label ns "$1" "app.kubernetes.io/part-of=$PART_OF" ${2:+"$2"} --overwrite >/dev/null
+}
 group() { # group <namespace> <name>: a KeycloakGroup of the realm the chart installed, authenticated through the release namespace's Configuration
   cat <<YAML
 apiVersion: $G/v1
@@ -86,7 +93,7 @@ esac
 
 POLICY=$(kubectl get validatingadmissionpolicybinding -l app.kubernetes.io/name=keycloak-config-kog -o name 2>/dev/null | head -1)
 echo "== policy binding of the chart: ${POLICY:-<none>}"
-mkns "$DENIED_NS" && mkns "$ALLOWED_NS" || { echo "ADMISSION FAIL cannot create the test namespaces"; exit 1; }
+mkns "$DENIED_NS" && mkns "$ALLOWED_NS" && mkns "$SELECTED_NS" e2e-admission=allowed && mkns "$WRONG_NS" e2e-admission=other || { echo "ADMISSION FAIL cannot create the test namespaces"; exit 1; }
 trap 'kubectl -n "$ALLOWED_NS" delete "$GRP" -l app.kubernetes.io/part-of='"$PART_OF"' --ignore-not-found --wait=false >/dev/null 2>&1
       kubectl -n "$LEGACY_NS" delete "$GRP" -l app.kubernetes.io/part-of='"$PART_OF"' --ignore-not-found --wait=false >/dev/null 2>&1
       kubectl delete ns -l app.kubernetes.io/part-of='"$PART_OF"' --ignore-not-found --wait=false >/dev/null 2>&1' EXIT
@@ -109,8 +116,9 @@ fi
 echo "== b: the refusal says which namespace and which value"
 echo "    $LAST"
 echo "$LAST" | grep -q "\"$DENIED_NS\"" && echo "$LAST" | grep -q 'admission.allowedNamespaces' \
+  && echo "$LAST" | grep -q 'whose labels match .*e2e-admission' \
   && echo "$LAST" | grep -Eq "accepted only in namespaces \[[^]]*${RELNS}[^]]*\]" && ! echo "$LAST" | grep -Eq "accepted only in namespaces \[[^]]*${DENIED_NS}[^]]*\]"
-res $? "NEGATIVE: the refusal names namespace $DENIED_NS, lists the accepted namespaces (without it) and says to set admission.allowedNamespaces"
+res $? "NEGATIVE: the refusal names namespace $DENIED_NS, lists the accepted namespaces (without it), names the selector and says to set admission.allowedNamespaces"
 
 echo "== c: a real create is refused and nothing is left"
 group "$DENIED_NS" admission-denied | kubectl create -f - >/dev/null 2>&1; RC=$?
@@ -135,6 +143,30 @@ group "$ALLOWED_NS" admission-positive | kubectl create -f - >/dev/null 2>&1 \
 res $? "POSITIVE: the KeycloakGroup created for real in $ALLOWED_NS reaches Ready"
 kubectl -n "$ALLOWED_NS" delete "$GRP/admission-positive" --timeout="${WAIT_S}s" >/dev/null 2>&1
 res $? "POSITIVE: it is deleted again (its finalizer is processed)"
+
+echo "== g: the namespace selector (admission.namespaceSelector: e2e-admission=allowed)"
+OUTP=$(group "$SELECTED_NS" admission-selected | kubectl create --dry-run=server -f - 2>&1); RC=$?
+res "$RC" "SELECTOR POSITIVE: a KeycloakGroup in $SELECTED_NS, not listed but labelled e2e-admission=allowed, is accepted (dry-run exit $RC)${OUTP:+: $(echo "$OUTP" | cut -c1-160)}"
+OUTP=$(configuration "$SELECTED_NS" admission-selected | kubectl create --dry-run=server -f - 2>&1); RC=$?
+res "$RC" "SELECTOR POSITIVE: a KeycloakGroupConfiguration in $SELECTED_NS is accepted (dry-run exit $RC)${OUTP:+: $(echo "$OUTP" | cut -c1-160)}"
+group "$SELECTED_NS" admission-selected | kubectl create -f - >/dev/null 2>&1 \
+  && kubectl -n "$SELECTED_NS" wait --for=condition=Ready "$GRP/admission-selected" --timeout="${WAIT_S}s" >/dev/null 2>&1
+res $? "SELECTOR POSITIVE: the KeycloakGroup created for real in $SELECTED_NS reaches Ready"
+kubectl -n "$SELECTED_NS" delete "$GRP/admission-selected" --timeout="${WAIT_S}s" >/dev/null 2>&1
+res $? "SELECTOR POSITIVE: it is deleted again"
+OUTW=$(group "$WRONG_NS" admission-wrong | kubectl create --dry-run=server -f - 2>&1); RC=$?
+[ "$RC" != 0 ] && echo "$OUTW" | grep -q 'ValidatingAdmissionPolicy' && echo "$OUTW" | grep -q "\"$WRONG_NS\"" && echo "$OUTW" | grep -q 'whose labels match'
+res $? "SELECTOR NEGATIVE: $WRONG_NS carries the label key with another value (e2e-admission=other) and is refused, message naming the selector (exit $RC)"
+kubectl label ns "$WRONG_NS" e2e-admission=allowed --overwrite >/dev/null 2>&1
+OK=1; for _ in $(seq 1 20); do
+  group "$WRONG_NS" admission-wrong | kubectl create --dry-run=server -f - >/dev/null 2>&1 && { OK=0; break; }; sleep 2
+done
+res "$OK" "SELECTOR DYNAMIC: labelling $WRONG_NS e2e-admission=allowed makes the same create accepted (no policy change)"
+kubectl label ns "$WRONG_NS" e2e-admission=other --overwrite >/dev/null 2>&1
+OK=1; for _ in $(seq 1 20); do
+  group "$WRONG_NS" admission-wrong | kubectl create --dry-run=server -f - >/dev/null 2>&1 || { OK=0; break; }; sleep 2
+done
+res "$OK" "SELECTOR DYNAMIC: setting the label back to other refuses it again"
 
 if kubectl -n "$LEGACY_NS" get "$GRP/admission-legacy" >/dev/null 2>&1; then
   echo "== f: an object created before the policy, in a namespace the policy refuses"

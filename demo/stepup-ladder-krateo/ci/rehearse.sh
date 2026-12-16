@@ -220,14 +220,17 @@ hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n krateo-system -f $W
 step "keycloak-config-kog $INSTALLV, krateo-keycloak-realm $REALMV"
 # The chart under test refuses a KOG resource created outside the release namespace (krateo-system) and admission.allowedNamespaces
 # (templates/admission-policy.yaml). The namespaces this rehearsal creates KOG resources in are listed, never the policy switched off:
-# e2e-tenant-a and e2e-tenant-b (ci/binding-e2e.sh section 8) and e2e-admission-allowed (ci/admission-e2e.sh). e2e-admission-denied
-# and e2e-admission-legacy are deliberately NOT listed. An older chart has no such key, so the file is passed to the chart under test only.
+# e2e-tenant-a and e2e-tenant-b (ci/binding-e2e.sh section 8) and e2e-admission-allowed (ci/admission-e2e.sh); namespaces labelled e2e-admission=allowed are accepted by the selector (e2e-admission-selected).
+# e2e-admission-denied, e2e-admission-wrongvalue and e2e-admission-legacy are deliberately NOT listed and do not match. An older chart has no such key, so the file is passed to the chart under test only.
 cat > $WK/kog-admission-values.yaml <<'YAML'
 admission:
   allowedNamespaces:
     - e2e-admission-allowed
     - e2e-tenant-a
     - e2e-tenant-b
+  namespaceSelector:
+    matchLabels:
+      e2e-admission: allowed
 YAML
 KOG_ADM=()
 [ "$INSTALLV" = "$KOGV" ] && KOG_ADM=(-f $WK/kog-admission-values.yaml)

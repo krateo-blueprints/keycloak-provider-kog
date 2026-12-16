@@ -154,3 +154,146 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: admission
+
+  - it: with the selector absent a namespace that is not listed is still refused (the expression is the list alone)
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: request.namespace in variables.allowed
+      - lengthEqual:
+          path: spec.variables
+          count: 1
+
+  - it: matchLabels adds a selector term and keeps the list, in one validation
+    set:
+      admission:
+        allowedNamespaces:
+          - tenant-a
+        namespaceSelector:
+          matchLabels:
+            krateo.io/tenant: "true"
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: request.namespace in variables.allowed || variables.selected
+      - equal:
+          path: spec.variables[0].expression
+          value: '["krateo-system","tenant-a"]'
+      - equal:
+          path: spec.variables[1].name
+          value: labels
+      - equal:
+          path: spec.variables[2].expression
+          value: '("krateo.io/tenant" in variables.labels && variables.labels["krateo.io/tenant"] == "true")'
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'or in a namespace whose labels match \{"matchLabels":\{"krateo.io/tenant":"true"\}\}'
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'admission\.allowedNamespaces'
+
+  - it: matchExpressions render every operator and are ANDed with matchLabels
+    set:
+      admission:
+        namespaceSelector:
+          matchLabels:
+            a: b
+          matchExpressions:
+            - key: env
+              operator: In
+              values: [dev, qa]
+            - key: env
+              operator: NotIn
+              values: [prod]
+            - key: tenant
+              operator: Exists
+            - key: frozen
+              operator: DoesNotExist
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.variables[2].expression
+          value: '("a" in variables.labels && variables.labels["a"] == "b") && ("env" in variables.labels && variables.labels["env"] in ["dev","qa"]) && (!("env" in variables.labels) || !(variables.labels["env"] in ["prod"])) && ("tenant" in variables.labels) && (!("frozen" in variables.labels))'
+
+  - it: the schema refuses an empty selector, which Kubernetes reads as every namespace
+    set:
+      admission:
+        namespaceSelector: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: the schema refuses an empty matchLabels
+    set:
+      admission:
+        namespaceSelector:
+          matchLabels: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: the schema refuses an empty matchExpressions
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions: []
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: the schema refuses an operator outside the LabelSelector set
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - key: k
+              operator: Gt
+              values: ["1"]
+    asserts:
+      - failedTemplate:
+          errorPattern: operator
+
+  - it: the schema refuses an expression without a key
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - operator: Exists
+    asserts:
+      - failedTemplate:
+          errorPattern: key
+
+  - it: the schema refuses an undeclared selector field
+    set:
+      admission:
+        namespaceSelector:
+          matchLabel:
+            a: b
+    asserts:
+      - failedTemplate:
+          errorPattern: namespaceSelector
+
+  - it: In without values is refused
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - key: k
+              operator: In
+    asserts:
+      - failedTemplate:
+          errorPattern: needs a non-empty values list
+
+  - it: Exists with values is refused
+    set:
+      admission:
+        namespaceSelector:
+          matchExpressions:
+            - key: k
+              operator: Exists
+              values: [x]
+    asserts:
+      - failedTemplate:
+          errorPattern: must have no values
