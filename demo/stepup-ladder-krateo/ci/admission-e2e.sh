@@ -138,7 +138,8 @@ res $? "POSITIVE: it is deleted again (its finalizer is processed)"
 
 if kubectl -n "$LEGACY_NS" get "$GRP/admission-legacy" >/dev/null 2>&1; then
   echo "== f: an object created before the policy, in a namespace the policy refuses"
-  group "$LEGACY_NS" admission-legacy-probe | kubectl create --dry-run=server -f - 2>&1 | grep -q 'ValidatingAdmissionPolicy'
+  OUTL=$(group "$LEGACY_NS" admission-legacy-probe | kubectl create --dry-run=server -f - 2>&1)
+  echo "$OUTL" | grep -q 'ValidatingAdmissionPolicy'
   res $? "the legacy object's namespace $LEGACY_NS is refused for a new create (so the update and delete below are not allowed by accident)"
   GEN0=$(kubectl -n "$LEGACY_NS" get "$GRP/admission-legacy" -o jsonpath='{.metadata.generation}')
   kubectl -n "$LEGACY_NS" label "$GRP/admission-legacy" admission-e2e=updated --overwrite >/dev/null 2>&1
