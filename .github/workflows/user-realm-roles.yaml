@@ -6,7 +6,9 @@ name: user-realm-roles
 #   KeycloakUser credentials[].applyOn: create   a password changed out of band survives a KeycloakUser update;
 #                                                the negative control (applyOn: always) resets it
 # See tests/user-realm-roles/run.sh for the acceptance lines. The chart is the one of this commit, installed fresh.
-# oasgen-provider / rest-dynamic-controller 1.11.0 (the chart's floor) and 1.15.0. No secrets: Keycloak runs in the
+# oasgen-provider / rest-dynamic-controller 1.11.0 (the chart's floor), 1.15.0 and 1.16.0. 1.11.0 and 1.15.0 carry oasgen#1282, so the
+# STAMP-CYCLES check REQUIRES the defect there (the positive control); 1.16.0 is the first release with the fix (d97c373) and runs with
+# stamp_expect: fixed, which requires the defect to be absent (XPASS). No secrets: Keycloak runs in the
 # cluster and every credential is generated inside the job and never printed.
 on:
   workflow_dispatch:
@@ -28,9 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        oasgen:
-          - "1.11.0"
-          - "1.15.0"
+        include:
+          - oasgen: "1.11.0"
+            stamp_expect: ""
+          - oasgen: "1.15.0"
+            stamp_expect: ""
+          - oasgen: "1.16.0"
+            stamp_expect: fixed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -47,6 +53,7 @@ jobs:
       - name: Prove
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
+          STAMP_EXPECT: ${{ matrix.stamp_expect }}
           OUT: ${{ runner.temp }}/out
         run: tests/user-realm-roles/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
 

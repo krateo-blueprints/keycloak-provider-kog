@@ -25,6 +25,9 @@ run; t "REAL LOG: Ready=True/Available stamped 23:47:12Z -> update-matched known
 case $OUTTXT in *"KNOWN-FAIL (oasgen#1282)"*"Successfully requested update of external resource (Ready lastTransitionTime 2026-12-14T23:47:12Z)"*) r=0 ;; *"Successfully requested update of external resource"*) r=0 ;; *) r=1 ;; esac; t "the matched update line is printed verbatim" "$r" 0
 case $OUTTXT in *"2026-12-14T23:47:12.436625536Z"*) r=0 ;; *) r=1 ;; esac; t "...with its timestamp" "$r" 0
 case $OUTTXT in *"Ready=True sample: observedGeneration=- generation=1"*"2026-12-14T23:47:12"*) r=0 ;; *) r=1 ;; esac; t "the log lines around the sample are printed" "$r" 0
+STAMP_EXPECT=fixed run; t "STAMP_EXPECT=fixed: the update-matched sample is a FAIL, not known-fail" "$(c)" "0/1"
+case $OUTTXT in *"STAMP_EXPECT=fixed but the oasgen#1282 window opened"*) r=0 ;; *) r=1 ;; esac; t "...and says why" "$r" 0
+run; t "STAMP_EXPECT unset again: the same sample is known-fail" "$(c)" "1/0"
 CR_LTT=2026-12-14T23:46:57Z; run; t "REAL LOG: Ready=True/Available in the creation's second -> FAIL (rdc does not write Available on create)" "$(c)" "0/1"
 case $OUTTXT in *"unexplained: nearest write is a creation (rdc does not write Available on create)"*) r=0 ;; *) r=1 ;; esac; t "...printed as unexplained, with the creation line" "$r" 0
 CR_LTT=2026-12-14T23:30:00Z; run; t "REAL LOG: a stamp with no write line near it -> FAIL" "$(c)" "0/1"
