@@ -13,6 +13,12 @@ Curated history; release notes live in GitHub Releases.
 
 ## 2026-12-17 — 0.24.0: hierarchical KeycloakGroup
 
+> **UPGRADE WARNING (0.24.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
+> reconcile after the upgrade makes a group's attributes in Keycloak equal the CR's `spec.attributes`, so any key set by hand (or by another writer) and not
+> declared on the CR is deleted. **Before upgrading, declare the attributes you want to keep in `spec.attributes`.** To see exactly what would be removed, run
+> the read-only `hack/check-group-attributes.sh --kc-url <keycloak url>` first: it prints, per KeycloakGroup, only the group and the key NAMES (never values or
+> secrets) that Keycloak holds and the CR does not declare; exit 1 means something would be removed. Group ids and memberships are unaffected.
+
 **Why.** `KeycloakGroup` could only create top-level groups, and its key was the group name matched against `GET /groups`, which lists the top-level groups only: a child could not be
 found again, and a child named like a top-level group would have been bound to it. Keycloak also deletes a group's whole subtree with one `DELETE`, which would leave child resources pointing at nothing.
 

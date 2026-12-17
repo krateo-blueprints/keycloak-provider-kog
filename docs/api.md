@@ -289,6 +289,12 @@ deployment, the Endpoint Secret, and the controller identity the chart renders).
 
 ## KeycloakGroup — the delegated contract (hierarchical groups, 0.24.0)
 
+> **UPGRADE WARNING (0.24.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
+> reconcile after the upgrade makes a group's attributes in Keycloak equal the CR's `spec.attributes`, so any key set by hand (or by another writer) and not
+> declared on the CR is deleted. **Before upgrading, declare the attributes you want to keep in `spec.attributes`.** To see exactly what would be removed, run
+> the read-only `hack/check-group-attributes.sh --kc-url <keycloak url>` first: it prints, per KeycloakGroup, only the group and the key NAMES (never values or
+> secrets) that Keycloak holds and the CR does not declare; exit 1 means something would be removed. Group ids and memberships are unaffected.
+
 A realm group, top-level or nested. Keycloak creates a child through `POST /groups/{parentId}/children` (not through `POST /groups`), addresses every
 group only by UUID, and deletes the **whole subtree** with a single `DELETE /groups/{id}`. A plain `RestDefinition` can express neither the conditional
 create path nor a guarded delete, so the verbs are delegated to Snowplow `RESTAction`s (`rd-group.yaml` + `restactions-group.yaml`), the shape of

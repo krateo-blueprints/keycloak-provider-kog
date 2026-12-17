@@ -308,17 +308,31 @@ step "U0. the published chart $OLDV: three top-level groups that the upgrade mus
 group_cr legacy-a legacy-a "" gold | kc apply -f - >/dev/null
 group_cr legacy-b legacy-b "" silver | kc apply -f - >/dev/null
 group_cr legacy-c legacy-c | kc apply -f - >/dev/null
-for g in legacy-a legacy-b legacy-c; do until_cmd 72 5 ready $KG $g && pass "[$OLDV] KeycloakGroup $g Ready" || { fail "$g not Ready on $OLDV"; kc -n $NS get $KG $g -o yaml | tail -30; exit 1; }; done
+group_cr legacy-d legacy-d "" bronze | kc apply -f - >/dev/null
+for g in legacy-a legacy-b legacy-c legacy-d; do until_cmd 72 5 ready $KG $g && pass "[$OLDV] KeycloakGroup $g Ready" || { fail "$g not Ready on $OLDV"; kc -n $NS get $KG $g -o yaml | tail -30; exit 1; }; done
 # status.id is written by the old controller's findby after the create; wait for it so the comparison below has a baseline
-for g in legacy-a legacy-b legacy-c; do until_cmd 36 5 has_sid $g || true; done
+for g in legacy-a legacy-b legacy-c legacy-d; do until_cmd 36 5 has_sid $g || true; done
 LA=$(gid_path /legacy-a); LB=$(gid_path /legacy-b); LC=$(gid_path /legacy-c)
 [ -n "$LA" ] && [ -n "$LB" ] && [ -n "$LC" ] && pass "[$OLDV] the three groups exist in Keycloak (read through the admin API)" || fail "a legacy group is missing in Keycloak"
 [ "$(sid legacy-a)" = "$LA" ] && [ "$(sid legacy-b)" = "$LB" ] && [ "$(sid legacy-c)" = "$LC" ] && pass "[$OLDV] status.id of each CR is its Keycloak id" || fail "[$OLDV] status.id differs from Keycloak: $(sid legacy-a) $(sid legacy-b) $(sid legacy-c)"
 [ -z "$(gid_path /legacy-none)" ] && pass "negative control: a group that was never created is not found by the same read" || fail "the read finds a group that does not exist"
+# A hand-set attribute on legacy-d (the admin API, test only), which the CR does not declare: the 0.24.0 authoritative update would remove it.
+LD=$(gid_path /legacy-d)
+echo "plant: PUT legacy-d attributes tier+handset -> HTTP $(api PUT "/groups/$LD" -o /dev/null -w '%{http_code}' -d '{"name":"legacy-d","attributes":{"tier":["bronze"],"handset":["keep-me"]}}')"
+[ "$(gattr /legacy-d handset)" = '["keep-me"]' ] && pass "planted: legacy-d holds a hand-set attribute the CR does not declare" || fail "the hand-set attribute was not planted"
+step "U0b. hack/check-group-attributes.sh on the OLD chart (read only): it lists what the upgrade would remove"
+KCFG_ARGS=(--kubeconfig "$KCFG")
+bash "$ROOT/hack/check-group-attributes.sh" --kc-url "$LOCAL" "${KCFG_ARGS[@]}" > $OUT/check-group-attributes.txt 2>&1; CGA_RC=$?
+cat $OUT/check-group-attributes.txt
+[ $CGA_RC = 1 ] && pass "CHECK: exit 1, something would be removed" || fail "CHECK: exit $CGA_RC"
+grep -q "^WOULD-REMOVE krateo-system/legacy-d realm=master path=/legacy-d key=handset$" $OUT/check-group-attributes.txt && pass "CHECK (positive control): the planted hand-set key is listed (group + key name)" || fail "CHECK: the planted key is not listed"
+! grep -q "key=tier" $OUT/check-group-attributes.txt && pass "CHECK (negative control): a declared attribute (tier) is not listed" || fail "CHECK: a declared key is listed"
+[ "$(grep -c '^WOULD-REMOVE' $OUT/check-group-attributes.txt)" = 1 ] && grep -q "^OK krateo-system/legacy-a " $OUT/check-group-attributes.txt && pass "CHECK (negative control): only legacy-d is flagged, legacy-a/b/c are OK" || fail "CHECK: unexpected listing"
+! grep -q -e keep-me -e gold -e silver $OUT/check-group-attributes.txt && pass "CHECK: no attribute value is printed" || fail "CHECK: a value leaked into the output"
 sleep 90   # the published controller settles (a late status write or update would show), so the baseline below is stable
 T_BEFORE=$(top_count); EV_BEFORE=$(gevents)
 echo "BEFORE ids: legacy-a=$LA legacy-b=$LB legacy-c=$LC top-level groups=$T_BEFORE admin events=$EV_BEFORE"
-[ "$(gev CREATE)" = 3 ] && pass "positive control: the instrument works, it counted the 3 group CREATEs of $OLDV: $EV_BEFORE" || fail "admin events did not count the 3 creates: $EV_BEFORE"
+[ "$(gev CREATE)" = 4 ] && pass "positive control: the instrument works, it counted the 4 group CREATEs of $OLDV: $EV_BEFORE" || fail "admin events did not count the 4 creates: $EV_BEFORE"
 LA_ATTR=$(gattr /legacy-a tier)
 [ "$LA_ATTR" = '["gold"]' ] && pass "[$OLDV] legacy-a holds its attribute tier=[gold]" || fail "legacy-a tier is $LA_ATTR"
 
@@ -363,7 +377,9 @@ echo "AFTER ids: legacy-a=$(gid_path /legacy-a) legacy-b=$(gid_path /legacy-b) l
 [ "$(sid legacy-a)" = "$LA" ] && [ "$(sid legacy-b)" = "$LB" ] && [ "$(sid legacy-c)" = "$LC" ] && pass "UPGRADE: status.id of each CR is still its Keycloak id (the new observe found the group the old controller made)" || fail "UPGRADE: status.id moved: $(sid legacy-a) $(sid legacy-b) $(sid legacy-c)"
 for g in legacy-a legacy-b legacy-c; do until_cmd 36 5 gready $g && pass "UPGRADE: $g is Ready after the upgrade" || fail "UPGRADE: $g not Ready"; done
 [ "$(top_count)" = "$T_BEFORE" ] && pass "UPGRADE: the realm holds the same number of top-level groups ($T_BEFORE): no duplicate" || fail "UPGRADE: top-level group count $T_BEFORE -> $(top_count)"
-[ "$EV_AFTER" = "$EV_BEFORE" ] && pass "UPGRADE: no group CREATE, UPDATE or DELETE reached Keycloak between the old controller's last write and now: before $EV_BEFORE, after $EV_AFTER" || fail "UPGRADE: Keycloak saw group writes during the upgrade: before $EV_BEFORE, after $EV_AFTER"
+[ "$(echo "$EV_AFTER" | jq -c 'del(.UPDATE)')" = "$(echo "$EV_BEFORE" | jq -c 'del(.UPDATE)')" ] && [ "$(echo "$EV_AFTER" | jq '.UPDATE // 0')" = "$(( $(echo "$EV_BEFORE" | jq '.UPDATE // 0') + 1 ))" ] && pass "UPGRADE: no group CREATE or DELETE reached Keycloak, and exactly ONE update (legacy-d, which carried a hand-set key): before $EV_BEFORE, after $EV_AFTER" || fail "UPGRADE: unexpected group writes: before $EV_BEFORE, after $EV_AFTER"
+[ "$(gattr /legacy-d handset)" = null ] && [ "$(gattr /legacy-d tier)" = '["bronze"]' ] && pass "UPGRADE: the hand-set key the check listed is removed (authoritative attributes), the declared tier=[bronze] stays: the check predicted it" || fail "UPGRADE: legacy-d attributes are now $(api GET /group-by-path/legacy-d | jq -c .attributes)"
+[ "$(gattr /legacy-a tier)" = '["gold"]' ] && [ "$(gattr /legacy-b tier)" = '["silver"]' ] && pass "UPGRADE (negative control): the groups the check did not flag are untouched" || fail "UPGRADE: a flagged-free group changed"
 [ "$(gev DELETE)" = 0 ] && pass "UPGRADE: zero group DELETE events: nothing was deleted and recreated" || fail "UPGRADE: a group was deleted: $EV_AFTER"
 [ "$(cr_json legacy-a | jq -r '.status.found')" = true ] && [ "$(cr_json legacy-c | jq -r '.status.path')" = /legacy-c ] && pass "UPGRADE: status.found=true and status.path=/legacy-c are composed for the existing groups" || fail "UPGRADE: status of legacy groups: $(cr_json legacy-a | jq -c .status)"
 [ "$(cr_json legacy-a | jq -r '.spec.parentPath // "absent"')" = absent ] && pass "UPGRADE: the existing CR still declares no parentPath (top-level, today's behaviour)" || fail "legacy-a has a parentPath"
@@ -374,7 +390,7 @@ until_cmd 72 5 tier_pt && pass "UPGRADE: an attribute edit of an existing group 
 [ "$(gid_path /legacy-a)" = "$LA" ] && pass "UPGRADE: the edit updated the group in place, same id $LA" || fail "UPGRADE: legacy-a id changed by the edit"
 [ "$(gattr /legacy-b tier)" = '["silver"]' ] && pass "UPGRADE (negative control): legacy-b was not touched by legacy-a's edit: tier=$(gattr /legacy-b tier)" || fail "legacy-b tier is $(gattr /legacy-b tier)"
 [ "$(gev UPDATE)" -ge 1 ] && pass "UPGRADE (positive control): the instrument sees updates: $(gevents)" || fail "no UPDATE event for the attribute edit"
-[ "$(gev CREATE)" = 3 ] && pass "UPGRADE: still exactly the 3 CREATEs of $OLDV after the edit" || fail "extra CREATE: $(gevents)"
+[ "$(gev CREATE)" = 4 ] && pass "UPGRADE: still exactly the 4 CREATEs of $OLDV after the edit" || fail "extra CREATE: $(gevents)"
 
 step "U3. children under an EXISTING group from the old chart"
 group_cr legacy-a-kid kid /legacy-a gold | kc apply -f - >/dev/null
@@ -389,7 +405,7 @@ until_cmd 24 5 gready legacy-a-kid && pass "U3: the child /legacy-a/kid is Ready
 [ -n "$(gid_path /legacy-a/kid)" ] && pass "U3: /legacy-a/kid exists in Keycloak under the old group" || fail "U3: /legacy-a/kid missing"
 [ "$(kids_of /legacy-a)" = '["/legacy-a/kid"]' ] && pass "U3: the old group's children are exactly [/legacy-a/kid]" || fail "U3: children of /legacy-a: $(kids_of /legacy-a)"
 [ "$(gid_path /legacy-a)" = "$LA" ] && pass "U3: adding a child did not change the parent's id" || fail "U3: parent id changed"
-[ "$(gev CREATE)" = 4 ] && pass "U3: exactly one new group CREATE (the child): $(gevents)" || fail "U3: CREATE count: $(gevents)"
+[ "$(gev CREATE)" = 5 ] && pass "U3: exactly one new group CREATE (the child): $(gevents)" || fail "U3: CREATE count: $(gevents)"
 [ -z "$(gid_path /kid)" ] && pass "U3 (negative control): no top-level group named kid was created" || fail "U3: a top-level kid exists"
 kc -n $NS delete $KG legacy-a-kid --wait=false >/dev/null
 until_cmd 120 5 cr_gone legacy-a-kid && [ -z "$(gid_path /legacy-a/kid)" ] && pass "U3: the child is deleted; the parent survives with id $(gid_path /legacy-a)" || fail "U3: child delete"
