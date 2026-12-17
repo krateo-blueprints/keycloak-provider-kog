@@ -1,0 +1,66 @@
+name: group-subgroups
+
+# Proves on a throwaway kind cluster with a real Keycloak and the full delegation stack (snowplow, authn, the rest-dynamic-controller wired
+# to both) hierarchical KeycloakGroup (spec.parentPath): the same leaf name under two parents, a deeper child, the parent-delete guard in both
+# orders, a membership into one of two same-named groups, immutability, and THE UPGRADE from the published 0.22.0 (three existing top-level
+# groups keep their Keycloak ids, stay Ready, and get no create, delete or update). See tests/group-subgroups/run.sh for the acceptance
+# lines. The chart is the one of this commit. oasgen-provider / rest-dynamic-controller 1.11.0 (the chart's floor) and 1.15.0. No secrets:
+# Keycloak runs in the cluster and every credential is generated inside the job and never printed.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "helm/keycloak-config-kog/**"
+      - "tests/group-subgroups/**"
+      - "tests/lib/**"
+      - ".github/workflows/group-subgroups.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    name: oasgen ${{ matrix.oasgen }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        oasgen:
+          - "1.11.0"
+          - "1.15.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # Installs the kind binary only; tests/group-subgroups/run.sh creates its own cluster with an explicit kubeconfig.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Install pyyaml
+        run: python3 -m pip install --quiet pyyaml
+
+      - name: Prove
+        env:
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          OUT: ${{ runner.temp }}/out
+        run: tests/group-subgroups/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### oasgen ${{ matrix.oasgen }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |^SUMMARY|^BEFORE|^AFTER|^MEASURED|^ids:' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: group-subgroups-oasgen-${{ matrix.oasgen }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn

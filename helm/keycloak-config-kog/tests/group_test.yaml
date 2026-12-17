@@ -1,0 +1,158 @@
+suite: KeycloakGroup
+templates:
+  - templates/rd-group.yaml
+  - templates/restactions-group.yaml
+  - templates/configmaps.yaml
+  - templates/delegation-identity.yaml
+  - templates/externalsecret.yaml
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: renders the RestDefinition delegated, with the identifiers of 0.22.0 unchanged (they are immutable on a RestDefinition)
+    template: templates/rd-group.yaml
+    asserts:
+      - containsDocument:
+          kind: RestDefinition
+          apiVersion: ogen.krateo.io/v1alpha1
+          name: kog-group
+      - equal:
+          path: spec.resource.kind
+          value: KeycloakGroup
+      - equal:
+          path: spec.resource.identifiers
+          value:
+            - name
+      - equal:
+          path: spec.resource.additionalStatusFields[0]
+          value: id
+      - equal:
+          path: spec.resource.excludedSpecFields
+          value:
+            - id
+      - equal:
+          path: spec.resource.verbsDescription
+          value:
+            - action: create
+              method: POST
+              path: /admin/realms/{realm}/groups
+      - equal:
+          path: spec.resource.observeApiRef.name
+          value: kog-group-observe
+      - equal:
+          path: spec.resource.observeApiRef.notFoundExpr.inline
+          value: "false"
+      - equal:
+          path: spec.resource.createApiRef.name
+          value: kog-group-apply
+      - equal:
+          path: spec.resource.updateApiRef.name
+          value: kog-group-apply
+      - equal:
+          path: spec.resource.deleteApiRef.name
+          value: kog-group-delete
+
+  - it: renders the observe, apply and delete RESTActions
+    template: templates/restactions-group.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: kog-group-observe
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: kog-group-apply
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: kog-group-delete
+        documentIndex: 2
+
+  - it: ships the OAS asset with parentPath and the immutable natural key
+    template: templates/configmaps.yaml
+    documentSelector:
+      path: metadata.name
+      value: kog-group
+    asserts:
+      - matchRegex:
+          path: data["group.yaml"]
+          pattern: "parentPath:"
+      - matchRegex:
+          path: data["group.yaml"]
+          pattern: "parentPath is immutable after create"
+      - matchRegex:
+          path: data["group.yaml"]
+          pattern: "name is immutable after create"
+      - matchRegex:
+          path: data["group.yaml"]
+          pattern: "has\\(self.parentPath\\) == has\\(oldSelf.parentPath\\)"
+
+  - it: gets the delegated controller identity (authn ServiceAccount) in the same group as the other delegated kinds
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: spec.displayName
+      value: KeycloakGroup controller
+    asserts:
+      - equal:
+          path: metadata.name
+          value: keycloakgroups-keycloak.ogen.krateo.io-v1alpha1
+      - equal:
+          path: spec.groups
+          value:
+            - krateo:rdc
+
+  - it: grants that group get on the three RESTActions of the kind and no other
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: rules[0].resourceNames[0]
+      value: kog-group-observe
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kog-group-restactions
+      - equal:
+          path: rules[0].resourceNames
+          value:
+            - kog-group-observe
+            - kog-group-apply
+            - kog-group-delete
+
+  - it: is disabled by restDefinitions.group.enabled=false (no RestDefinition, no RESTActions, no identity)
+    set:
+      restDefinitions.group.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/rd-group.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/restactions-group.yaml
+
+  - it: the endpoint Secret projection exists when only the group kind is enabled
+    set:
+      auth.externalSecret.enabled: true
+      restDefinitions.authenticationexecution.enabled: false
+      restDefinitions.serviceaccountrolemapping.enabled: false
+      restDefinitions.clientoptionalclientscope.enabled: false
+      restDefinitions.clientflowbinding.enabled: false
+      restDefinitions.userrealmrolemapping.enabled: false
+      restDefinitions.usergroupmembership.enabled: false
+    template: templates/externalsecret.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: keycloak-admin-endpoint
+        documentIndex: 2
+
+  - it: honours a renamed kind
+    set:
+      restDefinitions.group.kind: KeycloakRealmGroup
+    template: templates/rd-group.yaml
+    asserts:
+      - equal:
+          path: spec.resource.kind
+          value: KeycloakRealmGroup

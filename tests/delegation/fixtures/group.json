@@ -1,0 +1,9 @@
+{
+  "org_a": {"id": "g-oa", "name": "org-a", "path": "/org-a", "attributes": {"tier": ["gold"], "server": ["x"]}},
+  "org_a_dev": {"id": "g-oad", "name": "dev", "path": "/org-a/dev", "attributes": {}},
+  "top_dev": {"id": "g-dev", "name": "dev", "path": "/dev", "attributes": {"a": ["1"]}},
+  "kids_of_org_a": [
+    {"id": "g-oad", "name": "dev", "path": "/org-a/dev"},
+    {"id": "g-oat", "name": "team", "path": "/org-a/team"}
+  ]
+}
