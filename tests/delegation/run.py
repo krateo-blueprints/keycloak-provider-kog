@@ -1066,19 +1066,19 @@ check("an unknown user resolves memberof to nothing",
 
 OF = gras["observe"]["spec"]["filter"]
 obs_member = jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"]))
-check("observe: member -> found true with both ids, empty reason",
-      obs_member == dict(GIDS, found=True, userId="u-x", groupId="g-a", reason=""), obs_member)
+check("observe: member -> member true with both ids, empty reason",
+      obs_member == dict(GIDS, member=True, userId="u-x", groupId="g-a", reason=""), obs_member)
 obs_not = jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_b_only"]))
-check("observe (NEGATIVE control): user and group exist but the user holds only another group -> found false, ids still composed",
-      obs_not == dict(GIDS, found=False, userId="u-x", groupId="g-a", reason=""), obs_not)
+check("observe (NEGATIVE control): user and group exist but the user holds only another group -> member false, ids still composed",
+      obs_not == dict(GIDS, member=False, userId="u-x", groupId="g-a", reason=""), obs_not)
 obs_none = jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=[]))
-check("observe: a user in no group -> found false", obs_none["found"] is False)
+check("observe: a user in no group -> member false", obs_none["member"] is False)
 obs_nogroup = jq(OF, gx(user=GF["user"], grpError=[{"code": 404}]))
-check("observe: the group does not exist (404) -> found false, reason names the path",
-      obs_nogroup == dict(GIDS, found=False, reason="group not found in realm master: /team-a"), obs_nogroup)
+check("observe: the group does not exist (404) -> member false, reason names the path",
+      obs_nogroup == dict(GIDS, member=False, reason="group not found in realm master: /team-a"), obs_nogroup)
 obs_nouser = jq(OF, gx(user=[], grp=GF["group_a"]))
-check("observe: the user does not exist -> found false, reason names the user",
-      obs_nouser == dict(GIDS, found=False, reason="user not found in realm master: Member-E2E"), obs_nouser)
+check("observe: the user does not exist -> member false, reason names the user",
+      obs_nouser == dict(GIDS, member=False, reason="user not found in realm master: Member-E2E"), obs_nouser)
 for k_ in ("userError", "grpError", "memberofError"):
     try:
         jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"], **{k_: [{"code": 500}]}))
@@ -1086,10 +1086,11 @@ for k_ in ("userError", "grpError", "memberofError"):
     except RuntimeError:
         check(f"observe: a non-404 {k_} raises (an unknown is never read as absent)", True)
 check("observe: a 404 in userError/grpError/memberofError does not raise",
-      jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"], memberofError=[{"code": 404}]))["found"] is True)
-check("notFoundExpr: found false -> create; found true -> not", jq(G_NOT_FOUND, {"status": {"found": False}}) is True
-      and jq(G_NOT_FOUND, {"status": {"found": True}}) is False and jq(G_NOT_FOUND, {"status": {}}) is True)
-check("upToDateExpr: a found membership is up to date (binary, it cannot drift further)", jq(G_UP, {"status": {"found": True}}) is True)
+      jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"], memberofError=[{"code": 404}]))["member"] is True)
+check("notFoundExpr is never true: the status of a membership whose user or group is missing must still be written (status.reason)",
+      all(jq(G_NOT_FOUND, {"status": st}) is False for st in ({"member": False}, {"member": True}, {})))
+check("upToDateExpr: member true -> up to date; member false or absent -> drift (update re-joins)",
+      jq(G_UP, {"status": {"member": True}}) is True and jq(G_UP, {"status": {"member": False}}) is False and jq(G_UP, {"status": {}}) is False)
 
 check("apply: join iterates exactly the user id and group id",
       jq(GA["join"]["dependsOn"]["iterator"], gx(user=GF["user"], grp=GF["group_a"])) == [{"realm": "master", "uid": "u-x", "gid": "g-a"}])

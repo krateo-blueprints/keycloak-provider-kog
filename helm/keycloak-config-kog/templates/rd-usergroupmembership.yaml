@@ -20,7 +20,7 @@ spec:
       - username
       - group
     additionalStatusFields:
-      - found
+      - member
       - userId
       - groupId
       - reason
@@ -38,22 +38,24 @@ spec:
     observeApiRef:
       name: {{ .Release.Name }}-usergroupmembership-observe
       namespace: {{ .Release.Namespace }}
-      # Absent => create: the user or the group is not resolvable yet, or the user is not a member (never joined, or
-      # removed by hand). The create RESTAction joins idempotently, and is a no-op while either is unresolvable.
+      # NEVER "absent": rest-dynamic-controller writes the status only for a resource it finds, and a membership whose
+      # user or group does not exist yet must still say which (status.reason), as KeycloakClientFlowBinding does. Not being a
+      # member (never joined, removed by hand, the user or the group not there yet) is drift instead: upToDateExpr below.
       notFoundExpr:
-        inline: '(.status.found // false) | not'
+        inline: 'false'
       # Typed from this map alone, so it names the identifiers as well (see rd-clientoptionalclientscope.yaml).
       statusSchema:
         realm: string
         username: string
         group: string
-        found: boolean
+        member: boolean
         userId: string
         groupId: string
         reason: string
-      # A membership is binary: once found it cannot drift.
+      # Drift => update, which is the same idempotent join as the create (the apply is a no-op while the user or the group
+      # does not exist, and status.reason says which).
       upToDateExpr:
-        inline: 'true'
+        inline: '.status.member // false'
     createApiRef:
       name: {{ .Release.Name }}-usergroupmembership-apply
       namespace: {{ .Release.Namespace }}

@@ -20,7 +20,7 @@ failure alone never fails an observe or a delete. A FILTER that raises does: the
 "absent") and holds the finalizer on a delete. So the observe and delete stages record their failures (continueOnError + errorKey) and
 the filters raise on any failure that is not a 404; only a 404 means "absent". The delete also RE-READS the user's groups and raises
 while the group is still held: Keycloak's DELETE answers 204 whether or not it removed anything.
-status.reason is composed by the observe alone: "user not found in realm <realm>: <username>", "group not found in realm <realm>: <path>"
+status.member is true when the user is in the group. status.reason is composed by the observe alone: "user not found in realm <realm>: <username>", "group not found in realm <realm>: <path>"
 or "".
 */}}
 apiVersion: templates.krateo.io/v1
@@ -32,7 +32,7 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   api:
-    # Every observe stage tolerates failure: a user or group that does not exist yet must compose {found:false}, not fail the observe.
+    # Every observe stage tolerates failure: a user or group that does not exist yet must compose {member:false}, not fail the observe.
     - name: user
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -76,8 +76,8 @@ spec:
        elif $g == null then "group not found in realm \(.realm): \($gp)"
        else "" end) as $reason
     | if ($usr == null) or ($g == null) or ((.memberof | type) != "array")
-      then {found: false, reason: $reason}
-      else {found: ([.memberof[] | .id] | any(. == $g.id)),
+      then {member: false, reason: $reason}
+      else {member: ([.memberof[] | .id] | any(. == $g.id)),
             userId: $usr.id,
             groupId: $g.id,
             reason: ""}
@@ -96,7 +96,7 @@ spec:
     # Join (create and update are the same idempotent PUT). The resolution stages carry NO continueOnError, so a hard failure
     # truncates the chain before the mutation (retried on the next reconcile). A user that does not exist yet resolves to an empty
     # iterator, and a group that does not exist yet answers 404 and truncates the chain: either way the invocation is a no-op and
-    # the observe keeps reporting not-found, with the reason.
+    # the observe keeps reporting member false, with the reason.
     - name: user
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}

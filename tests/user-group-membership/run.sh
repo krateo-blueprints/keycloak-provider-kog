@@ -8,7 +8,7 @@
 # to READ state (and, once, in the drift section, to remove a membership by hand as the injected drift). Acceptance, each a PASS/FAIL line,
 # each assertion with a positive and a negative control:
 #   a. join        a membership CR for (user, group A) puts the user in A and not in B; the user held no group before
-#   b. status      status.found is true; the CR is Ready
+#   b. status      status.member is true; the CR is Ready
 #   c. leave       deleting the CR removes the user from A; the user, group A and group B still exist
 #   d. re-join     creating the CR again joins again
 #   e. drift       the membership is removed by hand (admin API, test only): whether KOG restores it and in how many seconds is MEASURED and printed
@@ -327,7 +327,7 @@ until_cmd 72 5 joined && pass "JOIN: ugm-user is in /ugm-team-a ($(( $(date +%s)
 in_group ugm-user /ugm-team-b && fail "JOIN (negative control): ugm-user is in /ugm-team-b although only A was declared" || pass "JOIN (negative control): ugm-user is NOT in /ugm-team-b: $(held ugm-user)"
 [ "$(held ugm-user)" = '["/ugm-team-a"]' ] && pass "the user holds exactly [/ugm-team-a]" || fail "the user holds $(held ugm-user)"
 until_cmd 72 5 ready $KM ugm-in-a && pass "the membership CR is Ready" || { fail "ugm-in-a not Ready"; cr_json ugm-in-a | jq -c .status; }
-[ "$(cr_json ugm-in-a | jq -r '.status.found')" = true ] && pass "status.found=true, status.reason='$(reason_of ugm-in-a)'" || fail "status.found is not true: $(cr_json ugm-in-a | jq -c .status)"
+[ "$(cr_json ugm-in-a | jq -r '.status.member')" = true ] && pass "status.member=true, status.reason='$(reason_of ugm-in-a)'" || fail "status.member is not true: $(cr_json ugm-in-a | jq -c .status)"
 [ -z "$(reason_of ugm-in-a)" ] && pass "status.reason is empty for a membership that holds" || fail "status.reason: $(reason_of ugm-in-a)"
 echo "ids in status: userId=$(cr_json ugm-in-a | jq -r '.status.userId') groupId=$(cr_json ugm-in-a | jq -r '.status.groupId')"
 [ "$(cr_json ugm-in-a | jq -r '.status.userId')" = "$(uid_of ugm-user)" ] && [ "$(cr_json ugm-in-a | jq -r '.status.groupId')" = "$(gid_of ugm-team-a)" ] \
@@ -358,14 +358,19 @@ until_cmd $((DRIFT_BOUND/5)) 5 joined; DRIFT_RC=$?
 DRIFT_S=$(( $(date +%s) - DT0 ))
 echo "DRIFT restored=$([ $DRIFT_RC = 0 ] && echo yes || echo no) seconds=$DRIFT_S bound=${DRIFT_BOUND}s"
 [ $DRIFT_RC = 0 ] && pass "DRIFT: KOG re-joined the user to /ugm-team-a in $DRIFT_S s (bound ${DRIFT_BOUND} s) with no change to the CR" || fail "DRIFT: the membership was NOT restored within ${DRIFT_BOUND} s: $(held ugm-user)"
-echo "status after the drift: $(cr_json ugm-in-a | jq -c '{found, reason}')  conditions: $(kc -n $NS get $KM ugm-in-a -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason} {end}')"
+echo "status after the drift: $(cr_json ugm-in-a | jq -c '{member, reason}')  conditions: $(kc -n $NS get $KM ugm-in-a -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason} {end}')"
 in_group ugm-user /ugm-team-b && fail "DRIFT (negative control): the restore also joined /ugm-team-b" || pass "DRIFT (negative control): only /ugm-team-a was restored"
 
 step "f. a membership for a group that does not exist waits, names the group, joins nothing; then converges"
 member_cr ugm-late ugm-user /ugm-team-late | kc apply -f - >/dev/null
 late_named() { [ "$(reason_of ugm-late)" = "group not found in realm $REALM: /ugm-team-late" ]; }
 until_cmd 60 5 late_named && pass "the missing group is named in status.reason: $(reason_of ugm-late)" || { fail "status.reason does not name the missing group: '$(reason_of ugm-late)'"; cr_json ugm-late | jq -c .status; }
-[ "$(kc -n $NS get $KM ugm-late -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" != True ] && pass "the membership for a missing group is not Ready" || fail "ugm-late is Ready with no group"
+# Ready is read as a sample, not once: after each delegated update rest-dynamic-controller sets Available before the next observe sets it back
+# (oasgen#1282), so one read can be True for a moment while status.member is false. status.reason is the reliable signal (asserted above).
+late_ready_samples=""; for i in 1 2 3 4 5 6; do late_ready_samples="$late_ready_samples $(kc -n $NS get $KM ugm-late -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"; sleep 10; done
+echo "ugm-late Ready samples:$late_ready_samples; status.member=$(cr_json ugm-late | jq -r '.status.member')"
+echo "$late_ready_samples" | grep -q False && pass "the membership for a missing group is not Ready in at least one of 6 samples" || fail "ugm-late was never seen not Ready:$late_ready_samples"
+[ "$(cr_json ugm-late | jq -r '.status.member')" = false ] && pass "status.member is false for the missing group (negative control for the later convergence)" || fail "status.member is not false for the missing group"
 [ "$(held ugm-user)" = '["/ugm-team-a"]' ] && pass "nothing else was joined: $(held ugm-user)" || fail "the user holds $(held ugm-user)"
 [ -z "$(reason_of ugm-in-a)" ] && pass "negative control: the healthy membership's reason stays empty" || fail "ugm-in-a reason: $(reason_of ugm-in-a)"
 group_cr ugm-team-late | kc apply -f - >/dev/null
