@@ -7,16 +7,17 @@ deleteApiRef - see rd-usergroupmembership.yaml).
 ONE user in ONE group. Keycloak ignores `groups` on a user update (it applies only at create), so a membership can be added to or removed
 from an EXISTING user only through PUT/DELETE /users/{userId}/groups/{groupId} - both idempotent and both addressed by server UUIDs,
 which these RESTActions resolve from the username and the group PATH. The path, not the name: a group name is unique only among the
-groups of one parent. The CR owns that ONE membership: the user's other groups are never touched.
+groups of one parent (two groups may share a leaf name, so the tree is searched for the exact path). The CR owns that ONE membership: the user's other groups are never touched.
 
 Request context (extras): the identifiers realm, username, group, and the whole `spec`.
 
 Resolution chain (linear, each stage dependsOn the previous one):
   user     GET /users?username=<username>&exact=true      -> the user (exact, case-insensitive match in jq)
-  grp      GET /group-by-path/<path>                       -> the group (404 when it does not exist). The path is ONE url-encoded
-                                                              segment ("/" as %2F): snowplow refuses a request path whose interpolated value
-                                                              carries a literal "/" (stage not sent, reason InvalidPath, measured), which made
-                                                              every nested path fail; Keycloak resolves %2F as the separator (200, measured)
+  grp      GET /groups?search=<leaf>&exact=true            -> the group tree around every group named <leaf> (each level of the tree carries `path`
+                                                              and `subGroups`); the group is the object whose `path` equals the declared path. NOT
+                                                              /group-by-path/<path>: snowplow refuses a request path whose interpolated value carries a
+                                                              slash, literal or %2F (stage not sent, reason InvalidPath, measured), which failed every
+                                                              nested path. Only the leaf name (no slash) is interpolated.
   memberof GET /users/<user.id>/groups                     -> every group of the user ([{id, name, path}])
 FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
 failure alone never fails an observe or a delete. A FILTER that raises does: the controller then reports the observe as failed (never as
@@ -50,7 +51,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.group | ltrimstr("/") | @uri) }'
+      path: '${ "/admin/realms/" + .realm + "/groups?exact=true&search=" + (.group | split("/") | last | @uri) }'
       continueOnError: true
       errorKey: grpError
     - name: memberof
@@ -74,7 +75,8 @@ spec:
     | .group as $gp
     | {realm: .realm, username: $u, group: $gp} as $ids
     | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
-    | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
+    | .group as $gp
+          | (([.grp // [] | .. | objects | select((.path // "") == $gp)])[0] // null) as $g
     | (if $usr == null then "user not found in realm \(.realm): \($u)"
        elif $g == null then "group not found in realm \(.realm): \($gp)"
        else "" end) as $reason
@@ -98,7 +100,7 @@ spec:
   api:
     # Join (create and update are the same idempotent PUT). The resolution stages carry NO continueOnError, so a hard failure
     # truncates the chain before the mutation (retried on the next reconcile). A user that does not exist yet resolves to an empty
-    # iterator, and a group that does not exist yet answers 404 and truncates the chain: either way the invocation is a no-op and
+    # iterator, and a group that does not exist yet resolves to an empty tree (no object with that path): either way the invocation is a no-op and
     # the observe keeps reporting member false, with the reason.
     - name: user
       endpointRef:
@@ -115,14 +117,15 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.group | ltrimstr("/") | @uri) }'
+      path: '${ "/admin/realms/" + .realm + "/groups?exact=true&search=" + (.group | split("/") | last | @uri) }'
     - name: join
       dependsOn:
         name: grp
         iterator: >-
           .username as $u
           | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
-          | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
+          | .group as $gp
+          | (([.grp // [] | .. | objects | select((.path // "") == $gp)])[0] // null) as $g
           | if ($usr == null) or ($g == null) then [] else [{realm: .realm, uid: $usr.id, gid: $g.id}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -156,7 +159,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.group | ltrimstr("/") | @uri) }'
+      path: '${ "/admin/realms/" + .realm + "/groups?exact=true&search=" + (.group | split("/") | last | @uri) }'
       continueOnError: true
       errorKey: grpError
     - name: leave
@@ -165,7 +168,8 @@ spec:
         iterator: >-
           .username as $u
           | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
-          | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
+          | .group as $gp
+          | (([.grp // [] | .. | objects | select((.path // "") == $gp)])[0] // null) as $g
           | if ($usr == null) or ($g == null) then [] else [{realm: .realm, uid: $usr.id, gid: $g.id}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -189,7 +193,8 @@ spec:
       errorKey: verifyError
   filter: |-
     def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
-    (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp.id else null end) as $gid
+    .group as $gp
+    | (([.grp // [] | .. | objects | select((.path // "") == $gp)])[0].id // null) as $gid
     | if hard(.userError) or hard(.grpError) or hard(.leaveError) or hard(.verifyError)
       then error("Keycloak call failed: the removal of the group membership is not confirmed")
       elif $gid != null and ([.verify // [] | arrays | .[] | .id] | any(. == $gid))

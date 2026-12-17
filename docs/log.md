@@ -19,7 +19,7 @@ membership has to change later, had no declarative way to join or leave one. The
 **What.** `KeycloakUserGroupMembership`, one user in one group, keyed `(realm, username, group)`; `restDefinitions.usergroupmembership.{enabled,kind}`, on by default.
 Delegated to three Snowplow RESTActions like `KeycloakClientOptionalClientScope` (the chain resolves the user by username, the group with one `group-by-path` call, and reads the user's groups).
 No get verb. Create and update are the same idempotent `PUT /users/{id}/groups/{groupId}`; delete is the `DELETE` plus a re-read that holds the finalizer until the user has left.
-The group is addressed by **path**, not name, because a name is unique only among the groups of one parent.
+The group is addressed by **path**, not name, because a name is unique only among the groups of one parent. It is resolved with `GET /groups?search=<leaf>&exact=true` and matched on `path` in the returned tree: `group-by-path` is unusable because snowplow refuses a slash (literal or `%2F`) in an interpolated request path (measured in CI, `InvalidPath`), which failed every nested path until the e2e's nested case caught it.
 
 **Decisions.**
 - `username` and `group` are **immutable** (CEL `self == oldSelf`): with no get verb nothing could find and remove the old membership, so an edit would only add the new one.
@@ -30,7 +30,7 @@ The group is addressed by **path**, not name, because a name is unique only amon
 
 **Proof.** helm-unittest, `tests/delegation` (the exact jq programs on fixtures, with negative controls), and the `user-group-membership` workflow on kind with a real Keycloak at
 oasgen-provider 1.11.0 and 1.15.0: join, leave (the user and both groups survive), re-join, the measured drift, a missing group named then converging, immutability, admission.
-Not covered: a subgroup path (the chart's `KeycloakGroup` creates top-level groups only); the path encoding of a subgroup is proven offline.
+The nested path `/parent/child` is proven end to end (the subgroup fixture is made through the admin API, since `KeycloakGroup` creates top-level groups only), with a same-leaf-name negative control under another parent.
 
 ## 2026-12-16 — namespace allowlist admission policy (admission.*)
 

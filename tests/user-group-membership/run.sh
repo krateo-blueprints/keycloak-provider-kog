@@ -442,6 +442,7 @@ echo "subgroup fixture: POST /groups/<parent>/children -> HTTP $(api POST "/grou
 echo "DIAG group-by-path with a literal slash : HTTP $(api GET "/group-by-path/ugm-parent/ugm-child" -o /dev/null -w '%{http_code}')"
 echo "DIAG group-by-path with %2F             : HTTP $(api GET "/group-by-path/ugm-parent%2Fugm-child" -o /dev/null -w '%{http_code}')"
 echo "DIAG group-by-path, missing nested      : HTTP $(api GET "/group-by-path/ugm-parent/ugm-nope" -o /dev/null -w '%{http_code}')"
+echo "DIAG search tree for leaf ugm-child: $(api GET "/groups?search=ugm-child&exact=true" | jq -c '[.. | objects | select(has("path")) | .path]')"
 user_cr ugm-nested-user | kc apply -f - >/dev/null
 until_cmd 72 5 ready $KU ugm-nested-user && pass "nested-path user Ready" || fail "nested-path user not Ready"
 member_cr ugm-nested ugm-nested-user /ugm-parent/ugm-child | kc apply -f - >/dev/null

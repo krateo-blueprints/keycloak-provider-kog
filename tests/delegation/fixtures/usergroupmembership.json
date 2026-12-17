@@ -1,14 +1,78 @@
 {
   "user": [
-    {"id": "u-x", "username": "member-e2e"},
-    {"id": "u-y", "username": "member-e2e2"}
+    {
+      "id": "u-x",
+      "username": "member-e2e"
+    },
+    {
+      "id": "u-y",
+      "username": "member-e2e2"
+    }
   ],
-  "group_a": {"id": "g-a", "name": "team-a", "path": "/team-a"},
-  "group_sub": {"id": "g-sub", "name": "ops", "path": "/team a/ops"},
+  "group_a": {
+    "id": "g-a",
+    "name": "team-a",
+    "path": "/team-a"
+  },
+  "group_sub": {
+    "id": "g-sub",
+    "name": "ops",
+    "path": "/team a/ops"
+  },
   "member_of_a": [
-    {"id": "g-a", "name": "team-a", "path": "/team-a"}
+    {
+      "id": "g-a",
+      "name": "team-a",
+      "path": "/team-a"
+    }
   ],
   "member_of_b_only": [
-    {"id": "g-b", "name": "team-b", "path": "/team-b"}
+    {
+      "id": "g-b",
+      "name": "team-b",
+      "path": "/team-b"
+    }
+  ],
+  "tree_nested": [
+    {
+      "id": "g-p",
+      "name": "org-a",
+      "path": "/org-a",
+      "subGroups": [
+        {
+          "id": "g-dev-a",
+          "name": "dev",
+          "path": "/org-a/dev",
+          "subGroups": []
+        }
+      ]
+    },
+    {
+      "id": "g-q",
+      "name": "org-b",
+      "path": "/org-b",
+      "subGroups": [
+        {
+          "id": "g-dev-b",
+          "name": "dev",
+          "path": "/org-b/dev",
+          "subGroups": []
+        }
+      ]
+    }
+  ],
+  "member_of_dev_a": [
+    {
+      "id": "g-dev-a",
+      "name": "dev",
+      "path": "/org-a/dev"
+    }
+  ],
+  "member_of_dev_b": [
+    {
+      "id": "g-dev-b",
+      "name": "dev",
+      "path": "/org-b/dev"
+    }
   ]
 }
