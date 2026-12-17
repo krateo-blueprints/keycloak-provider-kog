@@ -293,7 +293,7 @@ A realm group, top-level or nested. Keycloak creates a child through `POST /grou
 group only by UUID, and deletes the **whole subtree** with a single `DELETE /groups/{id}`. A plain `RestDefinition` can express neither the conditional
 create path nor a guarded delete, so the verbs are delegated to Snowplow `RESTAction`s (`rd-group.yaml` + `restactions-group.yaml`), the shape of
 `KeycloakUserRealmRoleMapping`. Since 0.24.0 the kind therefore needs the same deployment as the other delegated kinds (Snowplow + authn wired into the
-rest-dynamic-controller deployment, the Endpoint Secret, the controller identity the chart renders); it did not before.
+rest-dynamic-controller deployment, the Endpoint Secret, the controller identity the chart renders); it did not before. A nested path is spliced with snowplow's `segments()`, so snowplow must be >= 1.12.87.
 
 ```yaml
 apiVersion: keycloak.ogen.krateo.io/v1

@@ -11,6 +11,25 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-17 — 0.24.0: hierarchical KeycloakGroup
+
+**Why.** `KeycloakGroup` could only create top-level groups, and its key was the group name matched against `GET /groups`, which lists the top-level groups only: a child could not be
+found again, and a child named like a top-level group would have been bound to it. Keycloak also deletes a group's whole subtree with one `DELETE`, which would leave child resources pointing at nothing.
+
+**What.** `spec.parentPath` (optional, immutable); the natural key is the **path**. The kind is now delegated to three Snowplow RESTActions (observe / apply / delete) like `KeycloakUserRealmRoleMapping`:
+a child is created through `POST /groups/{parentId}/children`, groups are resolved with `group-by-path`, and the delete is **refused while the group has children** (the parent stays Terminating, `status.reason` names them, it completes once they are gone, in either order).
+
+**Decisions.**
+- **`identifiers` stays `[name]`.** It is immutable on a RestDefinition, so adding `parentPath` to it would have refused the upgrade of every existing install. It no longer decides anything: the RESTActions read the whole spec.
+- **Upgrade from 0.22.0** keeps every group: a top-level group resolves to the path it already has. CI installs the published 0.22.0 with three groups, upgrades, and compares: same Keycloak ids, Ready, admin events `{"CREATE":3}` before and after (no create, update or delete), an attribute edit still updates in place, children can then be added under them.
+- **`name` became immutable** too (the old rename went through `PUT` by `status.id`, which the observe no longer has); `parentPath` can be neither added to nor removed from an existing group (an object-level CEL rule, measured in the generated CRD).
+- **Never "absent"**, as for the membership kind: a child whose parent does not exist has to say so in `status.reason`.
+- **`status.reason` names the children of a live group as well**: the observe is given no deletion signal, and a raised delete error never reaches the CR (snowplow withholds it). Informational for a live group, the explanation of the wait for a Terminating one. Measured: a Terminating parent completed 122 s after its last child was gone.
+- **Nested paths need `segments()`.** The first CI run showed snowplow refusing a path value that holds a slash (`read stage not sent`, reason `InvalidPath`), so every child observe failed. `segments(E)` (snowplow >= 1.12.87) is the declared multi-segment form. `KeycloakUserGroupMembership` used a plain value and failed the same way for a nested group; fixed in the same change.
+- **`hack/check-version-move.sh`** compared the previous chart's `status.id` with nothing for a kind the target chart delegates (no get verb in the render) and reported IDCHANGED for every group although no id moved. It now keeps the snapshot's identifier fields for such a kind (test case m, with a negative control that a changed id is still caught).
+- `realmRoles` / `clientRoles` stay in the schema; measured in CI, Keycloak's group endpoints ignore them (a group created with `realmRoles: [offline_access]` holds `[]`).
+- **New requirement for the kind:** snowplow + authn wired into the rdc deployment and the endpoint Secret, as for the other delegated kinds.
+
 ## 2026-12-17 — 0.23.0: KeycloakUserGroupMembership
 
 **Why.** `KeycloakUser.groups` applies only when the user is created (Keycloak's user update ignores it), so a user created without a group, or whose
