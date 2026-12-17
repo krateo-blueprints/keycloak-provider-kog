@@ -397,6 +397,11 @@ for pth in oidc:upstream-oidc/endpoint/logout_response oidc:upstream-oidc/endpoi
 done
 echo "MEASURED revoke: upstream client downstream-broker holds: $(api_admin GET '/upstream/clients?clientId=downstream-broker' | jq -c '.[0].attributes | {url: ."backchannel.logout.url", sessionRequired: ."backchannel.logout.session.required"}')"
 echo "MEASURED revoke: downstream upstream-oidc holds backchannelSupported=$(api_admin GET /downstream/identity-provider/instances/upstream-oidc | jq -r .config.backchannelSupported)"
+for pth in upstream-oidc/endpoint/logout_response upstream-oidc/endpoint/no-such-path upstream-oidc/endpoint; do
+  echo "MEASURED revoke: GET $pth (control for the POST probes): HTTP $(curl -sS -o /dev/null -w '%{http_code}' "$LOCAL/realms/downstream/broker/$pth")"
+done
+echo "MEASURED revoke: POST upstream-oidc/endpoint (the provider's root) with a logout_token: HTTP $(curl -sS -o $WK/probe.txt -w '%{http_code}' -X POST "$LOCAL/realms/downstream/broker/upstream-oidc/endpoint" -d logout_token=garbage) $(head -c 120 $WK/probe.txt | tr '\n' ' ')"
+echo "MEASURED revoke: Keycloak server version: $(kc -n keycloak-system get pods -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\n' | grep -i keycloak | head -2 | tr '\n' ' ')"
 rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   local p=$1 idp=$2 sc=$3 u=$1-rev-$3 id uid s0 s1 r hc
   step "revocation: $p, upstream user $sc"

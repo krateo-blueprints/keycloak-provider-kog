@@ -104,6 +104,8 @@ spec:
     saml_single_logout_service_url_post: __INTERNAL__/realms/downstream/broker/upstream-saml/endpoint
     saml.force.post.binding: "true"
     saml.server.signature: "true"
+    # the assertion carries an AuthnStatement with a SessionIndex, which the downstream provider needs to match a later logout request
+    saml.authnstatement: "true"
     saml.assertion.signature: "false"
     saml.signature.algorithm: RSA_SHA256
     saml.client.signature: "false"
