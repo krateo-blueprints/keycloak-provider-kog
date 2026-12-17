@@ -1,0 +1,14 @@
+{
+  "user": [
+    {"id": "u-x", "username": "member-e2e"},
+    {"id": "u-y", "username": "member-e2e2"}
+  ],
+  "group_a": {"id": "g-a", "name": "team-a", "path": "/team-a"},
+  "group_sub": {"id": "g-sub", "name": "ops", "path": "/team a/ops"},
+  "member_of_a": [
+    {"id": "g-a", "name": "team-a", "path": "/team-a"}
+  ],
+  "member_of_b_only": [
+    {"id": "g-b", "name": "team-b", "path": "/team-b"}
+  ]
+}

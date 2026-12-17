@@ -1,0 +1,151 @@
+suite: KeycloakUserGroupMembership
+templates:
+  - templates/rd-usergroupmembership.yaml
+  - templates/restactions-usergroupmembership.yaml
+  - templates/configmaps.yaml
+  - templates/delegation-identity.yaml
+  - templates/admission-policy.yaml
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: renders the RestDefinition with the sibling shape (identifiers, no get verb, delegated lifecycle)
+    template: templates/rd-usergroupmembership.yaml
+    asserts:
+      - containsDocument:
+          kind: RestDefinition
+          apiVersion: ogen.krateo.io/v1alpha1
+          name: kog-usergroupmembership
+      - equal:
+          path: spec.resource.kind
+          value: KeycloakUserGroupMembership
+      - equal:
+          path: spec.resource.identifiers
+          value:
+            - realm
+            - username
+            - group
+      - equal:
+          path: spec.resource.excludedSpecFields
+          value:
+            - userId
+            - groupId
+      - equal:
+          path: spec.resource.verbsDescription
+          value:
+            - action: create
+              method: PUT
+              path: /admin/realms/{realm}/users/{userId}/groups/{groupId}
+      - equal:
+          path: spec.resource.createApiRef.name
+          value: kog-usergroupmembership-apply
+      - equal:
+          path: spec.resource.updateApiRef.name
+          value: kog-usergroupmembership-apply
+      - equal:
+          path: spec.resource.deleteApiRef.name
+          value: kog-usergroupmembership-delete
+      - equal:
+          path: spec.resource.observeApiRef.name
+          value: kog-usergroupmembership-observe
+
+  - it: renders the observe, apply and delete RESTActions
+    template: templates/restactions-usergroupmembership.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: kog-usergroupmembership-observe
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: kog-usergroupmembership-apply
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: kog-usergroupmembership-delete
+        documentIndex: 2
+
+  - it: ships the OAS asset, closed on the immutable natural keys
+    template: templates/configmaps.yaml
+    documentSelector:
+      path: metadata.name
+      value: kog-usergroupmembership
+    asserts:
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "rule: self == oldSelf"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "username is immutable after create"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "group is immutable after create"
+
+  - it: gets the delegated controller identity (authn ServiceAccount) in the same group as its siblings
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: spec.displayName
+      value: KeycloakUserGroupMembership controller
+    asserts:
+      - equal:
+          path: metadata.name
+          value: keycloakusergroupmemberships-keycloak.ogen.krateo.io-v1alpha1
+      - equal:
+          path: spec.groups
+          value:
+            - krateo:rdc
+
+  - it: grants that group get on the three RESTActions of the kind and no other
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: rules[0].resourceNames[0]
+      value: kog-usergroupmembership-observe
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kog-usergroupmembership-restactions
+      - equal:
+          path: rules[0].resourceNames
+          value:
+            - kog-usergroupmembership-observe
+            - kog-usergroupmembership-apply
+            - kog-usergroupmembership-delete
+
+  - it: is disabled by restDefinitions.usergroupmembership.enabled=false
+    set:
+      restDefinitions.usergroupmembership.enabled: false
+    template: templates/rd-usergroupmembership.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: honours a renamed kind
+    set:
+      restDefinitions.usergroupmembership.kind: KeycloakGroupMember
+    template: templates/rd-usergroupmembership.yaml
+    asserts:
+      - equal:
+          path: spec.resource.kind
+          value: KeycloakGroupMember
+
+  - it: is covered by the namespace allowlist policy, which matches the whole resourceGroup and not a list of kinds
+    template: templates/admission-policy.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].apiGroups
+          value:
+            - keycloak.ogen.krateo.io
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value:
+            - "*"
+
+  - it: the RestDefinition generates its kind in the very group the policy matches
+    template: templates/rd-usergroupmembership.yaml
+    asserts:
+      - equal:
+          path: spec.resourceGroup
+          value: keycloak.ogen.krateo.io

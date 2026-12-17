@@ -1,0 +1,116 @@
+openapi: 3.0.3
+info:
+  title: Keycloak Admin API - User Group Membership (KOG subset)
+  version: v1
+  description: Hand-curated OpenAPI 3.0 subset of the Keycloak Admin REST API for the membership of ONE user in
+    ONE group. Keycloak ignores `groups` on a user update (it applies only at create), and the membership
+    endpoints address the user and the group only by server UUIDs, so the RestDefinition delegates its lifecycle
+    to Snowplow RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that resolve the user by
+    username and the group by path. Keycloak has no per-membership GET (the user's group list is the only read),
+    so no get verb is declared - existence is the observe RESTAction's membership test (notFoundExpr) and the
+    delete RESTAction verifies its own outcome. This OAS exists to generate the CRD spec shape from the create
+    request body. The status fields are typed by the RestDefinition's observeApiRef.statusSchema. Declares the
+    http/bearer security scheme that the upstream Keycloak OAS omits.
+    NOTE - this asset is hand-maintained (not emitted by hack/gen_oas_assets.py).
+servers:
+- url: '{{ .Values.keycloak.baseUrl }}'
+  description: Keycloak base URL (no trailing slash).
+security:
+- bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Keycloak admin access token (OAuth2 Bearer).
+  schemas:
+    UserGroupMembershipInput:
+      type: object
+      description: The membership of ONE user (username) in ONE group (group, by path). The CR owns that ONE
+        membership; the user's other memberships are never read for convergence nor touched. Creating the CR
+        joins, deleting it leaves (the user and the group are untouched). A membership removed by hand is joined
+        again on a later reconcile. The natural key is (realm, username, group); username and group are
+        immutable (a change is refused at admission, because it would join the new target and leave the old
+        membership in place - delete the CR and create another to move), and realm is effectively create-only
+        like the other delegated kinds. Until the user and the group both exist the CR stays unready and
+        retries; status.reason says which is missing.
+      required:
+      - username
+      - group
+      properties:
+        username:
+          type: string
+          minLength: 1
+          description: Username (not the UUID) of the user. Matched exactly, and case-insensitively because
+            Keycloak stores usernames in lower case.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: username is immutable after create, changing it would join the new user and leave the old membership in place
+        group:
+          type: string
+          minLength: 1
+          pattern: '^/.+'
+          description: Path (not the UUID) of the group, with its leading slash, e.g. /platform or /platform/admins
+            for the subgroup admins of platform. The path, not the name, because a group name is unique only
+            among the groups of one parent, so the same name may name several groups of a realm.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: group is immutable after create, changing it would join the new group and leave the old membership in place
+paths:
+  /admin/realms/{realm}/users/{userId}/groups/{groupId}:
+    put:
+      operationId: createUsergroupmembership
+      summary: Add the user to the group (idempotent; the RESTActions send no body, this body only shapes the CRD)
+      tags:
+      - usergroupmembership
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: User id (resolved by the RESTActions, never part of the spec).
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Group id (resolved by the RESTActions, never part of the spec).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserGroupMembershipInput'
+      responses:
+        '204':
+          description: Joined (also when already a member).
+    delete:
+      operationId: deleteUsergroupmembership
+      summary: Remove the user from the group
+      tags:
+      - usergroupmembership
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Left.

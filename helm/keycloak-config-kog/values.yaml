@@ -166,6 +166,11 @@ restDefinitions:
   userrealmrolemapping:
     enabled: true
     kind: KeycloakUserRealmRoleMapping
+  # The membership of ONE user in ONE group, by (realm, username, group path); joins on create, leaves on delete, re-joins when removed
+  # by hand. Delegated to Snowplow RESTActions like clientoptionalclientscope, with the same requirements.
+  usergroupmembership:
+    enabled: true
+    kind: KeycloakUserGroupMembership
 
 # ---------------------------------------------------------------------------
 # Snowplow delegation (used by restDefinitions.authenticationexecution and serviceaccountrolemapping)
