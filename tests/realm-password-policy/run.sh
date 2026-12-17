@@ -20,7 +20,7 @@
 #            refused while the user is locked and accepted after the wait (waitIncrementSeconds is 10 here)
 #   (d)      expiry (forceExpiredPasswordChange(90) counts DAYS from the credential's created_date): the password credential is
 #            backdated in Keycloak's database (a TEST-only edit that stands in for elapsed time; there is no API to set it), 89 days
-#            old is accepted, 91 days old is not, and Keycloak's own evaluation does the rest
+#            old signs in, 91 days old is sent to the update-password page (the browser flow; the password grant does not evaluate it, recorded), by Keycloak's own evaluation
 # Needs kind, kubectl, helm, jq, curl, python3 with pyyaml, openssl, docker. Every credential is generated inside the run and handed to
 # the cluster through a Secret; none is printed. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -359,8 +359,10 @@ spec:
   clientId: pwtest
   enabled: true
   publicClient: true
-  standardFlowEnabled: false
+  standardFlowEnabled: true
   directAccessGrantsEnabled: true
+  redirectUris:
+    - http://localhost/cb
 YAML
 waitfor 60 sh -c "[ \"\$(kubectl --kubeconfig $KCFG -n $NS get $KCL pwtest -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" = True ]" && pass "KeycloakClient pwtest Ready" || { fail "KeycloakClient pwtest not Ready"; kc -n $NS get $KCL pwtest -o yaml | tail -30; exit 1; }
 strongpw() { printf 'Aa1!%s' "$(openssl rand -hex 8)"; }
@@ -424,7 +426,7 @@ echo "measured: uweak Ready condition: $(kc -n $NS get $KU uweak -o jsonpath='{.
 uready uweak && fail "(b) KOG: uweak is Ready with a weak password" || pass "(b) KOG: the KeycloakUser with a weak password is not Ready"
 echo "measured: uweak in Keycloak: $(kuser uweak | jq -c '{username, enabled}')"
 [ -z "$(kuid uweak)" ] && pass "(b) KOG: the user with a weak password was not created in Keycloak" || fail "(b) KOG: Keycloak holds the user uweak"
-echo "$msg" | grep -qiE 'password|policy' && pass "(b) KOG: the condition carries Keycloak's policy error" || fail "(b) KOG: the condition does not mention the password policy"
+echo "$msg" | grep -q 'status: 400' && pass "(b) KOG: the create is refused by Keycloak with HTTP 400 (the controller does not surface the response body; the policy error itself is read from the admin API below)" || fail "(b) KOG: the condition is not an HTTP 400 refusal"
 echo "control: the same Secret now holds a strong password"
 setsecret pw-weak "$(strongpw)"
 waitfor 72 uready uweak && pass "(b) KOG control: with a strong password uweak becomes Ready" || { fail "(b) KOG control: uweak did not become Ready"; kc -n $NS get $KU uweak -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
@@ -472,14 +474,16 @@ backdate() { # backdate DAYS: the password credential of uexp gets a created_dat
 kc_pwreset_touch() { local id body; id=$(kuid uexp); body=$(api GET "/users/$id" | jq -c '.attributes.touch=[(now|tostring)]'); api PUT "/users/$id" -d "$body" -o /dev/null -w ''; }
 echo "measured: created_date of uexp's password now: $(pgsql "SELECT to_char(to_timestamp(created_date/1000), 'YYYY-MM-DD') FROM credential WHERE type='password' AND user_id=(SELECT id FROM user_entity WHERE username='uexp' AND realm_id=(SELECT id FROM realm WHERE name='pp-decl'))") (today $(date -u +%F))"
 backdate 89 || fail "(d) could not backdate the credential"
-c=$(pgrant uexp "$EXPPW2"); echo "measured: 89 days old: HTTP $c $(gerr)"
-ra=$(kuser uexp | jq -c .requiredActions)
-[ "$c" = 200 ] && [ "$ra" = '[]' ] && pass "(d) control: a password 89 days old (< 90) is accepted with no required action" || fail "(d) control: 89 days old answered HTTP $c, requiredActions $ra"
+browser() { PASSWORD="$EXPPW2" python3 -I "$HERE/browser_login.py" "$LOCAL" "$KC_PUBLIC_URL" pp-decl pwtest http://localhost/cb uexp; }
+backdate 89 || fail "(d) could not backdate the credential"
+b=$(browser); echo "measured: browser sign-in, password 89 days old: $b"
+[ "$(echo "$b" | jq -c .prompts)" = '["password"]' ] && [ "$(echo "$b" | jq -r .code)" = true ] && pass "(d) control: a password 89 days old (< 90) signs in with the password page only and an authorization code is issued" || fail "(d) control: 89 days old: $b"
 backdate 91 || fail "(d) could not backdate the credential"
-c=$(pgrant uexp "$EXPPW2"); echo "measured: 91 days old: HTTP $c $(gerr)"
-ra=$(kuser uexp | jq -c .requiredActions); echo "measured: requiredActions of uexp after the login: $ra"
-if [ "$c" != 200 ] || echo "$ra" | grep -q UPDATE_PASSWORD; then pass "(d) a password 91 days old (> 90) is not a plain success: HTTP $c, requiredActions $ra"
-else fail "(d) a password 91 days old still logs in with no required action (direct grant HTTP $c)"; fi
+b=$(browser); echo "measured: browser sign-in, password 91 days old: $b"
+[ "$(echo "$b" | jq -c .prompts)" = '["password","update-password"]' ] && [ "$(echo "$b" | jq -r .code)" = false ] && pass "(d) a password 91 days old (> 90) is sent to the update-password page and no authorization code is issued" || fail "(d) 91 days old: $b"
+echo "measured: required actions of uexp after that sign-in: $(kuser uexp | jq -c .requiredActions)"
+# Not asserted, recorded: the password grant (direct access) does not run required-action triggers.
+backdate 91 >/dev/null; c=$(pgrant uexp "$EXPPW2"); echo "measured, not asserted: password grant with a 91-day-old password after the page above: HTTP $c $(gerr)"
 
 step "cleanup"
 REALM=master
