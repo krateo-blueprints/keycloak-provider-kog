@@ -75,7 +75,7 @@ step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
 for p in oidc saml; do for t in a b none off leaver mover rev-out rev-del rev-dis; do secret pw-$p-$t "$(gen)"; done; done
-for u in saml-bad oidc-idle oidc-keep saml-rev-soap; do secret pw-$u "$(gen)"; done
+for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap; do secret pw-$u "$(gen)"; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
 step "second host name for the same Keycloak: Service upstream-idp"
@@ -415,7 +415,7 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   s0=$(dn_sessions $id); T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   echo "MEASURED revoke: $p/$sc: before the action: downstream sessions $s0, upstream sessions $(up_sessions $uid)"
   case $sc in
-    out|soap) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
+    out|soap|cap) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
     dis) echo "  admin disable of the upstream user (test only; enabled is create-only on the CR): HTTP $(api_admin PUT /upstream/users/$uid -d "$(api_admin GET /upstream/users/$uid | jq -c '.enabled=false')" -o /dev/null -w '%{http_code}')";;
     del) kc -n $NS delete $UKR upstream-$u --timeout=180s >/dev/null 2>&1; echo "  upstream user deleted through its CR";;
   esac
@@ -431,6 +431,82 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   unset TOKF
 }
 for sc in out del dis; do rev_arm oidc upstream-oidc $sc; rev_arm saml upstream-saml $sc; done
+# what does the legacy POST logout look like, and what does the downstream endpoint do with it? A capture pod stands in for the
+# downstream endpoint (the client's POST logout URL is repointed through its CR), then the captured request is replayed downstream.
+step "saml: capture the legacy back-channel logout request and replay it"
+cat > $WK/capture.py <<'PY'
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(s):
+        b = s.rfile.read(int(s.headers.get('Content-Length', 0)))
+        open('/tmp/req.bin', 'ab').write(b + b'\n')
+        open('/tmp/hdr.txt', 'a').write(s.path + ' ' + s.headers.get('Content-Type', '') + '\n')
+        s.send_response(200); s.end_headers()
+    def log_message(self, *a): pass
+http.server.HTTPServer(('', 8080), H).serve_forever()
+PY
+kc -n keycloak-system create configmap capture --from-file=capture.py=$WK/capture.py >/dev/null
+kc -n keycloak-system apply -f - >/dev/null <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: capture
+  labels:
+    app: capture
+spec:
+  containers:
+    - name: capture
+      image: python:3.12-alpine
+      command:
+        - python3
+        - /srv/capture.py
+      volumeMounts:
+        - name: src
+          mountPath: /srv
+  volumes:
+    - name: src
+      configMap:
+        name: capture
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: capture
+spec:
+  selector:
+    app: capture
+  ports:
+    - port: 8080
+YAML
+kc -n keycloak-system wait --for=condition=Ready pod/capture --timeout=180s >/dev/null && pass "capture: listener pod Ready" || fail "capture: listener not Ready"
+kc -n $NS patch keycloakclients.keycloak.ogen.krateo.io upstream-broker-saml --type merge -p '{"spec":{"attributes":{"saml_single_logout_service_url_post":"http://capture.keycloak-system.svc.cluster.local:8080/slo"}}}' >/dev/null
+until_ev 36 5 '[ "$(api_admin GET "/upstream/clients?clientId=$KC_PUBLIC_URL/realms/downstream" | jq -r ".[0].attributes.saml_single_logout_service_url_post")" = "http://capture.keycloak-system.svc.cluster.local:8080/slo" ]' && pass "capture: the POST logout URL repointed through the client CR" || fail "capture: URL not repointed"
+rev_arm saml upstream-saml cap
+kc -n keycloak-system exec capture -- cat /tmp/req.bin > $WK/cap.bin 2>/dev/null; kc -n keycloak-system exec capture -- cat /tmp/hdr.txt 2>/dev/null | sed 's/^/  captured request: /'
+if [ -s $WK/cap.bin ]; then
+  pass "capture: the upstream realm DID send a back-channel logout request on the admin logout"
+  python3 - $WK/cap.bin <<'PY'
+import base64, re, sys, urllib.parse
+raw = open(sys.argv[1]).read().strip().splitlines()[-1]
+f = urllib.parse.parse_qs(raw)
+print("  form fields:", sorted(f))
+x = base64.b64decode(f["SAMLRequest"][0]).decode()
+root = re.search(r"<(?:\w+:)?(\w+)", x).group(1)
+print("  root element:", root, "| Destination:", re.search(r'Destination="([^"]*)"', x).group(1) if 'Destination=' in x else None)
+print("  Issuer:", (re.search(r"<(?:\w+:)?Issuer[^>]*>([^<]*)<", x) or [None, None])[1])
+print("  has NameID:", bool(re.search(r"<(?:\w+:)?NameID", x)), "| SessionIndex elements:", len(re.findall(r"<(?:\w+:)?SessionIndex", x)),
+      "| has Signature:", bool(re.search(r"<(?:\w+:)?Signature", x)))
+PY
+  T1=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  echo "  replay of the captured request to the downstream endpoint: HTTP $(curl -sS -o $WK/replay.txt -w '%{http_code}' -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary "$(tail -1 $WK/cap.bin)" "$LOCAL/realms/downstream/broker/upstream-saml/endpoint") $(head -c 150 $WK/replay.txt | tr '\n' ' ')"
+  sleep 3
+  echo "  downstream log since the replay (debug), text only:"
+  kc -n keycloak-system logs statefulset/keycloak --since-time="$T1" 2>/dev/null | grep -iE 'logout|SessionIndex|brokerSession|SAMLEndpoint|signature|error' | sed -E 's/^[0-9: ,-]+//' | cut -c1-300 | sort | uniq -c | sort -rn | head -15
+  uid_cap=$(dn_id saml-rev-cap)
+  echo "MEASURED capture: after the replay downstream sessions of saml-rev-cap: $(dn_sessions $uid_cap)"
+else
+  echo "MEASURED capture: the upstream realm sent NOTHING to the repointed POST logout URL"
+fi
 # the SOAP single logout service Keycloak looks for first (client attribute saml_single_logout_service_url_soap), declared through the CR
 kc -n $NS patch keycloakclients.keycloak.ogen.krateo.io upstream-broker-saml --type merge -p "{\"spec\":{\"attributes\":{\"saml_single_logout_service_url_soap\":\"$KC_URL/realms/downstream/broker/upstream-saml/endpoint\"}}}" >/dev/null
 until_ev 36 5 '[ -n "$(api_admin GET "/upstream/clients?clientId=$KC_PUBLIC_URL/realms/downstream" | jq -r ".[0].attributes.saml_single_logout_service_url_soap // empty")" ]' \
