@@ -12,6 +12,9 @@ the name alone is not a key: /org-a/dev and /org-b/dev are two groups, and a top
 Request context (extras): the identifier `name`, the CR's name and namespace, and the whole `spec` (realm, name, parentPath, attributes,
 realmRoles, clientRoles), read here as `.spec.*` (realm is a path parameter, not an identifier).
 
+A path of several segments is spliced with segments(...), snowplow's declared multi-segment value (>= 1.12.87): a plain value that holds a
+slash is refused (InvalidPath), which is what a nested path hit before.
+
 Resolution, one call, never a listing of the realm's groups:
   grp     GET /group-by-path/<path>            -> the group (404 when it does not exist; a top-level "dev" is not /org-a/dev)
   parent  GET /group-by-path/<parentPath>      -> the parent, only while the group is absent and has a parentPath
@@ -43,7 +46,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .spec.realm + "/group-by-path/" + ((((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/") | split("/") | map(@uri)) | join("/")) }'
+      path: '${ "/admin/realms/" + .spec.realm + "/group-by-path/" + segments(((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/")) }'
       continueOnError: true
       errorKey: grpError
     - name: kids
@@ -66,7 +69,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.pp | ltrimstr("/") | split("/") | map(@uri) | join("/")) }'
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.pp | ltrimstr("/")) }'
       continueOnError: true
       errorKey: parentError
   filter: |-
@@ -101,7 +104,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .spec.realm + "/group-by-path/" + ((((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/") | split("/") | map(@uri)) | join("/")) }'
+      path: '${ "/admin/realms/" + .spec.realm + "/group-by-path/" + segments(((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/")) }'
       continueOnError: true
       errorKey: grpError
     - name: parent
@@ -114,7 +117,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.pp | ltrimstr("/") | split("/") | map(@uri) | join("/")) }'
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.pp | ltrimstr("/")) }'
       continueOnError: true
       errorKey: parentError
     # THE WRITES CARRY NO continueOnError, on purpose (see restactions-userrealmrolemapping.yaml): a failed write fails the stage and the
@@ -191,7 +194,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .spec.realm + "/group-by-path/" + ((((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/") | split("/") | map(@uri)) | join("/")) }'
+      path: '${ "/admin/realms/" + .spec.realm + "/group-by-path/" + segments(((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/")) }'
       continueOnError: true
       errorKey: grpError
     - name: kids
@@ -226,11 +229,11 @@ spec:
       dependsOn:
         name: del
         iterator: >-
-          [{realm: .spec.realm, p: (((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/") | split("/") | map(@uri) | join("/"))}]
+          [{realm: .spec.realm, p: (((.spec.parentPath // "") + "/" + .spec.name) | ltrimstr("/"))}]
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + .p }'
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.p) }'
       continueOnError: true
       errorKey: verifyError
   filter: |-

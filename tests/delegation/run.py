@@ -44,9 +44,13 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+# snowplow's declared multi-segment path value, segments(E) (>= 1.12.87): E split on "/", each piece escaped as one segment.
+SEGMENTS_DEF = 'def segments(e): e | split("/") | map(@uri) | join("/"); '
+
+
 def jq(program, data):
     """Evaluate a jq program exactly as authored in the manifests."""
-    p = sh(["jq", "-c", program], input=json.dumps(data))
+    p = sh(["jq", "-c", SEGMENTS_DEF + program], input=json.dumps(data))
     if p.returncode != 0:
         raise RuntimeError(f"jq failed: {p.stderr}\nprogram:\n{program}")
     return json.loads(p.stdout)
@@ -503,7 +507,7 @@ for desc, kw in (("client not created yet", dict(client=[], scope=OFX["scope"]))
 def raises(program, data):
     """True when the jq program raises: snowplow then fails the resolve, so the controller neither reads an unknown
     as absent (observe) nor releases the finalizer (delete)."""
-    return sh(["jq", "-c", program], input=json.dumps(data)).returncode != 0
+    return sh(["jq", "-c", SEGMENTS_DEF + program], input=json.dumps(data)).returncode != 0
 
 
 for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], scope=OFX["scope"])),
@@ -1161,6 +1165,10 @@ check("delete chain order grp -> kids -> del -> verify", [s["name"] for s in ggr
 for kind_, ras_ in (("observe", ggras["observe"]), ("apply", ggras["apply"]), ("delete", ggras["delete"])):
     check(f"{kind_}: every stage calls Keycloak through the endpoint Secret (none reads the Kubernetes API)",
           all("endpointRef" in st_ and "/apis/" not in st_["path"] for st_ in ras_["spec"]["api"]))
+check("every multi-segment group path is spliced with segments() (snowplow refuses a plain value that holds a slash: InvalidPath, measured in CI on /legacy-a/kid)",
+      all("segments(" in st_["path"] and 'join("/")' not in st_["path"]
+          for R_ in (ggras["observe"], ggras["apply"], ggras["delete"], gras["observe"], gras["apply"], gras["delete"])
+          for st_ in R_["spec"]["api"] if "/group-by-path/" in st_["path"]))
 check("the group is looked up by PATH (group-by-path), never by listing the realm's groups",
       all("/group-by-path/" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GGO, GGA, GGD)))
 check("the apply's writes carry no continueOnError (a failed write fails the update)",

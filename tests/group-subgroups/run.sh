@@ -380,7 +380,7 @@ until_cmd 24 5 ready $KG legacy-a-kid && pass "U3: the child /legacy-a/kid is Re
   echo "DIAG what Keycloak answers for the lookups the observe makes:"
   for pth in legacy-a legacy-a/kid nope/kid; do echo "DIAG GET group-by-path/$pth -> HTTP $(api GET "/group-by-path/$pth" -o /dev/null -w '%{http_code}')"; done
   echo "DIAG body of a missing nested path: $(api GET "/group-by-path/legacy-a/kid" | cut -c1-300)"
-  echo "DIAG snowplow log tail:"; kc -n $NS logs deploy/snowplow --tail=60 2>&1 | cut -c1-700
+  echo "DIAG snowplow log tail:"; kc -n $NS logs deploy/snowplow --tail=400 2>&1 | grep -E "not sent|unable to resolve|ERROR" | cut -c1-500 | tail -12
   echo "DIAG group controller log tail:"; kc -n $NS logs deploy/keycloak-config-kog-group-controller --tail=15 2>&1 | cut -c1-600
   exit 1; }
 [ -n "$(gid_path /legacy-a/kid)" ] && pass "U3: /legacy-a/kid exists in Keycloak under the old group" || fail "U3: /legacy-a/kid missing"
