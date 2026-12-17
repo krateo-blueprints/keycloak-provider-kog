@@ -22,6 +22,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Never cancels a push to main, a schedule or a manual dispatch: those fall back to github.ref
+# and cancel-in-progress is false for them.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   prove:
     name: oasgen ${{ matrix.oasgen }}
