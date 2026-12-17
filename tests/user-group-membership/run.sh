@@ -431,6 +431,23 @@ until_cmd $((DEL_BOUND/5)) 5 cr_gone ugm-gone-m2; RC=$?
 # filter in tests/delegation/run.py (a 500 on the leave, the user lookup, the group lookup or the re-read raises; a still-held group raises).
 kc -n $NS delete $KU ugm-gone-user2 --wait=false >/dev/null 2>&1
 
+step "j. a NESTED group path (/parent/child). The chart's KeycloakGroup creates top-level groups only, so the subgroup fixture is made through the admin API (test fixture only)"
+group_cr ugm-parent | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KG ugm-parent && pass "parent group Ready" || fail "parent group not Ready"
+PID=$(gid_of ugm-parent)
+echo "subgroup fixture: POST /groups/<parent>/children -> HTTP $(api POST "/groups/$PID/children" -d '{"name":"ugm-child"}' -o /dev/null -w '%{http_code}')"
+echo "DIAG group-by-path with a literal slash : HTTP $(api GET "/group-by-path/ugm-parent/ugm-child" -o /dev/null -w '%{http_code}')"
+echo "DIAG group-by-path with %2F             : HTTP $(api GET "/group-by-path/ugm-parent%2Fugm-child" -o /dev/null -w '%{http_code}')"
+echo "DIAG group-by-path, missing nested      : HTTP $(api GET "/group-by-path/ugm-parent/ugm-nope" -o /dev/null -w '%{http_code}')"
+user_cr ugm-nested-user | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-nested-user && pass "nested-path user Ready" || fail "nested-path user not Ready"
+member_cr ugm-nested ugm-nested-user /ugm-parent/ugm-child | kc apply -f - >/dev/null
+nested_in() { in_group ugm-nested-user /ugm-parent/ugm-child; }
+until_cmd 72 5 nested_in && pass "NESTED: the user is in /ugm-parent/ugm-child: $(held ugm-nested-user)" || { fail "NESTED: not in /ugm-parent/ugm-child"; cr_json ugm-nested | jq -c .status; kc -n $NS logs deploy/keycloak-config-kog-usergroupmembership-controller --tail=15 2>&1 | cut -c1-400; }
+in_group ugm-nested-user /ugm-parent && fail "NESTED (negative control): the user is also in the parent" || pass "NESTED (negative control): the user is not in the parent /ugm-parent"
+kc -n $NS delete $KM ugm-nested --wait=false >/dev/null; until_cmd 60 5 cr_gone ugm-nested; nested_in && fail "NESTED: still in the subgroup after delete" || pass "NESTED: left the subgroup"
+kc -n $NS delete $KU ugm-nested-user --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-parent --wait=false >/dev/null 2>&1
+
 step "cleanup"
 kc -n $NS delete $KM ugm-in-a ugm-late --wait=false >/dev/null 2>&1
 kc -n $NS delete $KG ugm-team-late --wait=false >/dev/null 2>&1
