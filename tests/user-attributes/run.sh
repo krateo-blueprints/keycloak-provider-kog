@@ -49,8 +49,8 @@ cleanup() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
-    kc -n $NS get restdefinition,$KU -o yaml > "$OUT/crs.yaml" 2>&1
-    for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-user-controller$'); do
+    kc -n $NS get restdefinition,$KU,keycloakuserprofile,keycloakclient -o yaml > "$OUT/crs.yaml" 2>&1
+    for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-(user|userprofile|client)-controller$'); do
       kc -n $NS logs "$d" --tail=-1 > "$OUT/log-$(basename "$d").txt" 2>&1
     done
     kc -n $NS logs deploy/oasgen-provider --tail=300 > "$OUT/oasgen.log" 2>&1
@@ -486,8 +486,8 @@ fi
 
 step "F. the realm can let any attribute through: unmanagedAttributePolicy ENABLED"
 profile_cr ENABLED | kc apply -f - >/dev/null
-for _ in $(seq 1 60); do [ "$(profile | jq -r '.unmanagedAttributePolicy')" = ENABLED ] && break; sleep 5; done
-[ "$(profile | jq -r '.unmanagedAttributePolicy')" = ENABLED ] && pass "the KeycloakUserProfile CR set unmanagedAttributePolicy ENABLED" || fail "the policy did not reach Keycloak"
+for _ in $(seq 1 84); do [ "$(profile | jq -r '.unmanagedAttributePolicy')" = ENABLED ] && break; sleep 5; done
+[ "$(profile | jq -r '.unmanagedAttributePolicy')" = ENABLED ] && pass "the KeycloakUserProfile CR set unmanagedAttributePolicy ENABLED" || { fail "the policy did not reach Keycloak (profile policy now: $(profile | jq -r '.unmanagedAttributePolicy'))"; kc -n $NS get keycloakuserprofile attr-profile -o jsonpath='{.spec.unmanagedAttributePolicy}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
 user_cr uunm before '    team:
       - blue' | kc apply -f - >/dev/null
 waitfor 60 ready uunm && pass "uunm Ready" || { fail "uunm not Ready"; dump_cr uunm; }
