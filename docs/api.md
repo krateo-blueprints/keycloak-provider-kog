@@ -274,7 +274,7 @@ spec:
   (honouring `krateo.io/deletion-policy`: `orphan` leaves it), then re-reads the user's groups and holds the finalizer until the group is gone from
   them. The user and the group are never touched, and the user's other memberships are never read for convergence nor changed.
 - **Drift is re-joined.** The observe reports `status.member=false` when the user is not in the group, which `upToDateExpr` reads as drift and answers with the update (the same idempotent `PUT` as the
-  create). A membership removed by hand is therefore restored by the next reconcile with no change to the CR: measured in CI (`user-group-membership`, oasgen-provider 1.11.0 and 1.15.0, six runs of the scenario), the user was back in the group 53 to 85 seconds after the removal (75 s in the last two runs, one per version), within the controller's own resync interval and with no edit to the CR.
+  create). A membership removed by hand is therefore restored by the next reconcile with no change to the CR: measured in CI (`user-group-membership`, oasgen-provider 1.11.0 and 1.15.0, several runs of the scenario), the user was back in the group 53 to 85 seconds after the removal (75 s in the last two runs, one per version), within the controller's own resync interval and with no edit to the CR.
 - **`username` and `group` are immutable** (CEL `self == oldSelf` in the CRD, so a change is refused at admission, `realm` is create-only like the other delegated kinds).
   A change could not be a move: the resource has no get verb to find the old membership with, so an edit would join the new target and leave the old
   membership in place with nothing to remove it. To move a user, delete the CR and create another.
