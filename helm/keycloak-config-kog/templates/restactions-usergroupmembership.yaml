@@ -13,7 +13,10 @@ Request context (extras): the identifiers realm, username, group, and the whole 
 
 Resolution chain (linear, each stage dependsOn the previous one):
   user     GET /users?username=<username>&exact=true      -> the user (exact, case-insensitive match in jq)
-  grp      GET /group-by-path/<path>                       -> the group (404 when it does not exist)
+  grp      GET /group-by-path/<path>                       -> the group (404 when it does not exist). The path is ONE url-encoded
+                                                              segment ("/" as %2F): snowplow refuses a request path whose interpolated value
+                                                              carries a literal "/" (stage not sent, reason InvalidPath, measured), which made
+                                                              every nested path fail; Keycloak resolves %2F as the separator (200, measured)
   memberof GET /users/<user.id>/groups                     -> every group of the user ([{id, name, path}])
 FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
 failure alone never fails an observe or a delete. A FILTER that raises does: the controller then reports the observe as failed (never as
@@ -47,7 +50,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }'
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.group | ltrimstr("/") | @uri) }'
       continueOnError: true
       errorKey: grpError
     - name: memberof
@@ -112,7 +115,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }'
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.group | ltrimstr("/") | @uri) }'
     - name: join
       dependsOn:
         name: grp
@@ -153,7 +156,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }'
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + (.group | ltrimstr("/") | @uri) }'
       continueOnError: true
       errorKey: grpError
     - name: leave

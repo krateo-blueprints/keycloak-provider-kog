@@ -87,7 +87,7 @@ spec:
          "has child group(s), deleting this group is refused until they are gone: \($kids[:10] | join(", "))\(if ($kids | length) > 10 then ", ..." else "" end)"
        else "" end) as $reason
     | {name: $s.name, found: ($g != null), id: ($g.id // ""), path: $want, reason: $reason,
-        inSync: (($g != null) and ((($s.attributes // {}) | to_entries | all(. as $e | (($g.attributes // {})[$e.key]) == $e.value))))}
+        inSync: (($g != null) and (($g.attributes // {}) == ($s.attributes // {})))}
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -156,8 +156,8 @@ spec:
         - "Content-Type: application/json"
       path: '${ "/admin/realms/" + .realm + "/groups" }'
       payload: '${ .body }'
-    # An existing group: PUT the name and the attributes MERGED over what Keycloak holds (a PUT replaces the whole map, and Keycloak keeps
-    # server-side keys the CR does not declare; the declared keys win). realmRoles / clientRoles are sent as the old update sent them.
+    # An existing group: PUT the name and the attributes AUTHORITATIVELY: Keycloak's attributes become exactly spec.attributes, so a key removed
+    # from the CR is removed from Keycloak (the former update merged them, partialFields, and kept it). realmRoles / clientRoles are sent as before.
     - name: update
       dependsOn:
         name: create_top
@@ -165,7 +165,7 @@ spec:
           def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
           if hard(.grpError) or ((.grp | type) != "object") or ((.grp.id // "") == "") then []
           else [{realm: .spec.realm, id: .grp.id,
-                 body: ({name: .grp.name, attributes: ((.grp.attributes // {}) + (.spec.attributes // {}))}
+                 body: ({name: .grp.name, attributes: (.spec.attributes // {})}
                         + (if .spec.realmRoles != null then {realmRoles: .spec.realmRoles} else {} end)
                         + (if .spec.clientRoles != null then {clientRoles: ((.grp.clientRoles // {}) + .spec.clientRoles)} else {} end))}] end
       endpointRef:

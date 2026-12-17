@@ -1167,7 +1167,7 @@ for kind_, ras_ in (("observe", ggras["observe"]), ("apply", ggras["apply"]), ("
           all("endpointRef" in st_ and "/apis/" not in st_["path"] for st_ in ras_["spec"]["api"]))
 check("every multi-segment group path is spliced with segments() (snowplow refuses a plain value that holds a slash: InvalidPath, measured in CI on /legacy-a/kid)",
       all("segments(" in st_["path"] and 'join("/")' not in st_["path"]
-          for R_ in (ggras["observe"], ggras["apply"], ggras["delete"], gras["observe"], gras["apply"], gras["delete"])
+          for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
           for st_ in R_["spec"]["api"] if "/group-by-path/" in st_["path"]))
 check("the group is looked up by PATH (group-by-path), never by listing the realm's groups",
       all("/group-by-path/" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GGO, GGA, GGD)))
@@ -1201,7 +1201,7 @@ check("the delete's verify re-reads the same path",
       jq(unwrap(GGD["verify"]["path"]), jq(GGD["verify"]["dependsOn"]["iterator"], ggx("sub", "/org-a/team"))[0]) == "/admin/realms/master/group-by-path/org-a/team/sub")
 
 GOF = ggras["observe"]["spec"]["filter"]
-o_top = jq(GOF, ggx("dev", grp=GGF["top_dev"], kids=[]))
+o_top = jq(GOF, ggx("dev", attributes={"a": ["1"]}, grp=GGF["top_dev"], kids=[]))
 check("observe: a top-level group that exists -> found, its id, path /dev, in sync, no reason",
       o_top == {"name": "dev", "found": True, "id": "g-dev", "path": "/dev", "reason": "", "inSync": True}, o_top)
 o_child = jq(GOF, ggx("dev", "/org-a", grp=GGF["org_a_dev"], kids=[], parent=GGF["org_a"]))
@@ -1222,8 +1222,13 @@ check("observe (NEGATIVE control): a group with no children has an empty reason"
 more = [{"id": "k%d" % i, "name": "c%d" % i, "path": "/org-a/c%d" % i} for i in range(11)]
 check("observe: more than 10 children are truncated with an ellipsis",
       jq(GOF, ggx("org-a", grp=GGF["org_a"], kids=more))["reason"].endswith("/org-a/c9, ..."))
-check("observe: attributes the spec declares and Keycloak holds -> in sync (extra server-side keys are ignored)",
-      jq(GOF, ggx("org-a", attributes={"tier": ["gold"]}, grp=GGF["org_a"], kids=[]))["inSync"] is True)
+check("observe: attributes equal to what Keycloak holds -> in sync",
+      jq(GOF, ggx("org-a", attributes={"tier": ["gold"], "server": ["x"]}, grp=GGF["org_a"], kids=[]))["inSync"] is True)
+check("observe (NEGATIVE control): a key Keycloak holds that the spec no longer declares -> NOT in sync (attributes are authoritative)",
+      jq(GOF, ggx("org-a", attributes={"tier": ["gold"]}, grp=GGF["org_a"], kids=[]))["inSync"] is False)
+check("observe: no attributes declared and none held -> in sync (an existing group that never had any)",
+      jq(GOF, ggx("dev", grp={"id": "g", "name": "dev", "path": "/dev"}, kids=[]))["inSync"] is True
+      and jq(GOF, ggx("dev", attributes={}, grp={"id": "g", "name": "dev", "path": "/dev", "attributes": {}}, kids=[]))["inSync"] is True)
 d_attr = jq(GOF, ggx("org-a", attributes={"tier": ["silver"]}, grp=GGF["org_a"], kids=[]))
 check("observe (NEGATIVE control): a declared attribute that differs -> not in sync", d_attr["inSync"] is False and d_attr["found"] is True, d_attr)
 check("observe: a declared attribute Keycloak lacks -> not in sync",
@@ -1267,8 +1272,10 @@ check("apply: the parent lookup runs only while a child is absent",
       and jq(GGA["parent"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grp=GGF["org_a_dev"])) == []
       and jq(GGA["parent"]["dependsOn"]["iterator"], ggx("dev", None, grpError=NF)) == [])
 up = jq(GGA["update"]["dependsOn"]["iterator"], ggx("org-a", attributes={"tier": ["silver"], "new": ["1"]}, grp=GGF["org_a"]))
-check("apply: an existing group is updated by id, the declared attributes merged over the ones Keycloak holds (server-side keys kept, declared win)",
-      len(up) == 1 and up[0]["id"] == "g-oa" and up[0]["body"] == {"name": "org-a", "attributes": {"tier": ["silver"], "server": ["x"], "new": ["1"]}}, up)
+check("apply: an existing group is updated by id with EXACTLY the declared attributes (a key Keycloak holds and the spec dropped is not sent, so it is removed)",
+      len(up) == 1 and up[0]["id"] == "g-oa" and up[0]["body"] == {"name": "org-a", "attributes": {"tier": ["silver"], "new": ["1"]}}, up)
+up0 = jq(GGA["update"]["dependsOn"]["iterator"], ggx("org-a", grp=GGF["org_a"]))
+check("apply: a spec with no attributes sends an empty map (clears them)", up0[0]["body"]["attributes"] == {}, up0)
 check("apply: nothing to update for a group that does not exist (yet)", jq(GGA["update"]["dependsOn"]["iterator"], ggx("dev", grpError=NF)) == [])
 check("apply: the update path is /groups/<id> (PUT)", GGA["update"]["verb"] == "PUT" and jq(unwrap(GGA["update"]["path"]), up[0]) == "/admin/realms/master/groups/g-oa")
 
