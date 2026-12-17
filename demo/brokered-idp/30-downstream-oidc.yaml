@@ -1,0 +1,131 @@
+# DOWNSTREAM: the realm that trusts the upstream one. Two groups, a client to sign in to, and per protocol one identity provider with
+# mappers that turn the upstream team into a downstream group.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealm
+metadata:
+  name: downstream
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  enabled: true
+  displayName: Downstream realm
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: downstream-group-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  name: downstream-a
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: downstream-group-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  name: downstream-b
+---
+# The application a user signs in to downstream. A public code-flow client; the redirect is never fetched by the test.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: downstream-app
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  clientId: downstream-app
+  protocol: openid-connect
+  enabled: true
+  publicClient: true
+  standardFlowEnabled: true
+  redirectUris:
+    - http://127.0.0.1:65500/callback
+---
+# OIDC broker. Browser-facing URLs use the public host; the back-channel (token, keys) uses the in-cluster Service. The upstream
+# client's secret is read from the same Secret the upstream client was created with.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-oidc
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-oidc
+  providerId: oidc
+  displayName: Upstream (OIDC)
+  enabled: true
+  trustEmail: true
+  firstBrokerLoginFlowAlias: first broker login
+  clientSecretRef:
+    name: broker-client-secret
+    key: password
+  config:
+    clientId: downstream-broker
+    clientAuthMethod: client_secret_post
+    authorizationUrl: __PUBLIC__/realms/upstream/protocol/openid-connect/auth
+    tokenUrl: __INTERNAL__/realms/upstream/protocol/openid-connect/token
+    jwksUrl: __INTERNAL__/realms/upstream/protocol/openid-connect/certs
+    issuer: __PUBLIC__/realms/upstream
+    useJwksUrl: "true"
+    validateSignature: "true"
+    defaultScope: openid email profile
+    syncMode: IMPORT
+---
+# OIDC: the `groups` claim containing team-<x> puts the user in downstream-<x>. FORCE re-evaluates at every login.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-oidc-team-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-oidc
+  name: team-a-to-group
+  identityProviderAlias: upstream-oidc
+  identityProviderMapper: oidc-advanced-group-idp-mapper
+  config:
+    claims: '[{"key":"groups","value":"team-a"}]'
+    are.claim.values.regex: "false"
+    group: /downstream-a
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-oidc-team-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-oidc
+  name: team-b-to-group
+  identityProviderAlias: upstream-oidc
+  identityProviderMapper: oidc-advanced-group-idp-mapper
+  config:
+    claims: '[{"key":"groups","value":"team-b"}]'
+    are.claim.values.regex: "false"
+    group: /downstream-b
+    syncMode: FORCE

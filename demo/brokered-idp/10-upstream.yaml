@@ -1,0 +1,140 @@
+# UPSTREAM: the external identity provider realm. It authenticates the users and tells the downstream realm which team each belongs to,
+# once as an OIDC id-token claim and once as a SAML assertion attribute. Every `__X__` token is replaced by ci/run.sh.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealm
+metadata:
+  name: upstream
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  enabled: true
+  displayName: Upstream identity provider
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: upstream-team-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  name: team-a
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: upstream-team-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  name: team-b
+---
+# OIDC confidential client the downstream realm logs in with. Its secret comes from a Secret created at runtime.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-oidc
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: downstream-broker
+  protocol: openid-connect
+  enabled: true
+  publicClient: false
+  clientAuthenticatorType: client-secret
+  standardFlowEnabled: true
+  directAccessGrantsEnabled: false
+  clientSecretRef:
+    name: broker-client-secret
+    key: password
+  redirectUris:
+    - __PUBLIC__/realms/downstream/broker/upstream-oidc/endpoint
+  protocolMappers:
+    # The user's group names, as the `groups` claim of the id token.
+    - name: groups
+      protocol: openid-connect
+      protocolMapper: oidc-group-membership-mapper
+      consentRequired: false
+      config:
+        claim.name: groups
+        full.path: "false"
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"
+---
+# SAML client for the downstream realm's SAML identity provider: its clientId is the SP entity id the downstream realm sends as the
+# Issuer, and the redirect is the downstream SAML endpoint (assertion consumer service).
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-saml
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: __PUBLIC__/realms/downstream
+  protocol: saml
+  enabled: true
+  redirectUris:
+    - __PUBLIC__/realms/downstream/broker/upstream-saml/endpoint
+  attributes:
+    saml_assertion_consumer_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml/endpoint
+    saml_single_logout_service_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml/endpoint
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: username
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: groups
+        attribute.nameformat: Basic
+        friendly.name: groups
+        full.path: "false"
+        single: "false"
+    - name: email
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: email
+        attribute.name: email
+        attribute.nameformat: Basic
+        friendly.name: email
+    - name: firstName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: firstName
+        attribute.name: firstName
+        attribute.nameformat: Basic
+        friendly.name: firstName
+    - name: lastName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: lastName
+        attribute.name: lastName
+        attribute.nameformat: Basic
+        friendly.name: lastName

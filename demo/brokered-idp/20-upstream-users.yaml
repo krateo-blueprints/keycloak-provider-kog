@@ -1,0 +1,148 @@
+# Six upstream users, three per protocol (a user brokered over both protocols would collide on username downstream). Their passwords come
+# from Secrets pw-<username>, key `password`, created at runtime. `a` is in team-a, `b` in team-b, `none` in no team.
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-a
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: A
+  email: oidc-a@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-a
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-b
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: B
+  email: oidc-b@example.invalid
+  groups:
+    - /team-b
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-b
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-none
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-none
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: None
+  email: oidc-none@example.invalid
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-none
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-a
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: A
+  email: saml-a@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-a
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-b
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: B
+  email: saml-b@example.invalid
+  groups:
+    - /team-b
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-b
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-none
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-none
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: None
+  email: saml-none@example.invalid
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-none
+        key: password
