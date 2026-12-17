@@ -267,7 +267,7 @@ YAML
   return 0
 }
 dump_cr() { kc -n $NS get $KU "$1" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
-attrs() { kc_user "$1" | jq -c '.attributes // {}'; }   # attrs NAME -> the attribute map Keycloak holds
+attrs() { kc_user "$1" | jq -cS '.attributes // {}'; }   # attrs NAME -> the attribute map Keycloak holds
 profile() { api GET /users/profile; }
 set_profile() { api PUT /users/profile -d "$1" -o /dev/null -w '%{http_code}'; }
 
