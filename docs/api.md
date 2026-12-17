@@ -332,9 +332,11 @@ spec:
   group the text is informational and does **not** make the CR not Ready; for a Terminating one it is the explanation of the wait. A raised delete error is not the channel
   (snowplow withholds a raised jq message). For a child it reads the missing parent instead (above).
 - **Update.** The observe never reports a group "absent" (`notFoundExpr: 'false'`, as for `KeycloakUserGroupMembership`, so `status.reason` reaches the CR); a group that
-  does not exist is drift, and the apply (create **and** update) creates it, or `PUT`s its `name` and `attributes`. The declared attributes are **merged over what
-  Keycloak holds** (a `PUT` replaces the whole map and Keycloak keeps server-side keys; the declared keys win), which is what the former `partialFields` did; an attribute
-  removed from the CR is not removed from Keycloak. The drift test is "every declared attribute equals what Keycloak holds". `realmRoles` and `clientRoles` stay in the schema
+  does not exist is drift, and the apply (create **and** update) creates it, or `PUT`s its `name` and `attributes`. **`spec.attributes` is authoritative** (0.24.0): after the update
+  Keycloak's attributes equal the spec exactly, so a key removed from the CR is removed from Keycloak, and a CR with no `attributes` clears them. The drift test is "Keycloak's attributes equal the declared ones".
+  Before 0.24.0 the update merged (`partialFields`) and a removed key stayed. **Upgrade note:** an attribute that exists on a group in Keycloak but is not declared on its CR (set by hand or
+  by another writer; none is known in the realm chart, identity-lifecycle or selfservice) is removed by the first reconcile after the upgrade.
+  `realmRoles` and `clientRoles` stay in the schema
   for the existing resources and are sent as before, but Keycloak's group endpoints ignore them and they take no part in the drift test.
 - **Identifiers: `name`, unchanged.** `identifiers` is immutable on a `RestDefinition`, so an upgrade cannot change it; it no longer decides anything (the observe is delegated and
   reads the whole spec).

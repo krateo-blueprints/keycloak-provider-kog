@@ -424,6 +424,22 @@ tier_a2() { [ "$(gattr /org-a/dev tier)" = '["gold-2"]' ]; }
 until_cmd 72 5 tier_a2 && pass "UPDATE: the attribute edit of /org-a/dev applied: $(gattr /org-a/dev tier)" || fail "UPDATE: /org-a/dev tier is $(gattr /org-a/dev tier)"
 [ "$(gattr /org-b/dev tier)" = '["silver"]' ] && pass "UPDATE (negative control): /org-b/dev was not touched: $(gattr /org-b/dev tier)" || fail "UPDATE: /org-b/dev tier $(gattr /org-b/dev tier)"
 [ "$(gid_path /org-a/dev)" = "$OAD" ] && pass "UPDATE: same id after the update" || fail "UPDATE: id changed"
+# attributes are AUTHORITATIVE: a key removed from the CR is removed from Keycloak (the former merge kept it)
+kc -n $NS patch $KG org-a-dev --type merge -p '{"spec":{"attributes":{"tier":["gold-2"],"extra":["x"]}}}' >/dev/null
+has_extra() { [ "$(gattr /org-a/dev extra)" = '["x"]' ]; }
+until_cmd 72 5 has_extra && pass "ATTRIBUTES: a second key is added: tier=$(gattr /org-a/dev tier) extra=$(gattr /org-a/dev extra)" || fail "ATTRIBUTES: extra not applied: $(gattr /org-a/dev extra)"
+kc -n $NS patch $KG org-a-dev --type merge -p '{"spec":{"attributes":{"extra":null}}}' >/dev/null
+no_extra() { [ "$(gattr /org-a/dev extra)" = null ]; }
+until_cmd 72 5 no_extra && pass "ATTRIBUTES: the key removed from the CR is removed from Keycloak (extra=$(gattr /org-a/dev extra))" || fail "ATTRIBUTES: extra is still $(gattr /org-a/dev extra) after it was removed from the CR"
+[ "$(gattr /org-a/dev tier)" = '["gold-2"]' ] && pass "ATTRIBUTES (positive control): the key that stays is untouched: tier=$(gattr /org-a/dev tier)" || fail "ATTRIBUTES: tier is $(gattr /org-a/dev tier)"
+[ "$(gattr /org-b/dev tier)" = '["silver"]' ] && [ "$(gattr /org-a tier)" = '["gold"]' ] && pass "ATTRIBUTES (negative control): the other groups are untouched: /org-b/dev tier=$(gattr /org-b/dev tier), /org-a tier=$(gattr /org-a tier)" || fail "ATTRIBUTES: another group changed"
+kc -n $NS patch $KG org-a-dev --type json -p '[{"op":"remove","path":"/spec/attributes"}]' >/dev/null
+no_attrs() { [ "$(api GET "/group-by-path/org-a/dev" | jq -c '.attributes // {}')" = '{}' ]; }
+until_cmd 72 5 no_attrs && pass "ATTRIBUTES: removing spec.attributes altogether empties them in Keycloak" || fail "ATTRIBUTES: attributes still $(api GET "/group-by-path/org-a/dev" | jq -c '.attributes')"
+[ "$(gattr /org-b/dev tier)" = '["silver"]' ] && pass "ATTRIBUTES (negative control): /org-b/dev still holds silver" || fail "ATTRIBUTES: /org-b/dev changed"
+kc -n $NS patch $KG org-a-dev --type merge -p '{"spec":{"attributes":{"tier":["gold"]}}}' >/dev/null
+tier_gold() { [ "$(gattr /org-a/dev tier)" = '["gold"]' ]; }
+until_cmd 72 5 tier_gold && pass "ATTRIBUTES: declaring tier again re-applies it" || fail "ATTRIBUTES: tier not re-applied"
 group_cr org-a-team team /org-a | kc apply -f - >/dev/null
 group_cr org-a-team-sub sub /org-a/team | kc apply -f - >/dev/null
 for g in org-a-team org-a-team-sub; do until_cmd 72 5 gready $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
