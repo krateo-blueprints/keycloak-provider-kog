@@ -2,7 +2,7 @@ name: realm-email-theme
 
 # Proves on a throwaway kind cluster with a real Keycloak that KeycloakRealm.emailTheme is created, updated and
 # drift-repaired like loginTheme, and left alone when the CR omits it: see tests/realm-email-theme/run.sh.
-# oasgen-provider / rest-dynamic-controller 1.11.0 (the version demo runs) and 1.15.0.
+# oasgen-provider / rest-dynamic-controller 1.11.0 (the version demo runs), 1.15.0 and 1.16.0.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        oasgen: ["1.11.0", "1.15.0"]
+        oasgen: ["1.11.0", "1.15.0", "1.16.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

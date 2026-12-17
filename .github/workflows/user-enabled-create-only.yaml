@@ -4,8 +4,8 @@ name: user-enabled-create-only
 # (krateo-blueprints/keycloak-provider-kog#111): see tests/user-enabled/run.sh for the acceptance lines.
 #   fresh   the chart of this commit, installed fresh
 #   upgrade published keycloak-config-kog 0.17.2, upgraded to the chart of this commit without --reuse-values
-# oasgen-provider / rest-dynamic-controller 0.98.0, 1.11.0 (the version demo runs) and 1.15.0 for the fresh install;
-# 1.11.0 and 1.15.0 for the upgrade. compareScope: updatable exists in every release since 0.22.0, below this chart's floor.
+# oasgen-provider / rest-dynamic-controller 0.98.0, 1.11.0 (the version demo runs) 1.15.0 and 1.16.0 for the fresh install;
+# 1.11.0, 1.15.0 and 1.16.0 for the upgrade. compareScope: updatable exists in every release since 0.22.0, below this chart's floor.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
 on:
   workflow_dispatch:
@@ -37,8 +37,12 @@ jobs:
             oasgen: "1.15.0"
           - mode: upgrade
             oasgen: "1.11.0"
+          - mode: fresh
+            oasgen: "1.16.0"
           - mode: upgrade
             oasgen: "1.15.0"
+          - mode: upgrade
+            oasgen: "1.16.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
