@@ -41,7 +41,8 @@ keycloakidentityprovidermappers.keycloak.ogen.krateo.io"
 stack_up
 
 # The upstream realm is served under its own host name: a second Service of the same Keycloak, selected like keycloak-service.
-UPSTREAM_URL=http://upstream-idp.keycloak-system.svc:8080
+# The fully qualified name: the short `upstream-idp.keycloak-system.svc` did not resolve from the Keycloak JVM (UnknownHostException).
+UPSTREAM_URL=http://upstream-idp.keycloak-system.svc.cluster.local:8080
 R=$WK/rendered; mkdir -p $R
 for f in "$DEMO"/*.yaml; do sed -e "s#__NS__#$NS#g" -e "s#__PUBLIC__#$KC_PUBLIC_URL#g" -e "s#__INTERNAL__#$KC_URL#g" -e "s#__UPSTREAM_URL__#$UPSTREAM_URL#g" "$f" > "$R/$(basename "$f")"; done
 
@@ -238,7 +239,12 @@ until_ev() { local t=$1 s=$2 e=$3; for _ in $(seq 1 "$t"); do eval "$e" >/dev/nu
 token_post() { # token_post FORM-ARGS...: HTTP status; the body goes to $WK/tok.json (never printed)
   curl -sS -o $WK/tok.json -w '%{http_code}' -X POST "$LOCAL/realms/downstream/protocol/openid-connect/token" -d client_id=downstream-app "$@"
 }
-refresh() { jq -r .refresh_token $WK/tok.json > $WK/rt.txt; token_post -d grant_type=refresh_token --data-urlencode refresh_token@$WK/rt.txt; }
+refresh() { # HTTP status of a refresh grant with the refresh token of $WK/tok.json; on a refusal the error name (never a token) goes to stderr
+  local c; jq -r .refresh_token $WK/tok.json > $WK/rt.txt
+  c=$(token_post -d grant_type=refresh_token --data-urlencode refresh_token@$WK/rt.txt)
+  [ "$c" = 200 ] || echo "  refresh refused: $(jq -c '{error, error_description}' $WK/tok.json)" >&2
+  echo "$c"
+}
 user_doc() { # user_doc UPSTREAM-USER [GROUP]: the rendered KeycloakUser document, optionally with another group
   python3 - "$R/20-upstream-users.yaml" "$1" "${2:-}" <<'PY'
 import sys, yaml
@@ -272,6 +278,7 @@ status_arm() { # status_arm PROTO IDP
   id=$(dn_id $p-leaver)
   [ -n "$id" ] && pass "status: $p: downstream user $p-leaver exists" || { fail "status: $p: no downstream user $p-leaver"; return; }
   code=$(token_post -d grant_type=authorization_code --data-urlencode code="$CODE" --data-urlencode redirect_uri=$CALLBACK)
+  echo "  token response keys: $(jq -c 'keys' $WK/tok.json)"
   [ "$code" = 200 ] && pass "status: $p: the application's code exchange gives the downstream user a token set" || fail "status: $p: code exchange HTTP $code"
   echo "MEASURED status: $p: downstream sessions of $p-leaver before removal: $(api_admin GET /downstream/users/$id/sessions | jq length)"
   [ "$(refresh)" = 200 ] && pass "status: $p: control: the refresh token works before the removal" || fail "status: $p: control: refresh failed before the removal"
