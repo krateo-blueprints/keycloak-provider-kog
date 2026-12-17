@@ -76,7 +76,8 @@ for p in oidc saml; do for t in a b none off leaver mover; do secret pw-$p-$t "$
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
 step "second host name for the same Keycloak: Service upstream-idp"
-kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",kind:"Service",metadata:{name:"upstream-idp"},spec:{selector:.spec.selector,ports:[{port:8080,targetPort:.spec.ports[0].targetPort}]}}' | kc apply -f - >/dev/null \
+kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",kind:"Service",metadata:{name:"upstream-idp"},spec:{selector:.spec.selector,ports:[{port:8080,targetPort:.spec.ports[0].targetPort}]}}' | kc -n keycloak-system apply -f - >/dev/null \
+  && kc -n keycloak-system get svc upstream-idp >/dev/null \
   && pass "hostname: Service upstream-idp created (same pods as keycloak-service)" || { fail "hostname: Service upstream-idp"; exit 1; }
 
 kc -n keycloak-system get svc,endpoints upstream-idp keycloak-service -o wide
