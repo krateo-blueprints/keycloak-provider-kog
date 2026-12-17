@@ -399,6 +399,38 @@ out=$(member_cr ugm-elsewhere ugm-user /ugm-team-a ugm-unlisted | kc apply -f - 
 [ -z "$(kc -n ugm-unlisted get $KM -o name 2>/dev/null)" ] && pass "ADMISSION: nothing was created in the unlisted namespace" || fail "a membership exists in the unlisted namespace"
 member_cr ugm-allowed ugm-user /ugm-team-b | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "ADMISSION (positive control): the same kind is accepted in the release namespace (server dry run)" || fail "ADMISSION (positive control): refused in the release namespace"
 
+step "i. delete the CR when its referent is already gone (the user first, then the group first): the finalizer must clear, not wedge"
+# A leaver (the user deleted) or a group deleted elsewhere: the delete RESTAction must read the 404 / empty lookup as "already left".
+DEL_BOUND=300
+user_cr ugm-gone-user | kc apply -f - >/dev/null
+user_cr ugm-gone-user2 | kc apply -f - >/dev/null
+group_cr ugm-gone-group | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-gone-user && until_cmd 72 5 ready $KU ugm-gone-user2 && until_cmd 72 5 ready $KG ugm-gone-group && pass "referent fixtures Ready" || fail "referent fixtures not Ready"
+member_cr ugm-gone-m1 ugm-gone-user /ugm-team-b | kc apply -f - >/dev/null
+member_cr ugm-gone-m2 ugm-gone-user2 /ugm-gone-group | kc apply -f - >/dev/null
+j1() { in_group ugm-gone-user /ugm-team-b; }; j2() { in_group ugm-gone-user2 /ugm-gone-group; }
+until_cmd 72 5 j1 && until_cmd 72 5 j2 && pass "precondition (positive control): both memberships hold before their referent is deleted" || fail "memberships did not join"
+# case 1: the USER is deleted first
+kc -n $NS delete $KU ugm-gone-user --wait=false >/dev/null
+kcr_gone() { [ -z "$(kc -n $NS get "$1" "$2" -o name 2>/dev/null)" ]; }
+until_cmd 72 5 kcr_gone $KU ugm-gone-user && [ -z "$(uid_of ugm-gone-user)" ] && pass "case 1: the user is gone from the cluster and from Keycloak before the membership CR is deleted" || fail "case 1: the user is not gone"
+kc -n $NS delete $KM ugm-gone-m1 --wait=false >/dev/null
+T0=$(date +%s)
+until_cmd $((DEL_BOUND/5)) 5 cr_gone ugm-gone-m1; RC=$?
+[ $RC = 0 ] && pass "case 1 (user gone first): the membership CR was released in $(( $(date +%s) - T0 )) s (bound ${DEL_BOUND} s)" || { fail "case 1: the membership CR is still Terminating after ${DEL_BOUND} s"; kc -n $NS get $KM ugm-gone-m1 -o yaml | tail -30; }
+[ -n "$(gid_of ugm-team-b)" ] && pass "case 1 (positive control): group B was not touched" || fail "case 1: group B is gone"
+# case 2: the GROUP is deleted first
+kc -n $NS delete $KG ugm-gone-group --wait=false >/dev/null
+until_cmd 72 5 kcr_gone $KG ugm-gone-group && [ -z "$(gid_of ugm-gone-group)" ] && pass "case 2: the group is gone from the cluster and from Keycloak before the membership CR is deleted" || fail "case 2: the group is not gone"
+kc -n $NS delete $KM ugm-gone-m2 --wait=false >/dev/null
+T0=$(date +%s)
+until_cmd $((DEL_BOUND/5)) 5 cr_gone ugm-gone-m2; RC=$?
+[ $RC = 0 ] && pass "case 2 (group gone first): the membership CR was released in $(( $(date +%s) - T0 )) s (bound ${DEL_BOUND} s)" || { fail "case 2: the membership CR is still Terminating after ${DEL_BOUND} s"; kc -n $NS get $KM ugm-gone-m2 -o yaml | tail -30; }
+[ -n "$(uid_of ugm-gone-user2)" ] && pass "case 2 (positive control): the user was not touched" || fail "case 2: the user is gone"
+# negative control for "a non-404 failure still raises": it cannot be injected into a live Keycloak here; it is asserted on the exact shipped
+# filter in tests/delegation/run.py (a 500 on the leave, the user lookup, the group lookup or the re-read raises; a still-held group raises).
+kc -n $NS delete $KU ugm-gone-user2 --wait=false >/dev/null 2>&1
+
 step "cleanup"
 kc -n $NS delete $KM ugm-in-a ugm-late --wait=false >/dev/null 2>&1
 kc -n $NS delete $KG ugm-team-late --wait=false >/dev/null 2>&1

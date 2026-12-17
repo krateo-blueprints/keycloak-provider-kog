@@ -1116,6 +1116,14 @@ try:
     check("delete: a non-404 failure of the leave raises", False)
 except RuntimeError:
     check("delete: a non-404 failure of the leave raises", True)
+check("delete: the user is already gone (empty lookup, no verify) -> {} (the finalizer is released)", jq(DF, gx(user=[], grp=GF["group_a"])) == {})
+check("delete: user and group both gone -> {}", jq(DF, gx(user=[], grpError=[{"code": 404}])) == {})
+for k_ in ("userError", "grpError", "verifyError"):
+    try:
+        jq(DF, gx(user=GF["user"], grp=GF["group_a"], verify=GF["member_of_b_only"], **{k_: [{"code": 500}]}))
+        check(f"delete (NEGATIVE control): a non-404 {k_} still raises", False)
+    except RuntimeError:
+        check(f"delete (NEGATIVE control): a non-404 {k_} still raises", True)
 gasset = yaml.safe_load(open(os.path.join(CHART, "assets", "usergroupmembership.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
 gprops = gasset["components"]["schemas"]["UserGroupMembershipInput"]["properties"]
 check("username and group are immutable at admission (CEL self == oldSelf), like the siblings' natural keys",
