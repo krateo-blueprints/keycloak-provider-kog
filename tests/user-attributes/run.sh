@@ -15,6 +15,9 @@
 #   - editing spec.attributes on the CR after create changes nothing in Keycloak (create-only, asserted as NOT propagated);
 #   - an oidc-usermodel-attribute-mapper on a client puts the attribute in the id_token (password grant); negative control:
 #     a user without the attribute gets no claim.
+# The whole chain is declared through KOG CRs, as a consumer would: KeycloakUserProfile (the attribute declaration and the
+# unmanagedAttributePolicy), KeycloakClient (inline oidc-usermodel-attribute-mapper) and KeycloakUser (password from a Secret generated
+# here). The admin API is used only to READ BACK and to simulate the other writer (and the PUT measurement on its own user).
 # Needs kind, kubectl, helm, jq, curl, python3 with pyyaml, openssl, docker. Every credential is generated or read inside the
 # cluster; nothing here prints or stores one. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -111,11 +114,11 @@ pull oci://ghcr.io/external-secrets/charts/external-secrets 2.15.0
 cp -R "$ROOT/helm/keycloak-config-kog" $WK/kog-src
 sed -i.bak 's/CHART_VERSION/0.0.0-ci/g' $WK/kog-src/Chart.yaml && rm -f $WK/kog-src/Chart.yaml.bak
 hm package $WK/kog-src -d $WK/pull > /dev/null && ls $WK/pull/keycloak-config-kog-0.0.0-ci.tgz > /dev/null && echo "keycloak-config-kog 0.0.0-ci (this checkout $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null))" | tee -a $OUT/versions.txt
-# Only the user RestDefinition is needed; every other kind is switched off, from the keys of the chart being installed.
+# Only the user, client and userprofile RestDefinitions are needed (the declarative chain under test); every other kind is switched off, from the keys of the chart being installed.
 only_user() { hm show values "$1" | python3 -c "
 import sys, yaml
 v = yaml.safe_load(sys.stdin)
-print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k != 'user'))"; }
+print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k not in ('user', 'client', 'userprofile')))"; }
 
 step "namespaces, ESO, Postgres, Keycloak $KCCHARTV"
 kc create ns $NS >/dev/null; kc create ns keycloak-system >/dev/null
@@ -185,7 +188,7 @@ hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n $NS --wai
 hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n $NS --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
 
 KOGTGZ=$WK/pull/keycloak-config-kog-0.0.0-ci.tgz; KOGLABEL=0.0.0-ci
-step "keycloak-config-kog $KOGLABEL (user kind only)"
+step "keycloak-config-kog $KOGLABEL (user, client, userprofile kinds only)"
 kog_install() { # kog_install install|upgrade TGZ
   hm "$1" keycloak-config-kog "$2" -n $NS $(only_user "$2") \
     --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system
@@ -200,10 +203,11 @@ waitfor 24 curl -fsS "$LOCAL/realms/master/.well-known/openid-configuration" && 
 [ -n "$(admin_token)" ] && pass "admin token minted from the bootstrap service account" || { fail "no admin token"; exit 1; }
 
 
-step "users: configuration"
+step "users: configurations"
+for k in User Client UserProfile; do
 kc apply -f - >/dev/null <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1alpha1
-kind: KeycloakUserConfiguration
+kind: Keycloak${k}Configuration
 metadata:
   name: keycloak-admin
   namespace: $NS
@@ -215,6 +219,7 @@ spec:
         namespace: $NS
         key: token
 YAML
+done
 USERCRD=keycloakusers.keycloak.ogen.krateo.io
 waitfor 60 kc get crd $USERCRD && pass "KeycloakUser CRD served" || { fail "no KeycloakUser CRD"; kc get crd | grep -i keycloak; exit 1; }
 kc get crd $USERCRD -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.attributes.additionalProperties.type == "array"' >/dev/null \
@@ -262,6 +267,12 @@ spec:
   lastName: Test
   email: $1@example.invalid
   emailVerified: true
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: attr-test-password
+        key: password
 YAML
   [ -n "${3:-}" ] && printf '  attributes:\n%s\n' "$3"
   return 0
@@ -269,8 +280,10 @@ YAML
 dump_cr() { kc -n $NS get $KU "$1" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'; }
 attrs() { kc_user "$1" | jq -cS '.attributes // {}'; }   # attrs NAME -> the attribute map Keycloak holds
 profile() { api GET /users/profile; }
-set_profile() { api PUT /users/profile -d "$1" -o /dev/null -w '%{http_code}'; }
 
+# One password for every test user, generated here and held only in a Secret (the CR carries a reference; nothing prints it).
+PWV=$(openssl rand -hex 12)
+printf %s "$PWV" | kc -n $NS create secret generic attr-test-password --from-file=password=/dev/stdin >/dev/null
 step "A. realm user profile: an undeclared attribute is dropped"
 echo "profile before: unmanagedAttributePolicy=$(profile | jq -r '.unmanagedAttributePolicy // "unset"') attributes=$(profile | jq -c '[.attributes[].name]')"
 [ "$(profile | jq -r '.unmanagedAttributePolicy // "unset"')" = unset ] && pass "master starts with unmanagedAttributePolicy unset" || fail "master does not start with the policy unset"
@@ -281,10 +294,101 @@ echo "MEASURED udrop (department created while the profile does not declare it, 
 [ "$(attrs udrop)" = '{}' ] && pass "an attribute the realm's profile does not declare is dropped on create (user holds {})" || fail "undeclared attribute was kept or rejected: $(attrs udrop)"
 
 step "B. Keycloak's PUT /users/{id}: attributes map replaced, or merged (measured on a user made through the admin API)"
-ORIG_PROFILE=$(profile)
-DECL=$(echo "$ORIG_PROFILE" | jq -c '.attributes += [{name:"department",multivalued:false,permissions:{view:["admin"],edit:["admin"]}},{name:"other",multivalued:false,permissions:{view:["admin"],edit:["admin"]}}]')
-echo "declaring department and other in the realm profile: HTTP $(set_profile "$DECL")"
-[ "$(profile | jq -r '[.attributes[].name] | index("department") != null')" = true ] && pass "department is declared in the realm profile" || fail "the profile update did not take"
+# The realm declares the attributes through a KeycloakUserProfile CR: Keycloak's default four built-ins, then the two attributes.
+profile_cr() { # profile_cr [POLICY]
+  cat <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUserProfile
+metadata:
+  name: attr-profile
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: $REALM
+  ${1:+unmanagedAttributePolicy: $1}
+  attributes:
+    - name: username
+      displayName: \${username}
+      validations:
+        length:
+          min: 3
+          max: 255
+        username-prohibited-characters: {}
+        up-username-not-idn-homograph: {}
+      permissions:
+        view:
+          - admin
+          - user
+        edit:
+          - admin
+          - user
+    - name: email
+      displayName: \${email}
+      validations:
+        email: {}
+        length:
+          max: 255
+      required:
+        roles:
+          - user
+      permissions:
+        view:
+          - admin
+          - user
+        edit:
+          - admin
+          - user
+    - name: firstName
+      displayName: \${firstName}
+      validations:
+        length:
+          max: 255
+        person-name-prohibited-characters: {}
+      required:
+        roles:
+          - user
+      permissions:
+        view:
+          - admin
+          - user
+        edit:
+          - admin
+          - user
+    - name: lastName
+      displayName: \${lastName}
+      validations:
+        length:
+          max: 255
+        person-name-prohibited-characters: {}
+      required:
+        roles:
+          - user
+      permissions:
+        view:
+          - admin
+          - user
+        edit:
+          - admin
+          - user
+    - name: department
+      permissions:
+        view:
+          - admin
+        edit:
+          - admin
+    - name: other
+      permissions:
+        view:
+          - admin
+        edit:
+          - admin
+YAML
+}
+profile_cr | kc apply -f - >/dev/null
+for _ in $(seq 1 60); do [ "$(profile | jq -r '[.attributes[].name] | index("department") != null')" = true ] && break; sleep 5; done
+[ "$(profile | jq -r '[.attributes[].name] | index("department") != null')" = true ] && pass "the KeycloakUserProfile CR declared department and other in the realm profile" || { fail "the KeycloakUserProfile CR did not declare department"; kc -n $NS get keycloakuserprofile attr-profile -o yaml | tail -30; }
 api POST /users -d '{"username":"umeasure","enabled":true,"attributes":{"department":["engineering"],"other":["stamped"]}}' -o /dev/null -w 'create umeasure: HTTP %{http_code}\n'
 MID=$(kc_field umeasure id)
 echo "umeasure holds: $(attrs umeasure)"
@@ -303,12 +407,40 @@ user_cr unoattr before | kc apply -f - >/dev/null
 for u in uattr unoattr; do waitfor 60 ready $u && pass "$u Ready" || { fail "$u not Ready"; dump_cr $u; }; done
 [ "$(attrs uattr)" = '{"department":["engineering"]}' ] && pass "uattr: the attributes in the CR are in Keycloak, read back through the admin API ($(attrs uattr))" || fail "uattr holds $(attrs uattr)"
 [ "$(attrs unoattr)" = '{}' ] && pass "unoattr (no attributes in the CR) holds none" || fail "unoattr holds $(attrs unoattr)"
-# A client whose mapper puts the attribute in the id_token. Test fixture through the admin API; the user kind is what is under proof.
-api POST /clients -d '{"clientId":"attr-test","publicClient":true,"directAccessGrantsEnabled":true,"standardFlowEnabled":false,"protocolMappers":[{"name":"department","protocol":"openid-connect","protocolMapper":"oidc-usermodel-attribute-mapper","config":{"user.attribute":"department","claim.name":"department","jsonType.label":"String","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"}}]}' -o /dev/null -w 'create client attr-test: HTTP %{http_code}\n'
-PWV=$(openssl rand -hex 12)
-for u in uattr unoattr; do
-  echo "set password of $u out of band (the value is never printed): HTTP $(api PUT /users/$(kc_field $u id)/reset-password -d "$(jq -cn --arg v "$PWV" '{type:"password",value:$v,temporary:false}')" -o /dev/null -w '%{http_code}')"
-done
+# A client whose mapper puts the attribute in the id_token, declared as a KeycloakClient CR (the mapper inline).
+kc apply -f - >/dev/null <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: attr-test
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: $REALM
+  clientId: attr-test
+  enabled: true
+  protocol: openid-connect
+  publicClient: true
+  standardFlowEnabled: false
+  directAccessGrantsEnabled: true
+  protocolMappers:
+    - name: department
+      protocol: openid-connect
+      protocolMapper: oidc-usermodel-attribute-mapper
+      config:
+        user.attribute: department
+        claim.name: department
+        jsonType.label: String
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"
+YAML
+KC=keycloakclient.keycloak.ogen.krateo.io
+ready_kind() { [ "$(kc -n $NS get "$1" "$2" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
+waitfor 60 ready_kind $KC attr-test && pass "KeycloakClient attr-test Ready (mapper declared in the CR)" || { fail "KeycloakClient attr-test not Ready"; kc -n $NS get $KC attr-test -o yaml | tail -30; }
+[ "$(api GET '/clients?clientId=attr-test' | jq -r '.[0].protocolMappers[0].protocolMapper')" = oidc-usermodel-attribute-mapper ] && pass "the client in Keycloak carries the oidc-usermodel-attribute-mapper" || fail "no mapper on the client in Keycloak"
 claim() { # claim USER -> the department claim of the id_token ("" when absent)
   local tok
   tok=$(curl -sS "$LOCAL/realms/master/protocol/openid-connect/token" -d grant_type=password -d client_id=attr-test -d scope=openid \
@@ -353,15 +485,16 @@ if [ "$(printf '%s\n1.8.1\n' "$OASGENV" | sort -V | head -1)" = 1.8.1 ]; then
 fi
 
 step "F. the realm can let any attribute through: unmanagedAttributePolicy ENABLED"
-echo "policy ENABLED: HTTP $(set_profile "$(echo "$ORIG_PROFILE" | jq -c '.unmanagedAttributePolicy="ENABLED"')")"
+profile_cr ENABLED | kc apply -f - >/dev/null
+for _ in $(seq 1 60); do [ "$(profile | jq -r '.unmanagedAttributePolicy')" = ENABLED ] && break; sleep 5; done
+[ "$(profile | jq -r '.unmanagedAttributePolicy')" = ENABLED ] && pass "the KeycloakUserProfile CR set unmanagedAttributePolicy ENABLED" || fail "the policy did not reach Keycloak"
 user_cr uunm before '    team:
       - blue' | kc apply -f - >/dev/null
 waitfor 60 ready uunm && pass "uunm Ready" || { fail "uunm not Ready"; dump_cr uunm; }
 [ "$(attrs uunm)" = '{"team":["blue"]}' ] && pass "with unmanagedAttributePolicy ENABLED an attribute the profile does not declare is stored ($(attrs uunm))" || fail "uunm holds $(attrs uunm)"
-echo "restoring the original realm profile: HTTP $(set_profile "$ORIG_PROFILE")"
 
 step "cleanup"
-out=$(kc -n $NS delete $KU udrop uattr unoattr uunm --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
+out=$(kc -n $NS delete $KU udrop uattr unoattr uunm --ignore-not-found --wait=false 2>&1; kc -n $NS delete $KC attr-test --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
 waitfor 72 sh -c "[ -z \"\$(kubectl --kubeconfig $KCFG -n $NS get $KU -o name)\" ]" || kc -n $NS get $KU -o name
 for u in udrop uattr unoattr uunm; do [ "$(kc_user $u)" = null ] && pass "$u removed from Keycloak" || fail "$u still in Keycloak"; done
 echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
