@@ -72,7 +72,8 @@ all_ready() { # all_ready FILE KIND...: every CR of those kinds Ready within 6 m
 step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
-for p in oidc saml; do for t in a b none off leaver mover; do secret pw-$p-$t "$(gen)"; done; done
+for p in oidc saml; do for t in a b none off leaver mover rev-out rev-del rev-dis; do secret pw-$p-$t "$(gen)"; done; done
+for u in saml-bad oidc-idle oidc-keep; do secret pw-$u "$(gen)"; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
 step "second host name for the same Keycloak: Service upstream-idp"
@@ -242,12 +243,12 @@ up_field() { api_admin GET "/upstream/users?username=$1&exact=true" | jq -r ".[0
 up_groups() { api_admin GET "/upstream/users/$1/groups" | jq -c '[.[].path] | sort'; }
 until_ev() { local t=$1 s=$2 e=$3; for _ in $(seq 1 "$t"); do eval "$e" >/dev/null 2>&1 && return 0; sleep "$s"; done; return 1; }
 token_post() { # token_post FORM-ARGS...: HTTP status; the body goes to $WK/tok.json (never printed)
-  curl -sS -o $WK/tok.json -w '%{http_code}' -X POST "$LOCAL/realms/downstream/protocol/openid-connect/token" -d client_id=downstream-app "$@"
+  curl -sS -o "${TOKF:-$WK/tok.json}" -w '%{http_code}' -X POST "$LOCAL/realms/downstream/protocol/openid-connect/token" -d client_id=downstream-app "$@"
 }
 refresh() { # HTTP status of a refresh grant with the refresh token of $WK/tok.json; on a refusal the error name (never a token) goes to stderr
-  local c; jq -j .refresh_token $WK/tok.json > $WK/rt.txt  # -j: no trailing newline, which curl would send as part of the token
+  local c; jq -j .refresh_token "${TOKF:-$WK/tok.json}" > $WK/rt.txt  # -j: no trailing newline, which curl would send as part of the token
   c=$(token_post -d grant_type=refresh_token --data-urlencode refresh_token@$WK/rt.txt)
-  [ "$c" = 200 ] || echo "  refresh refused: $(jq -c '{error, error_description}' $WK/tok.json)" >&2
+  [ "$c" = 200 ] || echo "  refresh refused: $(jq -c '{error, error_description}' "${TOKF:-$WK/tok.json}")" >&2
   echo "$c"
 }
 user_doc() { # user_doc UPSTREAM-USER [GROUP]: the rendered KeycloakUser document, optionally with another group
@@ -369,6 +370,57 @@ api_admin GET /downstream/identity-provider/instances/upstream-saml-meta | jq -e
 kc -n $NS delete keycloakidentityproviders.keycloak.ogen.krateo.io downstream-upstream-saml-meta --wait=false >/dev/null 2>&1
 echo "FINDING: KeycloakUser.groups applies on create only and the chart has no group-membership kind, so an upstream user's team cannot be changed through a CR edit; the SAML arm deletes and re-declares the CR instead"
 
+
+# ---- signature negative control: a SAML provider that pins a DIFFERENT valid certificate refuses the upstream realm's assertions
+step "saml: negative control, a provider pinned to another certificate"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout $WK/other.key -out $WK/other.pem -subj /CN=other-signer -days 2 >/dev/null 2>&1
+BADCERT=$(openssl x509 -in $WK/other.pem -outform der | base64 | tr -d '\n'); rm -f $WK/other.key
+[ -n "$BADCERT" ] && [ "$BADCERT" != "$CERT" ] && pass "badcert: a second, different certificate was generated (the key was discarded)" || fail "badcert: no distinct certificate"
+sed -i.bak "s#__BAD_CERT__#$BADCERT#" $R/50-saml-badcert.yaml && rm -f $R/50-saml-badcert.yaml.bak
+apply_kinds $R/50-saml-badcert.yaml KeycloakClient; all_ready $R/50-saml-badcert.yaml KeycloakClient || exit 1
+apply_kinds $R/50-saml-badcert.yaml KeycloakIdentityProvider; all_ready $R/50-saml-badcert.yaml KeycloakIdentityProvider || exit 1
+T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+drive upstream-saml-badcert saml-bad "$(up_pw saml-bad)"
+[ "$RESULT" != callback ] && pass "badcert: the sign-in through the provider with the wrong certificate does not reach the application (RESULT=$RESULT, page: '$LAST_PAGE_ERR')" || fail "badcert: the sign-in was accepted with a wrong certificate"
+[ -z "$(dn_id saml-bad)" ] && pass "badcert: no downstream user was created" || fail "badcert: downstream user saml-bad exists"
+echo "badcert: Keycloak log lines since $T0 about the refusal (message text only):"
+kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'signature|SAML|IDENTITY_PROVIDER_LOGIN_ERROR' | sed -E 's/^[0-9: ,-]+//' | cut -c1-260 | sort | uniq -c | head -8
+drive upstream-saml saml-a "$(up_pw saml-a)"
+[ "$RESULT" = callback ] && pass "badcert: control: in the same run the provider with the correct certificate accepts saml-a" || fail "badcert: control: the correct provider refused saml-a (RESULT=$RESULT)"
+
+# ---- revocation: does anything upstream end a downstream session? (measured; the downstream session is the user's token set)
+dn_sessions() { api_admin GET /downstream/users/$1/sessions | jq 'if type=="array" then length else "n/a" end'; }
+up_sessions() { api_admin GET /upstream/users/$1/sessions | jq 'if type=="array" then length else "n/a" end'; }
+step "revocation: the back-channel logout endpoint of the downstream providers"
+for pth in oidc:upstream-oidc/endpoint/logout_response oidc:upstream-oidc/endpoint/backchannel-logout oidc:upstream-oidc/endpoint/no-such-path; do
+  echo "MEASURED revoke: POST ${pth#*:} with a garbage logout_token: HTTP $(curl -sS -o $WK/probe.txt -w '%{http_code}' -X POST "$LOCAL/realms/downstream/broker/${pth#*:}" -d logout_token=garbage) $(head -c 120 $WK/probe.txt | tr '\n' ' ')"
+done
+echo "MEASURED revoke: upstream client downstream-broker holds: $(api_admin GET '/upstream/clients?clientId=downstream-broker' | jq -c '.[0].attributes | {url: ."backchannel.logout.url", sessionRequired: ."backchannel.logout.session.required"}')"
+echo "MEASURED revoke: downstream upstream-oidc holds backchannelSupported=$(api_admin GET /downstream/identity-provider/instances/upstream-oidc | jq -r .config.backchannelSupported)"
+rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
+  local p=$1 idp=$2 sc=$3 u=$1-rev-$3 id uid s0 s1 r hc
+  step "revocation: $p, upstream user $sc"
+  drive $idp $u "$(up_pw $u)"
+  [ "$RESULT" = callback ] || { fail "revoke: $p/$sc: sign-in RESULT=$RESULT"; return; }
+  id=$(dn_id $u); uid=$(up_id $u); export TOKF=$WK/tok-$u.json
+  hc=$(token_post -d grant_type=authorization_code --data-urlencode code="$CODE" --data-urlencode redirect_uri=$CALLBACK)
+  [ "$hc" = 200 ] && [ "$(refresh)" = 200 ] && pass "revoke: $p/$sc: control: the downstream token set works before the action" || { fail "revoke: $p/$sc: tokens before: $hc"; return; }
+  s0=$(dn_sessions $id)
+  echo "MEASURED revoke: $p/$sc: before the action: downstream sessions $s0, upstream sessions $(up_sessions $uid)"
+  case $sc in
+    out) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
+    dis) echo "  admin disable of the upstream user (test only; enabled is create-only on the CR): HTTP $(api_admin PUT /upstream/users/$uid -d "$(api_admin GET /upstream/users/$uid | jq -c '.enabled=false')" -o /dev/null -w '%{http_code}')";;
+    del) kc -n $NS delete $UKR upstream-$u --timeout=180s >/dev/null 2>&1; echo "  upstream user deleted through its CR";;
+  esac
+  [ "$sc" = del ] && echo "MEASURED revoke: $p/$sc: upstream user exists after the action: $([ -n "$(up_id $u)" ] && echo yes || echo no)" || echo "MEASURED revoke: $p/$sc: upstream sessions right after the action: $(up_sessions $uid)"
+  until_ev 12 5 '[ "$(dn_sessions $id)" = 0 ]' >/dev/null 2>&1
+  s1=$(dn_sessions $id); r=$(refresh)
+  echo "MEASURED revoke: $p/$sc: 60 s after the action: downstream sessions $s0 -> $s1, downstream user enabled=$(api_admin GET /downstream/users/$id | jq -r .enabled), refresh HTTP $r"
+  if [ "$s1" = 0 ] && [ "$r" = 400 ]; then echo "VERDICT revoke: $p/$sc: WORKS (downstream session ended, refresh refused)"; else echo "VERDICT revoke: $p/$sc: DOES NOT WORK (downstream sessions $s1, refresh $r)"; fi
+  unset TOKF
+}
+for sc in out del dis; do rev_arm oidc upstream-oidc $sc; rev_arm saml upstream-saml $sc; done
+
 # ---- group update and delete through the CR
 GR=keycloakgroups.keycloak.ogen.krateo.io
 step "group: update, rename and delete through the KeycloakGroup CR"
@@ -393,6 +445,20 @@ kc -n $NS delete $GR downstream-group-c --timeout=180s >/dev/null 2>&1
 [ "$(api_admin GET /downstream/groups/$cur_id -o /dev/null -w '%{http_code}')" = 404 ] && pass "group: deleting the CR removed the group (404 for its id)" || fail "group: the group is still in Keycloak"
 [ "$(gattr $gd_id)" = '{"tier":["bronze"]}' ] && [ "$(api_admin GET /downstream/groups/$gd_id | jq -r .name)" = downstream-d ] && pass "group: control: downstream-d still exists, unchanged, after the delete" || fail "group: control: downstream-d affected"
 
+
+# ---- bound: the downstream realm's SSO idle timeout, set on the KeycloakRealm CR, ends an inactive downstream session
+step "idle timeout: the downstream session bound"
+drive upstream-oidc oidc-idle "$(up_pw oidc-idle)"; [ "$RESULT" = callback ] && TOKF=$WK/tok-idle.json token_post -d grant_type=authorization_code --data-urlencode code="$CODE" --data-urlencode redirect_uri=$CALLBACK >/dev/null
+drive upstream-oidc oidc-keep "$(up_pw oidc-keep)"; [ "$RESULT" = callback ] && TOKF=$WK/tok-keep.json token_post -d grant_type=authorization_code --data-urlencode code="$CODE" --data-urlencode redirect_uri=$CALLBACK >/dev/null
+[ "$(TOKF=$WK/tok-idle.json refresh)" = 200 ] && [ "$(TOKF=$WK/tok-keep.json refresh)" = 200 ] && pass "idle: control: both token sets refresh before the timeout is shortened" || fail "idle: tokens not usable before"
+echo "downstream realm ssoSessionIdleTimeout before: $(api_admin GET /downstream | jq -r .ssoSessionIdleTimeout)"
+kc -n $NS patch keycloakrealms.keycloak.ogen.krateo.io downstream --type merge -p '{"spec":{"ssoSessionIdleTimeout":60}}' >/dev/null
+until_ev 36 5 '[ "$(api_admin GET /downstream | jq -r .ssoSessionIdleTimeout)" = 60 ]' && pass "idle: the KeycloakRealm CR update reached Keycloak (ssoSessionIdleTimeout 60)" || fail "idle: realm update not seen"
+echo "idle: oidc-idle goes quiet; oidc-keep refreshes every 55 s for 4 rounds (Keycloak adds a 120 s window to the idle timeout)"
+for i in 1 2 3 4; do sleep 55; echo "  keep round $i refresh HTTP $(TOKF=$WK/tok-keep.json refresh)"; done
+ri=$(TOKF=$WK/tok-idle.json refresh); rk=$(TOKF=$WK/tok-keep.json refresh)
+[ "$ri" = 400 ] && pass "idle: after ~4 minutes without activity the idle session's refresh is refused (HTTP 400)" || fail "idle: idle session refresh HTTP $ri"
+[ "$rk" = 200 ] && pass "idle: control: the session that kept refreshing is still valid (HTTP 200)" || fail "idle: control: kept session refresh HTTP $rk"
 
 echo; echo "SUMMARY fails=$FAILS"
 exit $FAILS

@@ -35,3 +35,13 @@ brokered sign-in with curl per protocol, then reads the admin API (read-only) fo
   the group while the other group is untouched.
 
 `MEASURED` lines are facts recorded for the report, `FINDING` lines are limits of the chart, and neither counts as a failure.
+
+## Signature check and revocation
+
+- `50-saml-badcert.yaml` declares a second SAML provider (with its own upstream client) that pins a different, run-time generated
+  certificate: its sign-in must be refused and create no downstream user, while the provider with the right certificate accepts.
+- Revocation is measured, not assumed. The upstream OIDC client declares a back-channel logout URL and the SAML client a logout service
+  URL, both pointing at the downstream providers; the run then ends the upstream user's sessions, disables the user, and deletes the
+  user, and prints for each whether the downstream session count drops and whether a downstream refresh is refused (`VERDICT` lines).
+- Bound: the downstream realm's `ssoSessionIdleTimeout` is shortened on the `KeycloakRealm` CR and an idle downstream session's refresh
+  is refused while one that keeps refreshing stays valid.

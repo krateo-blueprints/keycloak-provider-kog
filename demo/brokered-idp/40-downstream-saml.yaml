@@ -28,6 +28,7 @@ spec:
     signingCertificate: __SAML_CERT__
     nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
     principalType: SUBJECT
+    backchannelSupported: "true"
     syncMode: FORCE
 ---
 apiVersion: keycloak.ogen.krateo.io/v1

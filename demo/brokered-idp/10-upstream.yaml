@@ -63,6 +63,11 @@ spec:
     key: password
   redirectUris:
     - __PUBLIC__/realms/downstream/broker/upstream-oidc/endpoint
+  # Back-channel logout: the upstream realm POSTs a logout token to the downstream provider's endpoint (reached by the in-cluster URL).
+  attributes:
+    backchannel.logout.url: __INTERNAL__/realms/downstream/broker/upstream-oidc/endpoint/logout_response
+    backchannel.logout.session.required: "true"
+    backchannel.logout.revoke.offline.tokens: "false"
   protocolMappers:
     # The user's group names, as the `groups` claim of the id token.
     - name: groups
@@ -91,11 +96,12 @@ spec:
   clientId: __PUBLIC__/realms/downstream
   protocol: saml
   enabled: true
+  frontchannelLogout: false
   redirectUris:
     - __PUBLIC__/realms/downstream/broker/upstream-saml/endpoint
   attributes:
     saml_assertion_consumer_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml/endpoint
-    saml_single_logout_service_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml/endpoint
+    saml_single_logout_service_url_post: __INTERNAL__/realms/downstream/broker/upstream-saml/endpoint
     saml.force.post.binding: "true"
     saml.server.signature: "true"
     saml.assertion.signature: "false"

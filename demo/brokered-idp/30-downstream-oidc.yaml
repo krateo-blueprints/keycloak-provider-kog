@@ -121,6 +121,7 @@ spec:
     useJwksUrl: "true"
     validateSignature: "true"
     defaultScope: openid email profile
+    backchannelSupported: "true"
     syncMode: FORCE
 ---
 # OIDC: the `groups` claim containing team-<x> puts the user in downstream-<x>. FORCE re-evaluates at every login.
