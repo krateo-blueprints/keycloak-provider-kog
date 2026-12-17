@@ -11,6 +11,23 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-17 — unreleased: `KeycloakUser.attributes` (create-only)
+
+**Why.** A realm standing in for an external identity provider needs test users with attributes (for example `department=engineering`)
+that a client mapper puts into a claim or SAML attribute, which the broker then maps to a group. The user kind had no way to declare
+them.
+
+**Ownership, and why create-only.** identity-lifecycle writes user attributes: it stamps one on the users it creates, and the realm chart
+writes none. Keycloak's `PUT /users/{id}` replaces the whole attribute map when the body has an `attributes` field and leaves the
+attributes alone when it has none (measured in CI, `tests/user-attributes`), and rest-dynamic-controller's update body cannot express
+"only the declared keys". A reconciled map would erase the other writer's attributes, so `attributes` is on the create body only
+(`UserUpdateRepresentation` lacks it, `compareScope: updatable`), the mechanism `enabled` and `requiredActions` already use
+(#111). An attribute set outside the resource survives every update; editing the CR field after create changes nothing in Keycloak.
+
+**Realm prerequisite.** Keycloak 26 drops an attribute its user profile does not declare unless `unmanagedAttributePolicy` allows it
+(measured: dropped silently on create in `master`). Declare the attribute through `KeycloakUserProfile`, or set the policy.
+Gate: `hack/check-user-update-schema.py` now lists `attributes` as create-only. Proof: `tests/user-attributes/run.sh`.
+
 ## 2026-12-16 — namespace allowlist admission policy (admission.*)
 
 **Why.** A KOG resource names its `<Kind>Configuration` through `spec.configurationRef`, in any namespace, and rest-dynamic-controller reads it
