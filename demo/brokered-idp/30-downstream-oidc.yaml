@@ -37,6 +37,37 @@ spec:
   realm: downstream
   name: downstream-b
 ---
+# Two groups only for the group update and delete checks (ci/run.sh); no mapper points at them.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: downstream-group-c
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  name: downstream-c
+  attributes:
+    tier:
+      - gold
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: downstream-group-d
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  name: downstream-d
+  attributes:
+    tier:
+      - bronze
+---
 # The application a user signs in to downstream. A public code-flow client; the redirect is never fetched by the test.
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakClient
@@ -80,14 +111,14 @@ spec:
   config:
     clientId: downstream-broker
     clientAuthMethod: client_secret_post
-    authorizationUrl: __PUBLIC__/realms/upstream/protocol/openid-connect/auth
-    tokenUrl: __INTERNAL__/realms/upstream/protocol/openid-connect/token
-    jwksUrl: __INTERNAL__/realms/upstream/protocol/openid-connect/certs
-    issuer: __PUBLIC__/realms/upstream
+    authorizationUrl: __UPSTREAM_URL__/realms/upstream/protocol/openid-connect/auth
+    tokenUrl: __UPSTREAM_URL__/realms/upstream/protocol/openid-connect/token
+    jwksUrl: __UPSTREAM_URL__/realms/upstream/protocol/openid-connect/certs
+    issuer: __UPSTREAM_URL__/realms/upstream
     useJwksUrl: "true"
     validateSignature: "true"
     defaultScope: openid email profile
-    syncMode: IMPORT
+    syncMode: FORCE
 ---
 # OIDC: the `groups` claim containing team-<x> puts the user in downstream-<x>. FORCE re-evaluates at every login.
 apiVersion: keycloak.ogen.krateo.io/v1

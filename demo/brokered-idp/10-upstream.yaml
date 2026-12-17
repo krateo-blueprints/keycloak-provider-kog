@@ -12,6 +12,9 @@ spec:
   realm: upstream
   enabled: true
   displayName: Upstream identity provider
+  # The realm is served under its own host name, distinct from the downstream realm's (a second Service of the same Keycloak).
+  attributes:
+    frontendUrl: __UPSTREAM_URL__
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakGroup

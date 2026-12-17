@@ -19,8 +19,8 @@ spec:
   firstBrokerLoginFlowAlias: first broker login
   config:
     entityId: __PUBLIC__/realms/downstream
-    idpEntityId: __PUBLIC__/realms/upstream
-    singleSignOnServiceUrl: __PUBLIC__/realms/upstream/protocol/saml
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
     postBindingAuthnRequest: "true"
     postBindingResponse: "true"
     wantAuthnRequestsSigned: "false"
@@ -28,7 +28,7 @@ spec:
     signingCertificate: __SAML_CERT__
     nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
     principalType: SUBJECT
-    syncMode: IMPORT
+    syncMode: FORCE
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakIdentityProviderMapper

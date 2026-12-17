@@ -40,8 +40,10 @@ keycloakidentityprovidermappers.keycloak.ogen.krateo.io"
 . "$ROOT/tests/lib/kind-stack.sh"
 stack_up
 
+# The upstream realm is served under its own host name: a second Service of the same Keycloak, selected like keycloak-service.
+UPSTREAM_URL=http://upstream-idp.keycloak-system.svc:8080
 R=$WK/rendered; mkdir -p $R
-for f in "$DEMO"/*.yaml; do sed -e "s#__NS__#$NS#g" -e "s#__PUBLIC__#$KC_PUBLIC_URL#g" -e "s#__INTERNAL__#$KC_URL#g" "$f" > "$R/$(basename "$f")"; done
+for f in "$DEMO"/*.yaml; do sed -e "s#__NS__#$NS#g" -e "s#__PUBLIC__#$KC_PUBLIC_URL#g" -e "s#__INTERNAL__#$KC_URL#g" -e "s#__UPSTREAM_URL__#$UPSTREAM_URL#g" "$f" > "$R/$(basename "$f")"; done
 
 # apply_kinds FILE KIND...: apply only the documents of those kinds; crs_of FILE KIND...: "resource name" lines of them
 select_docs() { python3 - "$@" <<'PY'
@@ -69,8 +71,12 @@ all_ready() { # all_ready FILE KIND...: every CR of those kinds Ready within 6 m
 step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
-for u in oidc-a oidc-b oidc-none saml-a saml-b saml-none; do secret pw-$u "$(gen)"; done
+for p in oidc saml; do for t in a b none off leaver mover; do secret pw-$p-$t "$(gen)"; done; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
+
+step "second host name for the same Keycloak: Service upstream-idp"
+kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",kind:"Service",metadata:{name:"upstream-idp"},spec:{selector:.spec.selector,ports:[{port:8080,targetPort:.spec.ports[0].targetPort}]}}' | kc apply -f - >/dev/null \
+  && pass "hostname: Service upstream-idp created (same pods as keycloak-service)" || { fail "hostname: Service upstream-idp"; exit 1; }
 
 step "upstream realm: realm, groups, clients, users"
 apply_kinds $R/10-upstream.yaml KeycloakRealm; all_ready $R/10-upstream.yaml KeycloakRealm || exit 1
@@ -91,6 +97,22 @@ m = re.search(r'<(?:\w+:)?X509Certificate>\s*([^<\s]+)\s*</', open(sys.argv[1]).
 print(m.group(1) if m else '')
 PY
 )
+step "hostname: the upstream realm is served under its own host, the downstream realm keeps the default"
+oidc_issuer() { curl -fsS "$LOCAL/realms/$1/.well-known/openid-configuration" | jq -r .issuer; }
+saml_locations() { curl -fsS "$LOCAL/realms/$1/protocol/saml/descriptor" | grep -oE 'Location="[^"]*"' | sed -E 's/Location="([^"]*)"/\1/'; }
+echo "upstream OIDC issuer: $(oidc_issuer upstream)"; echo "downstream OIDC issuer: $(oidc_issuer downstream)"
+[ "$(oidc_issuer upstream)" = "$UPSTREAM_URL/realms/upstream" ] && pass "hostname: upstream .well-known issuer uses the upstream host" || fail "hostname: upstream issuer is $(oidc_issuer upstream)"
+curl -fsS "$LOCAL/realms/upstream/.well-known/openid-configuration" | jq -e --arg h "$UPSTREAM_URL" '[.authorization_endpoint,.token_endpoint,.jwks_uri] | all(startswith($h))' >/dev/null \
+  && pass "hostname: upstream authorization, token and jwks endpoints use the upstream host" || fail "hostname: an upstream OIDC endpoint is on another host"
+n=$(saml_locations upstream | wc -l | tr -d ' '); bad=$(saml_locations upstream | grep -vc "^$UPSTREAM_URL/" || true)
+echo "upstream SAML descriptor: $n endpoint Locations, $bad not on the upstream host"
+[ "$n" -gt 0 ] && [ "$bad" = 0 ] && pass "hostname: all $n SAML descriptor endpoints use the upstream host" || fail "hostname: SAML descriptor endpoints: $n total, $bad off the upstream host"
+[ "$(oidc_issuer downstream)" = "$KC_PUBLIC_URL/realms/downstream" ] && pass "hostname: control: the downstream issuer still shows the default host" || fail "hostname: control: downstream issuer is $(oidc_issuer downstream)"
+[ "$(saml_locations downstream | grep -vc "^$KC_PUBLIC_URL/" || true)" = 0 ] && [ "$(saml_locations downstream | wc -l)" -gt 0 ] && pass "hostname: control: downstream SAML endpoints are on the default host" || fail "hostname: control: downstream SAML endpoints left the default host"
+kc -n keycloak-system logs statefulset/keycloak --tail=-1 2>/dev/null | grep -iE 'hostname|frontend|strict' | sed -E 's/^[0-9T:., -]+//' | sort | uniq -c | head -20 > $OUT/hostname-log-lines.txt
+echo "Keycloak log lines mentioning hostname/frontend/strict: $(wc -l < $OUT/hostname-log-lines.txt) distinct (see hostname-log-lines.txt)"; head -10 $OUT/hostname-log-lines.txt
+kc -n keycloak-system get keycloak keycloak -o json | jq -c '{hostname: .spec.hostname, additionalOptions: .spec.additionalOptions}'
+
 [ -n "$CERT" ] && pass "saml: the upstream descriptor carries a signing certificate (${#CERT} base64 chars)" || { fail "saml: no X509Certificate in the descriptor"; exit 1; }
 sed -i.bak "s#__SAML_CERT__#$CERT#" $R/40-downstream-saml.yaml && rm -f $R/40-downstream-saml.yaml.bak
 apply_kinds $R/40-downstream-saml.yaml KeycloakIdentityProvider; all_ready $R/40-downstream-saml.yaml KeycloakIdentityProvider || exit 1
@@ -139,12 +161,12 @@ kc -n $NS delete keycloakidentityprovidermappers.keycloak.ogen.krateo.io orphan-
 
 # ---- The brokered sign-in: a browser's exchange, played with curl and one cookie jar. Query strings are never traced.
 CALLBACK=http://127.0.0.1:65500/callback
-pub2local() { echo "${1//$KC_PUBLIC_URL/$LOCAL}"; }
+pub2local() { local u=${1//$KC_PUBLIC_URL/$LOCAL}; echo "${u//$UPSTREAM_URL/$LOCAL}"; }
 trace_url() { echo "$1" | sed -E 's#\?.*##'; }
 drive() { # drive IDP USER PASSWORD -> RESULT=callback | loginerror | stuck ; LAST_PAGE_ERR
   local idp=$1 user=$2 pass_=$3 url method=GET logins=0 i code loc kind action jar hdr page body
   jar=$WK/jar-$user-$RANDOM; hdr=$WK/hdr; page=$WK/page.html; body=$WK/body
-  : > $jar; RESULT=stuck; LAST_PAGE_ERR=
+  : > $jar; RESULT=stuck; LAST_PAGE_ERR=; CODE=
   url="$LOCAL/realms/downstream/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&kc_idp_hint=$idp"
   for i in $(seq 1 25); do
     if [ "$method" = POST ]; then
@@ -156,7 +178,7 @@ drive() { # drive IDP USER PASSWORD -> RESULT=callback | loginerror | stuck ; LA
     case $code in
       30?)
         loc=$(grep -i '^location:' $hdr | head -1 | tr -d '\r' | sed -E 's/^[Ll]ocation: *//')
-        case "$loc" in "$CALLBACK"*) RESULT=callback; echo "  [$user/$idp] reached the application redirect"; return;; esac
+        case "$loc" in "$CALLBACK"*) RESULT=callback; CODE=$(echo "$loc" | sed -nE 's/.*[?&]code=([^&]*).*/\1/p'); echo "  [$user/$idp] reached the application redirect"; return;; esac
         case "$loc" in http*) ;; /*) loc="$LOCAL$loc";; esac
         url=$(pub2local "$loc"); method=GET;;
       200)
@@ -206,6 +228,130 @@ proto_arm() { # proto_arm PROTO IDP: the three users PROTO-a, PROTO-b, PROTO-non
 }
 proto_arm oidc upstream-oidc
 proto_arm saml upstream-saml
+
+# ---- user status: a disabled upstream user is refused; what happens to a downstream user whose upstream user is removed
+UKR=keycloakusers.keycloak.ogen.krateo.io
+up_id() { api_admin GET "/upstream/users?username=$1&exact=true" | jq -r '.[0].id // empty'; }
+up_field() { api_admin GET "/upstream/users?username=$1&exact=true" | jq -r ".[0].$2"; }
+up_groups() { api_admin GET "/upstream/users/$1/groups" | jq -c '[.[].path] | sort'; }
+until_ev() { local t=$1 s=$2 e=$3; for _ in $(seq 1 "$t"); do eval "$e" >/dev/null 2>&1 && return 0; sleep "$s"; done; return 1; }
+token_post() { # token_post FORM-ARGS...: HTTP status; the body goes to $WK/tok.json (never printed)
+  curl -sS -o $WK/tok.json -w '%{http_code}' -X POST "$LOCAL/realms/downstream/protocol/openid-connect/token" -d client_id=downstream-app "$@"
+}
+refresh() { jq -r .refresh_token $WK/tok.json > $WK/rt.txt; token_post -d grant_type=refresh_token --data-urlencode refresh_token@$WK/rt.txt; }
+user_doc() { # user_doc UPSTREAM-USER [GROUP]: the rendered KeycloakUser document, optionally with another group
+  python3 - "$R/20-upstream-users.yaml" "$1" "${2:-}" <<'PY'
+import sys, yaml
+f, name, grp = sys.argv[1:4]
+for d in yaml.safe_load_all(open(f)):
+    if d and d['spec']['username'] == name:
+        if grp: d['spec']['groups'] = [grp]
+        print(yaml.safe_dump(d, default_flow_style=False), end='')
+PY
+}
+status_arm() { # status_arm PROTO IDP
+  local p=$1 idp=$2 id before
+  step "$p: user status"
+  # a user created disabled
+  [ "$(up_field $p-off enabled)" = false ] && pass "status: $p-off is disabled upstream (created with enabled: false)" || fail "status: $p-off is not disabled upstream"
+  drive $idp $p-off "$(up_pw $p-off)"
+  [ "$RESULT" = loginerror ] && pass "status: $p: a disabled upstream user is refused through $idp ('$LAST_PAGE_ERR'); control: $p-a signed in through the same flow above" || fail "status: $p: disabled user ended RESULT=$RESULT"
+  [ -z "$(dn_id $p-off)" ] && pass "status: $p: the refused user has no downstream user" || fail "status: $p: downstream user $p-off exists"
+  # enabled is create-only: editing the CR does not enable it
+  kc -n $NS patch $UKR upstream-$p-off --type merge -p '{"spec":{"enabled":true}}' >/dev/null
+  sleep 90
+  echo "MEASURED status: $p-off after spec.enabled false->true on the CR and 90 s: upstream enabled=$(up_field $p-off enabled)"
+  [ "$(up_field $p-off enabled)" = false ] && echo "FINDING: KeycloakUser.enabled is create-only, so a user cannot be disabled or enabled through a CR edit (measured $p)" \
+    || echo "MEASURED status: $p: enabled followed the CR edit"
+  drive $idp $p-off "$(up_pw $p-off)"
+  [ "$RESULT" = loginerror ] && pass "status: $p: the user stays refused after the CR edit (create-only measured)" || echo "MEASURED status: $p: after the CR edit the sign-in ended RESULT=$RESULT"
+
+  # a user removed upstream after having signed in
+  drive $idp $p-leaver "$(up_pw $p-leaver)"
+  [ "$RESULT" = callback ] && pass "status: $p: control: $p-leaver signs in before it is removed" || { fail "status: $p: $p-leaver sign-in RESULT=$RESULT"; return; }
+  id=$(dn_id $p-leaver)
+  [ -n "$id" ] && pass "status: $p: downstream user $p-leaver exists" || { fail "status: $p: no downstream user $p-leaver"; return; }
+  code=$(token_post -d grant_type=authorization_code --data-urlencode code="$CODE" --data-urlencode redirect_uri=$CALLBACK)
+  [ "$code" = 200 ] && pass "status: $p: the application's code exchange gives the downstream user a token set" || fail "status: $p: code exchange HTTP $code"
+  echo "MEASURED status: $p: downstream sessions of $p-leaver before removal: $(api_admin GET /downstream/users/$id/sessions | jq length)"
+  [ "$(refresh)" = 200 ] && pass "status: $p: control: the refresh token works before the removal" || fail "status: $p: control: refresh failed before the removal"
+  kc -n $NS delete $UKR upstream-$p-leaver --timeout=180s >/dev/null 2>&1
+  [ -z "$(up_id $p-leaver)" ] && pass "status: $p: deleting the CR removed $p-leaver upstream" || fail "status: $p: $p-leaver is still upstream"
+  drive $idp $p-leaver "$(up_pw $p-leaver)"
+  [ "$RESULT" = loginerror ] && pass "status: $p: a user removed upstream is refused through $idp" || fail "status: $p: removed user RESULT=$RESULT"
+  echo "MEASURED status: $p: already-federated downstream user $p-leaver after the upstream user was removed: enabled=$(api_admin GET /downstream/users/$id | jq -r .enabled), still exists=$([ -n "$(dn_id $p-leaver)" ] && echo yes || echo no)"
+  echo "MEASURED status: $p: its downstream sessions: $(api_admin GET /downstream/users/$id/sessions | jq length); refresh grant with its existing refresh token: HTTP $(refresh)"
+  echo "MEASURED status: $p: control: refresh grant with a garbage token: HTTP $(echo garbage > $WK/rt.txt; token_post -d grant_type=refresh_token --data-urlencode refresh_token@$WK/rt.txt)"
+}
+status_arm oidc upstream-oidc
+status_arm saml upstream-saml
+
+# ---- attribute change propagates: syncMode FORCE moves the user from group A to group B at the next sign-in
+move_arm_saml() {
+  local u=saml-mover id uid
+  step "saml: the upstream team changes, the downstream group follows (identity provider and mappers are syncMode FORCE)"
+  [ "$(api_admin GET /downstream/identity-provider/instances/upstream-saml | jq -r .config.syncMode)" = FORCE ] && pass "move: the SAML provider holds syncMode FORCE" || fail "move: the SAML provider syncMode is not FORCE"
+  drive upstream-saml $u "$(up_pw $u)"; id=$(dn_id $u)
+  [ "$RESULT" = callback ] && [ "$(dn_groups $id)" = '["/downstream-a"]' ] && pass "move: saml: before the change $u is in downstream-a (control)" || { fail "move: saml: $u before: RESULT=$RESULT groups $(dn_groups $id)"; return; }
+  # groups are create-only on KeycloakUser and no chart kind manages memberships: the CR is deleted and declared again with team-b
+  kc -n $NS delete $UKR upstream-$u --timeout=180s >/dev/null 2>&1
+  user_doc $u /team-b | kc apply -f - >/dev/null
+  until_cmd 72 5 ready $UKR upstream-$u && pass "move: saml: $u declared again with group /team-b, Ready" || fail "move: saml: recreated CR not Ready"
+  uid=$(up_id $u)
+  [ "$(up_groups $uid)" = '["/team-b"]' ] && pass "move: saml: upstream membership is now exactly /team-b" || fail "move: saml: upstream groups $(up_groups $uid)"
+  [ "$(dn_groups $id)" = '["/downstream-a"]' ] && pass "move: saml: control: without a new sign-in the downstream membership has not moved" || fail "move: saml: downstream moved without a sign-in"
+  drive upstream-saml $u "$(up_pw $u)"
+  [ "$RESULT" = callback ] && pass "move: saml: $u signs in again" || { fail "move: saml: re-login RESULT=$RESULT ($LAST_PAGE_ERR)"; return; }
+  [ "$(dn_id $u)" = "$id" ] && pass "move: saml: the same downstream user (id unchanged)" || fail "move: saml: a different downstream user"
+  [ "$(dn_groups $id)" = '["/downstream-b"]' ] && pass "move: saml: after the sign-in $u is in downstream-b and no longer in downstream-a" || fail "move: saml: groups $(dn_groups $id)"
+  [ "$(dn_groups $(dn_id saml-a))" = '["/downstream-a"]' ] && pass "move: saml: control: saml-a, whose team did not change, is still in downstream-a" || fail "move: saml: saml-a moved"
+}
+move_arm_oidc() {
+  local u=oidc-mover id mid
+  step "oidc: the mapping rule changes, the downstream group follows at the next sign-in (FORCE)"
+  [ "$(api_admin GET /downstream/identity-provider/instances/upstream-oidc | jq -r .config.syncMode)" = FORCE ] && pass "move: the OIDC provider holds syncMode FORCE" || fail "move: the OIDC provider syncMode is not FORCE"
+  drive upstream-oidc $u "$(up_pw $u)"; id=$(dn_id $u)
+  [ "$RESULT" = callback ] && [ "$(dn_groups $id)" = '["/downstream-a"]' ] && pass "move: oidc: before the change $u is in downstream-a (control)" || { fail "move: oidc: $u before: RESULT=$RESULT groups $(dn_groups $id)"; return; }
+  # the OIDC link is keyed by the upstream user id, so deleting and re-declaring the upstream user would be a different identity:
+  # the change is made on the mapper CR instead (team-a now maps to downstream-b)
+  kc -n $NS patch keycloakidentityprovidermappers.keycloak.ogen.krateo.io upstream-oidc-team-a --type merge -p '{"spec":{"config":{"group":"/downstream-b"}}}' >/dev/null
+  mid=$(api_admin GET /downstream/identity-provider/instances/upstream-oidc/mappers | jq -r '.[] | select(.name=="team-a-to-group") | .id')
+  until_ev 36 5 '[ "$(api_admin GET /downstream/identity-provider/instances/upstream-oidc/mappers/$mid | jq -r .config.group)" = /downstream-b ]' \
+    && pass "move: oidc: the mapper CR update reached Keycloak (group /downstream-b)" || fail "move: oidc: mapper update not seen"
+  [ "$(dn_groups $id)" = '["/downstream-a"]' ] && [ "$(dn_groups $(dn_id oidc-a))" = '["/downstream-a"]' ] && pass "move: oidc: control: without a new sign-in nobody moved" || fail "move: oidc: membership moved without a sign-in"
+  drive upstream-oidc $u "$(up_pw $u)"
+  [ "$RESULT" = callback ] && pass "move: oidc: $u signs in again" || { fail "move: oidc: re-login RESULT=$RESULT ($LAST_PAGE_ERR)"; return; }
+  [ "$(dn_groups $id)" = '["/downstream-b"]' ] && pass "move: oidc: after the sign-in $u is in downstream-b and no longer in downstream-a" || fail "move: oidc: groups $(dn_groups $id)"
+  [ "$(dn_groups $(dn_id oidc-a))" = '["/downstream-a"]' ] && pass "move: oidc: control: oidc-a, who has not signed in again, is still in downstream-a" || fail "move: oidc: oidc-a moved"
+}
+move_arm_saml
+move_arm_oidc
+echo "FINDING: KeycloakUser.groups applies on create only and the chart has no group-membership kind, so an upstream user's team cannot be changed through a CR edit; the SAML arm deletes and re-declares the CR instead"
+
+# ---- group update and delete through the CR
+GR=keycloakgroups.keycloak.ogen.krateo.io
+step "group: update, rename and delete through the KeycloakGroup CR"
+gc_id=$(kc -n $NS get $GR downstream-group-c -o jsonpath='{.status.id}'); gd_id=$(kc -n $NS get $GR downstream-group-d -o jsonpath='{.status.id}')
+[ -n "$gc_id" ] && [ -n "$gd_id" ] && pass "group: both groups have an id in their status ($gc_id / $gd_id)" || { fail "group: no status.id"; gc_id=x; }
+gattr() { api_admin GET /downstream/groups/$1 | jq -cS ".attributes"; }
+[ "$(gattr $gc_id)" = '{"tier":["gold"]}' ] && pass "group: before the update downstream-c holds tier=gold" || fail "group: downstream-c attributes $(gattr $gc_id)"
+kc -n $NS patch $GR downstream-group-c --type merge -p '{"spec":{"attributes":{"tier":["silver"],"extra":["x"]}}}' >/dev/null
+until_ev 36 5 '[ "$(gattr $gc_id)" = "{\"extra\":[\"x\"],\"tier\":[\"silver\"]}" ]' \
+  && pass "group: the attribute update is read back: $(gattr $gc_id)" || fail "group: attribute update not read back: $(gattr $gc_id)"
+[ "$(gattr $gd_id)" = '{"tier":["bronze"]}' ] && pass "group: control: downstream-d is untouched by the update" || fail "group: control: downstream-d changed: $(gattr $gd_id)"
+kc -n $NS patch $GR downstream-group-c --type merge -p '{"spec":{"attributes":{"extra":null}}}' >/dev/null
+sleep 60
+echo "MEASURED group: attribute 'extra' removed from the CR, 60 s later Keycloak holds: $(gattr $gc_id)"
+[ "$(gattr $gc_id | jq -r 'has("extra")')" = true ] && echo "FINDING: KeycloakGroup.attributes is merged with what Keycloak holds (partialFields), so removing a key from the CR does not remove it from the group"
+kc -n $NS patch $GR downstream-group-c --type merge -p '{"spec":{"name":"downstream-c2"}}' >/dev/null
+sleep 60
+echo "MEASURED group: after spec.name downstream-c -> downstream-c2: name of id $gc_id = $(api_admin GET /downstream/groups/$gc_id | jq -r '.name // "gone"'); groups named downstream-c*: $(api_admin GET '/downstream/groups?search=downstream-c' | jq -c '[.[].name]')"
+if [ "$(api_admin GET /downstream/groups/$gc_id | jq -r .name)" = downstream-c2 ]; then pass "group: rename is applied in place (same id, new name)"; else echo "FINDING: KeycloakGroup rename (spec.name) is not applied in place; see the MEASURED line"; fi
+cur_id=$(kc -n $NS get $GR downstream-group-c -o jsonpath='{.status.id}')
+kc -n $NS delete $GR downstream-group-c --timeout=180s >/dev/null 2>&1
+[ "$(api_admin GET /downstream/groups/$cur_id -o /dev/null -w '%{http_code}')" = 404 ] && pass "group: deleting the CR removed the group (404 for its id)" || fail "group: the group is still in Keycloak"
+[ "$(gattr $gd_id)" = '{"tier":["bronze"]}' ] && [ "$(api_admin GET /downstream/groups/$gd_id | jq -r .name)" = downstream-d ] && pass "group: control: downstream-d still exists, unchanged, after the delete" || fail "group: control: downstream-d affected"
+
 
 echo; echo "SUMMARY fails=$FAILS"
 exit $FAILS

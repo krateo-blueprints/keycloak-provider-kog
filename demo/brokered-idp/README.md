@@ -19,3 +19,19 @@ and the user passwords. The SAML provider needs the upstream realm's signing cer
 
 `ci/run.sh` is the CI proof (workflow `brokered-idp`): it installs the chart on kind, applies the manifests, and plays a browser's
 brokered sign-in with curl per protocol, then reads the admin API (read-only) for the federated identity link and group membership.
+
+## What else the run measures
+
+- **Separate host name**: the upstream realm sets `attributes.frontendUrl` to a second in-cluster Service of the same Keycloak. Its
+  `.well-known` issuer and SAML descriptor endpoints must use that host while the downstream realm keeps the default one, and both
+  brokered sign-ins still pass through one cookie jar.
+- **User status**: a user created disabled is refused over both protocols. `KeycloakUser.enabled` is create-only, so the run measures
+  that editing it on the CR changes nothing. For a user removed upstream after signing in, it prints what the already-federated
+  downstream user does (still enabled, sessions, whether its refresh token still works).
+- **Propagation**: with `syncMode: FORCE` on the providers and mappers, a changed team moves the downstream user from one group to
+  the other at the next sign-in and only then. The SAML arm deletes and re-declares the upstream user (group membership is create-only
+  on the CR); the OIDC arm changes the mapper CR, because the OIDC link is keyed by the upstream user id.
+- **Groups**: a `KeycloakGroup` attribute update is read back through the admin API, a rename is attempted, and deleting the CR removes
+  the group while the other group is untouched.
+
+`MEASURED` lines are facts recorded for the report, `FINDING` lines are limits of the chart, and neither counts as a failure.
