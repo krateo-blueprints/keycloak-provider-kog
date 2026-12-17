@@ -79,6 +79,10 @@ step "second host name for the same Keycloak: Service upstream-idp"
 kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",kind:"Service",metadata:{name:"upstream-idp"},spec:{selector:.spec.selector,ports:[{port:8080,targetPort:.spec.ports[0].targetPort}]}}' | kc apply -f - >/dev/null \
   && pass "hostname: Service upstream-idp created (same pods as keycloak-service)" || { fail "hostname: Service upstream-idp"; exit 1; }
 
+kc -n keycloak-system get svc,endpoints upstream-idp keycloak-service -o wide
+kc -n keycloak-system run dnscheck --image=busybox:1.36 --restart=Never --command -- sh -c 'for h in keycloak-service upstream-idp upstream-idp.keycloak-system.svc.cluster.local; do echo "== $h"; nslookup $h 2>&1 | tail -3; wget -qO- -T 5 http://$h:8080/realms/master/.well-known/openid-configuration 2>&1 | head -c 60; echo; done' >/dev/null 2>&1
+sleep 20; kc -n keycloak-system logs dnscheck 2>&1 | tail -20
+
 step "upstream realm: realm, groups, clients, users"
 apply_kinds $R/10-upstream.yaml KeycloakRealm; all_ready $R/10-upstream.yaml KeycloakRealm || exit 1
 apply_kinds $R/10-upstream.yaml KeycloakGroup KeycloakClient; all_ready $R/10-upstream.yaml KeycloakGroup KeycloakClient || exit 1
@@ -240,7 +244,7 @@ token_post() { # token_post FORM-ARGS...: HTTP status; the body goes to $WK/tok.
   curl -sS -o $WK/tok.json -w '%{http_code}' -X POST "$LOCAL/realms/downstream/protocol/openid-connect/token" -d client_id=downstream-app "$@"
 }
 refresh() { # HTTP status of a refresh grant with the refresh token of $WK/tok.json; on a refusal the error name (never a token) goes to stderr
-  local c; jq -r .refresh_token $WK/tok.json > $WK/rt.txt
+  local c; jq -j .refresh_token $WK/tok.json > $WK/rt.txt  # -j: no trailing newline, which curl would send as part of the token
   c=$(token_post -d grant_type=refresh_token --data-urlencode refresh_token@$WK/rt.txt)
   [ "$c" = 200 ] || echo "  refresh refused: $(jq -c '{error, error_description}' $WK/tok.json)" >&2
   echo "$c"
@@ -333,6 +337,33 @@ move_arm_oidc() {
 }
 move_arm_saml
 move_arm_oidc
+# ---- measured: a SAML provider given only a metadata descriptor URL, instead of a pinned signing certificate
+step "saml: metadataDescriptorUrl instead of signingCertificate (measured, no sign-in)"
+kc apply -f - >/dev/null <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-saml-meta
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: downstream
+  alias: upstream-saml-meta
+  providerId: saml
+  enabled: true
+  config:
+    metadataDescriptorUrl: $UPSTREAM_URL/realms/upstream/protocol/saml/descriptor
+    validateSignature: "true"
+YAML
+sleep 60
+echo "MEASURED metadata: CR Ready=$(kc -n $NS get keycloakidentityproviders.keycloak.ogen.krateo.io downstream-upstream-saml-meta -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'), message: $(kc -n $NS get keycloakidentityproviders.keycloak.ogen.krateo.io downstream-upstream-saml-meta -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')"
+echo "MEASURED metadata: config keys Keycloak holds for it: $(api_admin GET /downstream/identity-provider/instances/upstream-saml-meta | jq -c '(.config // {}) | keys')"
+api_admin GET /downstream/identity-provider/instances/upstream-saml-meta | jq -e '.config.signingCertificate != null and .config.singleSignOnServiceUrl != null' >/dev/null \
+  && echo "MEASURED metadata: Keycloak derived signingCertificate and singleSignOnServiceUrl from the descriptor URL" \
+  || echo "MEASURED metadata: Keycloak did NOT derive signingCertificate/singleSignOnServiceUrl from metadataDescriptorUrl on create"
+kc -n $NS delete keycloakidentityproviders.keycloak.ogen.krateo.io downstream-upstream-saml-meta --wait=false >/dev/null 2>&1
 echo "FINDING: KeycloakUser.groups applies on create only and the chart has no group-membership kind, so an upstream user's team cannot be changed through a CR edit; the SAML arm deletes and re-declares the CR instead"
 
 # ---- group update and delete through the CR
