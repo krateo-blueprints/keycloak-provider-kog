@@ -24,6 +24,8 @@ ROOT=$(cd "$DEMO/../.." && pwd)
 NAME=kc-brokered-idp
 KOG_KINDS="realm client user group identityprovider idpmapper"
 CLEANUP_HOOK=collect
+# Debug logging of the SAML broker and protocol classes, to see why a back-channel logout is accepted or dropped (CI cluster only).
+KC_LOG_LEVEL="INFO,org.keycloak.broker.saml:debug,org.keycloak.protocol.saml:debug"
 collect() {
   kc -n $NS get restdefinition,$(echo "$CRDS" | tr '\n' ',' | sed 's/,$//') -o yaml 2>&1 | sed -E 's/(password|secret|signingCertificate)[^ ]*: .*/\1: [redacted]/I' > "$OUT/crs.yaml"
   for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-controller$'); do
@@ -73,7 +75,7 @@ step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
 for p in oidc saml; do for t in a b none off leaver mover rev-out rev-del rev-dis; do secret pw-$p-$t "$(gen)"; done; done
-for u in saml-bad oidc-idle oidc-keep; do secret pw-$u "$(gen)"; done
+for u in saml-bad oidc-idle oidc-keep saml-rev-soap; do secret pw-$u "$(gen)"; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
 step "second host name for the same Keycloak: Service upstream-idp"
@@ -410,10 +412,10 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   id=$(dn_id $u); uid=$(up_id $u); export TOKF=$WK/tok-$u.json
   hc=$(token_post -d grant_type=authorization_code --data-urlencode code="$CODE" --data-urlencode redirect_uri=$CALLBACK)
   [ "$hc" = 200 ] && [ "$(refresh)" = 200 ] && pass "revoke: $p/$sc: control: the downstream token set works before the action" || { fail "revoke: $p/$sc: tokens before: $hc"; return; }
-  s0=$(dn_sessions $id)
+  s0=$(dn_sessions $id); T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   echo "MEASURED revoke: $p/$sc: before the action: downstream sessions $s0, upstream sessions $(up_sessions $uid)"
   case $sc in
-    out) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
+    out|soap) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
     dis) echo "  admin disable of the upstream user (test only; enabled is create-only on the CR): HTTP $(api_admin PUT /upstream/users/$uid -d "$(api_admin GET /upstream/users/$uid | jq -c '.enabled=false')" -o /dev/null -w '%{http_code}')";;
     del) kc -n $NS delete $UKR upstream-$u --timeout=180s >/dev/null 2>&1; echo "  upstream user deleted through its CR";;
   esac
@@ -421,10 +423,19 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   until_ev 12 5 '[ "$(dn_sessions $id)" = 0 ]' >/dev/null 2>&1
   s1=$(dn_sessions $id); r=$(refresh)
   echo "MEASURED revoke: $p/$sc: 60 s after the action: downstream sessions $s0 -> $s1, downstream user enabled=$(api_admin GET /downstream/users/$id | jq -r .enabled), refresh HTTP $r"
+  if [ "$p" = saml ]; then
+    echo "  Keycloak log since $T0 on the SAML logout path (debug), text only:"
+    kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'logout|SessionIndex|brokerSession|backchannel|SAMLEndpoint|SamlProtocol|signature' | grep -viE 'GET /admin|token' | sed -E 's/^[0-9: ,-]+//' | cut -c1-300 | sort | uniq -c | sort -rn | head -25
+  fi
   if [ "$s1" = 0 ] && [ "$r" = 400 ]; then echo "VERDICT revoke: $p/$sc: WORKS (downstream session ended, refresh refused)"; else echo "VERDICT revoke: $p/$sc: DOES NOT WORK (downstream sessions $s1, refresh $r)"; fi
   unset TOKF
 }
 for sc in out del dis; do rev_arm oidc upstream-oidc $sc; rev_arm saml upstream-saml $sc; done
+# the SOAP single logout service Keycloak looks for first (client attribute saml_single_logout_service_url_soap), declared through the CR
+kc -n $NS patch keycloakclients.keycloak.ogen.krateo.io upstream-broker-saml --type merge -p "{\"spec\":{\"attributes\":{\"saml_single_logout_service_url_soap\":\"$KC_URL/realms/downstream/broker/upstream-saml/endpoint\"}}}" >/dev/null
+until_ev 36 5 '[ -n "$(api_admin GET "/upstream/clients?clientId=$KC_PUBLIC_URL/realms/downstream" | jq -r ".[0].attributes.saml_single_logout_service_url_soap // empty")" ]' \
+  && pass "soap: the SOAP single logout service URL declared on the SAML client CR reached Keycloak" || fail "soap: attribute not seen"
+rev_arm saml upstream-saml soap
 
 # ---- group update and delete through the CR
 GR=keycloakgroups.keycloak.ogen.krateo.io

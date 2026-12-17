@@ -5,7 +5,7 @@
 #   NAME=kc-something OASGEN_VERSION=1.15.0 KOG_KINDS="realm client user" . tests/lib/kind-stack.sh; stack_up
 #
 # Inputs   NAME (kind cluster name), OASGEN_VERSION, KOG_KINDS (the restDefinitions keys to enable; every other one is switched
-#          off from the keys of the chart being installed), optional KC_CHART_VERSION, OUT, ROOT, NS, CLEANUP_HOOK (a function
+#          off from the keys of the chart being installed), optional KC_CHART_VERSION, KC_LOG_LEVEL, OUT, ROOT, NS, CLEANUP_HOOK (a function
 #          called by the exit trap before the cluster is deleted, to collect extra logs).
 # Provides kc, hm, now, step, pass, fail, FAILS, waitfor, until_cmd, ready, gen, secret, api_admin, admin_token, LOCAL, KC_URL,
 #          KC_PUBLIC_URL and the port-forward to Keycloak. Stock oasgen-provider: no snowplow or authn, so only the kinds that are
@@ -146,7 +146,9 @@ YAML
   kc -n keycloak-system rollout status deploy/keycloak-postgres --timeout=300s >/dev/null && pass "postgres" || { fail "postgres"; exit 1; }
   hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
   kc -n keycloak-system rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "keycloak operator Ready" || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
-  hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
+  # KC_LOG_LEVEL (optional): a Keycloak log-level option value, e.g. "INFO,org.keycloak.broker.saml:debug", set through the chart's additionalOptions
+  if [ -n "${KC_LOG_LEVEL:-}" ]; then printf 'keycloak:\n  additionalOptions:\n    - name: log-level\n      value: "%s"\n' "$KC_LOG_LEVEL" > $WK/kc-extra.yaml; fi
+  hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system ${KC_LOG_LEVEL:+-f $WK/kc-extra.yaml} \
     --set keycloak.hostname=$KC_PUBLIC_URL --set keycloak.ingress.enabled=false \
     --set db.provider=external --set db.host=keycloak-postgres --set db.secret.create=false --set db.secret.name=keycloak-db > $WK/kc.log 2>&1 \
     && pass "keycloak chart $KCCHARTV" || { fail "keycloak chart"; tail -20 $WK/kc.log; exit 1; }
