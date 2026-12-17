@@ -11,6 +11,27 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-17 — 0.23.0: KeycloakUserGroupMembership
+
+**Why.** `KeycloakUser.groups` applies only when the user is created (Keycloak's user update ignores it), so a user created without a group, or whose
+membership has to change later, had no declarative way to join or leave one. The `groups` descriptions already promised "group-membership resources".
+
+**What.** `KeycloakUserGroupMembership`, one user in one group, keyed `(realm, username, group)`; `restDefinitions.usergroupmembership.{enabled,kind}`, on by default.
+Delegated to three Snowplow RESTActions like `KeycloakClientOptionalClientScope` (the chain resolves the user by username, the group with one `group-by-path` call, and reads the user's groups).
+No get verb. Create and update are the same idempotent `PUT /users/{id}/groups/{groupId}`; delete is the `DELETE` plus a re-read that holds the finalizer until the user has left.
+The group is addressed by **path**, not name, because a name is unique only among the groups of one parent.
+
+**Decisions.**
+- `username` and `group` are **immutable** (CEL `self == oldSelf`): with no get verb nothing could find and remove the old membership, so an edit would only add the new one.
+- The observe is **never "absent"** (`notFoundExpr: 'false'`, `upToDateExpr: .status.member`). The first design used `found` as the absent flag and the CI run showed that
+  rest-dynamic-controller then writes no status at all, so a missing group could not be named in `status.reason`. Same choice as `KeycloakClientFlowBinding`.
+- A membership removed by hand is **re-joined** by the next reconcile: measured in CI at 53 to 85 s (75 s in the last two runs, one per oasgen-provider version).
+- The namespace allowlist policy covers the new kind with no wiring (it matches the whole `resourceGroup`); asserted in helm-unittest and in the e2e (refused in an unlisted namespace, accepted in the release namespace).
+
+**Proof.** helm-unittest, `tests/delegation` (the exact jq programs on fixtures, with negative controls), and the `user-group-membership` workflow on kind with a real Keycloak at
+oasgen-provider 1.11.0 and 1.15.0: join, leave (the user and both groups survive), re-join, the measured drift, a missing group named then converging, immutability, admission.
+Not covered: a subgroup path (the chart's `KeycloakGroup` creates top-level groups only); the path encoding of a subgroup is proven offline.
+
 ## 2026-12-16 — namespace allowlist admission policy (admission.*)
 
 **Why.** A KOG resource names its `<Kind>Configuration` through `spec.configurationRef`, in any namespace, and rest-dynamic-controller reads it
