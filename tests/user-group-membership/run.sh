@@ -326,8 +326,12 @@ joined() { in_group ugm-user /ugm-team-a; }
 until_cmd 72 5 joined && pass "JOIN: ugm-user is in /ugm-team-a ($(( $(date +%s) - T0 )) s after the CR was applied): $(held ugm-user)" || fail "JOIN: ugm-user is not in /ugm-team-a within 6 min: $(held ugm-user)"
 in_group ugm-user /ugm-team-b && fail "JOIN (negative control): ugm-user is in /ugm-team-b although only A was declared" || pass "JOIN (negative control): ugm-user is NOT in /ugm-team-b: $(held ugm-user)"
 [ "$(held ugm-user)" = '["/ugm-team-a"]' ] && pass "the user holds exactly [/ugm-team-a]" || fail "the user holds $(held ugm-user)"
+# The status is written by the observe, which runs after the update that joined: right after the join it still holds the pre-join member=false
+# while Ready is already True (oasgen#1282, the update sets Available first). So status.member is polled, and Ready is read after it.
+SM0=$(date +%s)
+member_true() { [ "$(cr_json ugm-in-a | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 member_true && pass "status.member=true ($(( $(date +%s) - SM0 )) s after the join was seen in Keycloak), status.reason='$(reason_of ugm-in-a)'" || fail "status.member did not become true: $(cr_json ugm-in-a | jq -c .status)"
 until_cmd 72 5 ready $KM ugm-in-a && pass "the membership CR is Ready" || { fail "ugm-in-a not Ready"; cr_json ugm-in-a | jq -c .status; }
-[ "$(cr_json ugm-in-a | jq -r '.status.member')" = true ] && pass "status.member=true, status.reason='$(reason_of ugm-in-a)'" || fail "status.member is not true: $(cr_json ugm-in-a | jq -c .status)"
 [ -z "$(reason_of ugm-in-a)" ] && pass "status.reason is empty for a membership that holds" || fail "status.reason: $(reason_of ugm-in-a)"
 echo "ids in status: userId=$(cr_json ugm-in-a | jq -r '.status.userId') groupId=$(cr_json ugm-in-a | jq -r '.status.groupId')"
 [ "$(cr_json ugm-in-a | jq -r '.status.userId')" = "$(uid_of ugm-user)" ] && [ "$(cr_json ugm-in-a | jq -r '.status.groupId')" = "$(gid_of ugm-team-a)" ] \
