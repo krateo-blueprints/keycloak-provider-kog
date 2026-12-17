@@ -15,7 +15,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: A
+  lastName: "A"
   email: oidc-a@example.invalid
   groups:
     - /team-a
@@ -40,7 +40,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: B
+  lastName: "B"
   email: oidc-b@example.invalid
   groups:
     - /team-b
@@ -65,7 +65,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: None
+  lastName: "None"
   email: oidc-none@example.invalid
   credentials:
     - type: password
@@ -88,7 +88,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: A
+  lastName: "A"
   email: saml-a@example.invalid
   groups:
     - /team-a
@@ -113,7 +113,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: B
+  lastName: "B"
   email: saml-b@example.invalid
   groups:
     - /team-b
@@ -138,7 +138,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: None
+  lastName: "None"
   email: saml-none@example.invalid
   credentials:
     - type: password
@@ -161,7 +161,7 @@ spec:
   enabled: false
   emailVerified: true
   firstName: User
-  lastName: Off
+  lastName: "Off"
   email: oidc-off@example.invalid
   credentials:
     - type: password
@@ -184,7 +184,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: Leaver
+  lastName: "Leaver"
   email: oidc-leaver@example.invalid
   groups:
     - /team-a
@@ -209,7 +209,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: Mover
+  lastName: "Mover"
   email: oidc-mover@example.invalid
   groups:
     - /team-a
@@ -234,7 +234,7 @@ spec:
   enabled: false
   emailVerified: true
   firstName: User
-  lastName: Off
+  lastName: "Off"
   email: saml-off@example.invalid
   credentials:
     - type: password
@@ -257,7 +257,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: Leaver
+  lastName: "Leaver"
   email: saml-leaver@example.invalid
   groups:
     - /team-a
@@ -282,7 +282,7 @@ spec:
   enabled: true
   emailVerified: true
   firstName: User
-  lastName: Mover
+  lastName: "Mover"
   email: saml-mover@example.invalid
   groups:
     - /team-a
