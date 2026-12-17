@@ -241,6 +241,9 @@ top_count() { api GET "/groups?max=1000&briefRepresentation=true" | jq 'length';
 gevents() { api GET "/admin-events?resourceTypes=GROUP&max=1000" | jq -c '[.[] | .operationType] | group_by(.) | map({(.[0]): length}) | add // {}'; }
 gev() { gevents | jq -r ".$1 // 0"; }
 cr_json() { kc -n $NS get $KG "$1" -o json; }
+# Ready alone is not "created": after a delegated update rest-dynamic-controller sets Available BEFORE the next observe (oasgen#1282), so a child whose
+# parent did not exist yet can read Ready for a moment. The observe's own status.found=true is the proof the group exists.
+gready() { ready $KG "$1" && [ "$(kc -n $NS get $KG "$1" -o jsonpath='{.status.found}' 2>/dev/null)" = true ]; }
 cr_gone() { [ -z "$(kc -n $NS get $KG "$1" -o name 2>/dev/null)" ]; }
 sid() { cr_json "$1" | jq -r '.status.id // ""'; }
 reason_of() { cr_json "$1" | jq -r '.status.reason // ""'; }
@@ -358,7 +361,7 @@ EV_AFTER=$(gevents)
 echo "AFTER ids: legacy-a=$(gid_path /legacy-a) legacy-b=$(gid_path /legacy-b) legacy-c=$(gid_path /legacy-c) top-level groups=$(top_count) admin events=$EV_AFTER"
 [ "$(gid_path /legacy-a)" = "$LA" ] && [ "$(gid_path /legacy-b)" = "$LB" ] && [ "$(gid_path /legacy-c)" = "$LC" ] && pass "UPGRADE: the Keycloak id of each existing group is unchanged ($LA $LB $LC)" || fail "UPGRADE: an id changed: $(gid_path /legacy-a) $(gid_path /legacy-b) $(gid_path /legacy-c)"
 [ "$(sid legacy-a)" = "$LA" ] && [ "$(sid legacy-b)" = "$LB" ] && [ "$(sid legacy-c)" = "$LC" ] && pass "UPGRADE: status.id of each CR is still its Keycloak id (the new observe found the group the old controller made)" || fail "UPGRADE: status.id moved: $(sid legacy-a) $(sid legacy-b) $(sid legacy-c)"
-for g in legacy-a legacy-b legacy-c; do until_cmd 36 5 ready $KG $g && pass "UPGRADE: $g is Ready after the upgrade" || fail "UPGRADE: $g not Ready"; done
+for g in legacy-a legacy-b legacy-c; do until_cmd 36 5 gready $g && pass "UPGRADE: $g is Ready after the upgrade" || fail "UPGRADE: $g not Ready"; done
 [ "$(top_count)" = "$T_BEFORE" ] && pass "UPGRADE: the realm holds the same number of top-level groups ($T_BEFORE): no duplicate" || fail "UPGRADE: top-level group count $T_BEFORE -> $(top_count)"
 [ "$EV_AFTER" = "$EV_BEFORE" ] && pass "UPGRADE: no group CREATE, UPDATE or DELETE reached Keycloak between the old controller's last write and now: before $EV_BEFORE, after $EV_AFTER" || fail "UPGRADE: Keycloak saw group writes during the upgrade: before $EV_BEFORE, after $EV_AFTER"
 [ "$(gev DELETE)" = 0 ] && pass "UPGRADE: zero group DELETE events: nothing was deleted and recreated" || fail "UPGRADE: a group was deleted: $EV_AFTER"
@@ -375,7 +378,7 @@ until_cmd 72 5 tier_pt && pass "UPGRADE: an attribute edit of an existing group 
 
 step "U3. children under an EXISTING group from the old chart"
 group_cr legacy-a-kid kid /legacy-a gold | kc apply -f - >/dev/null
-until_cmd 24 5 ready $KG legacy-a-kid && pass "U3: the child /legacy-a/kid is Ready" || {
+until_cmd 24 5 gready legacy-a-kid && pass "U3: the child /legacy-a/kid is Ready" || {
   fail "legacy-a-kid not Ready"; cr_json legacy-a-kid | jq -c .status
   echo "DIAG what Keycloak answers for the lookups the observe makes:"
   for pth in legacy-a legacy-a/kid nope/kid; do echo "DIAG GET group-by-path/$pth -> HTTP $(api GET "/group-by-path/$pth" -o /dev/null -w '%{http_code}')"; done
@@ -394,10 +397,10 @@ until_cmd 120 5 cr_gone legacy-a-kid && [ -z "$(gid_path /legacy-a/kid)" ] && pa
 step "A. the same leaf name under two parents coexists: /org-a/dev and /org-b/dev (and a top-level dev)"
 group_cr org-a org-a "" gold | kc apply -f - >/dev/null
 group_cr org-b org-b "" silver | kc apply -f - >/dev/null
-for g in org-a org-b; do until_cmd 72 5 ready $KG $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
+for g in org-a org-b; do until_cmd 72 5 gready $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
 group_cr org-a-dev dev /org-a gold | kc apply -f - >/dev/null
 group_cr org-b-dev dev /org-b silver | kc apply -f - >/dev/null
-for g in org-a-dev org-b-dev; do until_cmd 72 5 ready $KG $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
+for g in org-a-dev org-b-dev; do until_cmd 72 5 gready $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
 OA=$(gid_path /org-a); OB=$(gid_path /org-b); OAD=$(gid_path /org-a/dev); OBD=$(gid_path /org-b/dev)
 echo "ids: /org-a=$OA /org-b=$OB /org-a/dev=$OAD /org-b/dev=$OBD"
 [ -n "$OAD" ] && [ -n "$OBD" ] && [ "$OAD" != "$OBD" ] && pass "COEXIST: /org-a/dev and /org-b/dev are two groups with distinct ids" || fail "COEXIST: ids $OAD $OBD"
@@ -409,7 +412,7 @@ echo "ids: /org-a=$OA /org-b=$OB /org-a/dev=$OAD /org-b/dev=$OBD"
 [ "$(gattr /org-a/dev tier)" = '["gold"]' ] && [ "$(gattr /org-b/dev tier)" = '["silver"]' ] && pass "COEXIST: each dev holds its own attribute (gold / silver)" || fail "dev attributes $(gattr /org-a/dev tier) $(gattr /org-b/dev tier)"
 # the collision a name-only findby would have: a top-level dev is a THIRD group and must not be bound to a child CR, nor re-bind them
 group_cr dev-top dev | kc apply -f - >/dev/null
-until_cmd 72 5 ready $KG dev-top && pass "a top-level dev CR is Ready" || fail "dev-top not Ready"
+until_cmd 72 5 gready dev-top && pass "a top-level dev CR is Ready" || fail "dev-top not Ready"
 DT=$(gid_path /dev)
 [ -n "$DT" ] && [ "$DT" != "$OAD" ] && [ "$DT" != "$OBD" ] && pass "COLLISION: the top-level dev is a third group ($DT), distinct from /org-a/dev and /org-b/dev" || fail "COLLISION: top-level dev id $DT"
 [ "$(sid dev-top)" = "$DT" ] && [ "$(sid org-a-dev)" = "$OAD" ] && [ "$(sid org-b-dev)" = "$OBD" ] && pass "COLLISION: after the top-level dev exists, no CR changed its id (dev-top=$DT, org-a-dev=$OAD, org-b-dev=$OBD)" || fail "COLLISION: ids moved"
@@ -423,7 +426,7 @@ until_cmd 72 5 tier_a2 && pass "UPDATE: the attribute edit of /org-a/dev applied
 [ "$(gid_path /org-a/dev)" = "$OAD" ] && pass "UPDATE: same id after the update" || fail "UPDATE: id changed"
 group_cr org-a-team team /org-a | kc apply -f - >/dev/null
 group_cr org-a-team-sub sub /org-a/team | kc apply -f - >/dev/null
-for g in org-a-team org-a-team-sub; do until_cmd 72 5 ready $KG $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
+for g in org-a-team org-a-team-sub; do until_cmd 72 5 gready $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; cr_json $g | jq -c .status; }; done
 [ -n "$(gid_path /org-a/team/sub)" ] && pass "DEEP: /org-a/team/sub exists (three levels)" || fail "DEEP: /org-a/team/sub missing"
 [ "$(kids_of /org-a/team)" = '["/org-a/team/sub"]' ] && pass "DEEP: its parent /org-a/team holds exactly it" || fail "DEEP: children of /org-a/team: $(kids_of /org-a/team)"
 [ "$(kids_of /org-a | jq -c 'sort')" = '["/org-a/dev","/org-a/team"]' ] && pass "DEEP: /org-a holds exactly dev and team, not sub (one level only)" || fail "DEEP: children of /org-a: $(kids_of /org-a)"
@@ -468,7 +471,7 @@ samples=""; for i in 1 2 3 4 5 6; do samples="$samples $(kc -n $NS get $KG late-
 echo "late-child Ready samples:$samples"
 echo "$samples" | grep -q False && pass "WAIT: the child is not Ready in at least one of 6 samples" || fail "WAIT: late-child was never seen not Ready:$samples"
 group_cr late-parent late-parent | kc apply -f - >/dev/null
-late_ok() { [ -n "$(gid_path /late-parent/kid)" ] && ready $KG late-child && [ -z "$(reason_of late-child)" ]; }
+late_ok() { [ -n "$(gid_path /late-parent/kid)" ] && gready late-child && [ -z "$(reason_of late-child)" ]; }
 until_cmd 120 5 late_ok && pass "WAIT: once the parent exists the child is created under it and is Ready, reason cleared" || { fail "WAIT: late-child did not converge"; cr_json late-child | jq -c .status; }
 [ -z "$(gid_path /kid)" ] && pass "WAIT (negative control): still no top-level kid" || fail "WAIT: a top-level kid exists"
 
@@ -499,7 +502,7 @@ sleep 45
 org_b_named() { reason_of org-b | grep -q "/org-b/dev"; }
 until_cmd 60 5 org_b_named && pass "GUARD 1: status.reason of the Terminating parent names the child: $(reason_of org-b)" || fail "GUARD 1: status.reason does not name /org-b/dev: '$(reason_of org-b)'"
 echo "MEASURED parent conditions while waiting: $(kc -n $NS get $KG org-b -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason}:{.message} | {end}' | cut -c1-600)"
-ready $KG org-b-dev && pass "GUARD 1: the child CR is untouched and Ready" || fail "GUARD 1: the child CR is not Ready"
+gready org-b-dev && pass "GUARD 1: the child CR is untouched and Ready" || fail "GUARD 1: the child CR is not Ready"
 kc -n $NS delete $KG org-b-dev --wait=false >/dev/null
 until_cmd 120 5 cr_gone org-b-dev && [ -z "$(gid_path /org-b/dev)" ] && pass "GUARD 1: the child CR is gone and /org-b/dev is deleted from Keycloak (a leaf deletes at once)" || fail "GUARD 1: the child delete"
 T0=$(date +%s)
@@ -511,7 +514,7 @@ until_cmd $((BOUND/5)) 5 cr_gone org-b; RC=$?
 step "G. delete guard, order 2: the CHILD is deleted first, then the parent: both go, promptly"
 group_cr ord-parent ord-parent | kc apply -f - >/dev/null
 group_cr ord-child child /ord-parent | kc apply -f - >/dev/null
-until_cmd 72 5 ready $KG ord-parent && until_cmd 72 5 ready $KG ord-child && pass "ord-parent and ord-child Ready" || fail "ord-* not Ready"
+until_cmd 72 5 gready ord-parent && until_cmd 72 5 gready ord-child && pass "ord-parent and ord-child Ready" || fail "ord-* not Ready"
 OP=$(gid_path /ord-parent); OC=$(gid_path /ord-parent/child)
 [ -n "$OP" ] && [ -n "$OC" ] && pass "both exist in Keycloak" || fail "ord groups missing"
 kc -n $NS delete $KG ord-child --wait=false >/dev/null
@@ -553,7 +556,7 @@ spec:
   realmRoles:
     - offline_access
 YAML
-until_cmd 72 5 ready $KG roles-probe && pass "a group that declares realmRoles is Ready" || fail "roles-probe not Ready"
+until_cmd 72 5 gready roles-probe && pass "a group that declares realmRoles is Ready" || fail "roles-probe not Ready"
 echo "MEASURED realmRoles held by Keycloak for a group created with realmRoles [offline_access]: $(api GET "/group-by-path/roles-probe" | jq -c '.realmRoles')"
 sleep 60
 RP1=$(gev UPDATE); sleep 90; RP2=$(gev UPDATE)
