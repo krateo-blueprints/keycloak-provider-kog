@@ -325,11 +325,13 @@ move_arm_oidc() {
   drive upstream-oidc $u "$(up_pw $u)"; id=$(dn_id $u)
   [ "$RESULT" = callback ] && [ "$(dn_groups $id)" = '["/downstream-a"]' ] && pass "move: oidc: before the change $u is in downstream-a (control)" || { fail "move: oidc: $u before: RESULT=$RESULT groups $(dn_groups $id)"; return; }
   # the OIDC link is keyed by the upstream user id, so deleting and re-declaring the upstream user would be a different identity:
-  # the change is made on the mapper CR instead (team-a now maps to downstream-b)
-  kc -n $NS patch keycloakidentityprovidermappers.keycloak.ogen.krateo.io upstream-oidc-team-a --type merge -p '{"spec":{"config":{"group":"/downstream-b"}}}' >/dev/null
-  mid=$(api_admin GET /downstream/identity-provider/instances/upstream-oidc/mappers | jq -r '.[] | select(.name=="team-a-to-group") | .id')
-  until_ev 36 5 '[ "$(api_admin GET /downstream/identity-provider/instances/upstream-oidc/mappers/$mid | jq -r .config.group)" = /downstream-b ]' \
-    && pass "move: oidc: the mapper CR update reached Keycloak (group /downstream-b)" || fail "move: oidc: mapper update not seen"
+  # the rule is changed on the mapper CRs instead. A mapper only manages the group it names, so the two rules are swapped: the
+  # claim team-a now selects downstream-b, and downstream-a is selected by a claim nobody carries.
+  kc -n $NS patch keycloakidentityprovidermappers.keycloak.ogen.krateo.io upstream-oidc-team-a --type merge -p '{"spec":{"config":{"claims":"[{\"key\":\"groups\",\"value\":\"team-x\"}]"}}}' >/dev/null
+  kc -n $NS patch keycloakidentityprovidermappers.keycloak.ogen.krateo.io upstream-oidc-team-b --type merge -p '{"spec":{"config":{"claims":"[{\"key\":\"groups\",\"value\":\"team-a\"}]"}}}' >/dev/null
+  mapper_claims() { api_admin GET /downstream/identity-provider/instances/upstream-oidc/mappers | jq -r --arg n "$1" '.[] | select(.name==$n) | .config.claims'; }
+  until_ev 36 5 '[ "$(mapper_claims team-a-to-group)" = "[{\"key\":\"groups\",\"value\":\"team-x\"}]" ] && [ "$(mapper_claims team-b-to-group)" = "[{\"key\":\"groups\",\"value\":\"team-a\"}]" ]' \
+    && pass "move: oidc: the mapper CR updates reached Keycloak (claim team-a now selects downstream-b)" || fail "move: oidc: mapper updates not seen"
   [ "$(dn_groups $id)" = '["/downstream-a"]' ] && [ "$(dn_groups $(dn_id oidc-a))" = '["/downstream-a"]' ] && pass "move: oidc: control: without a new sign-in nobody moved" || fail "move: oidc: membership moved without a sign-in"
   drive upstream-oidc $u "$(up_pw $u)"
   [ "$RESULT" = callback ] && pass "move: oidc: $u signs in again" || { fail "move: oidc: re-login RESULT=$RESULT ($LAST_PAGE_ERR)"; return; }
