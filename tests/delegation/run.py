@@ -1060,9 +1060,13 @@ def gx(group="/team-a", username="Member-E2E", **stages):
     return d
 
 
-check("grp path: leading slash dropped, every segment url-encoded, the separator kept",
-      jq(unwrap(GO["grp"]["path"]), gx(group="/team a/ops")) == "/admin/realms/master/group-by-path/team%20a/ops"
+check("grp path: leading slash dropped, the whole path ONE url-encoded segment (a nested separator is %2F, never a literal slash: snowplow refuses a literal one)",
+      jq(unwrap(GO["grp"]["path"]), gx(group="/team a/ops")) == "/admin/realms/master/group-by-path/team%20a%2Fops"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/org-a/dev")) == "/admin/realms/master/group-by-path/org-a%2Fdev"
       and jq(unwrap(GO["grp"]["path"]), gx(group="/team-a")) == "/admin/realms/master/group-by-path/team-a")
+check("grp path: after the prefix, the interpolated part holds no literal slash, for every stage and every nesting depth",
+      all("/" not in jq(unwrap(GS["grp"]["path"]), gx(group=g_))[len("/admin/realms/master/group-by-path/"):]
+          for GS in (GO, GA, GD) for g_ in ("/a", "/a/b", "/a/b/c d")))
 check("the user is matched case-insensitively (Keycloak stores lower case)",
       jq(GO["memberof"]["dependsOn"]["iterator"], gx(user=GF["user"])) == [{"realm": "master", "uid": "u-x"}])
 check("an unknown user resolves memberof to nothing",
