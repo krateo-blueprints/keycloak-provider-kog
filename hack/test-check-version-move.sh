@@ -303,5 +303,36 @@ rc=$(run "$work/l.out" "$work/l.err" "${COMMON[@]}" --rd-poll-seconds 1 --rd-set
 check "verify exits 1 (got $rc)" $([ "$rc" = 1 ] && echo 0 || echo 1)
 check "check 3 has a FAIL verdict" $(grep -q '^FAIL          RestDefinition keycloak-config-kog-user did not settle' "$work/l.out" && echo 0 || echo 1)
 
+# ---- (m) the target chart DELEGATES a kind that the snapshot's chart addressed by a status identifier (get verb): the id is still compared
+echo "case (m): a kind that became delegated (no get verb in the render) keeps its identifier comparison"
+delegate() { # delegate DIR: the rendered KeycloakUser RestDefinition now has an observeApiRef and a create verb only
+  python3 - "$1/render.yaml" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("""    kind: KeycloakUser
+    verbsDescription:
+      - action: findby
+      - action: get
+        requestFieldMapping:
+          - inCustomResource: status.id
+""", """    kind: KeycloakUser
+    observeApiRef:
+      name: x
+    verbsDescription:
+      - action: create
+""")
+open(p, "w").write(s)
+PY
+}
+mkfx "$work/fx/m1" "$OLDID1"; delegate "$work/fx/m1"; FX="$work/fx/m1"
+grep -q observeApiRef "$FX/render.yaml"; check "fixture: the render now delegates KeycloakUser" $?
+rc=$(run "$work/m1.out" "$work/m1.err" "${COMMON[@]}" --verify "$work/a.json" --require demo/user-a)
+check "unchanged id: verify does not FAIL on identifier (got $rc)" $([ "$rc" != 1 ] && echo 0 || echo 1)
+check "unchanged id: demo/user-a is OK" $(grep -q 'REQUIRED  KeycloakUser demo/user-a: OK' "$work/m1.out" && echo 0 || echo 1)
+mkfx "$work/fx/m2" "$NEWID"; delegate "$work/fx/m2"; FX="$work/fx/m2"
+rc=$(run "$work/m2.out" "$work/m2.err" "${COMMON[@]}" --verify "$work/a.json" --require demo/user-a)
+check "NEGATIVE control, a changed id is still caught after the kind became delegated (got $rc)" $([ "$rc" = 1 ] && grep -q 'IDCHANGED KeycloakUser demo/user-a' "$work/m2.out" && echo 0 || echo 1)
+
 echo
 if [ "$fails" -eq 0 ]; then echo "test-check-version-move: all cases passed"; else echo "test-check-version-move: $fails assertion(s) failed"; exit 1; fi

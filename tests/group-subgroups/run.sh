@@ -375,7 +375,13 @@ until_cmd 72 5 tier_pt && pass "UPGRADE: an attribute edit of an existing group 
 
 step "U3. children under an EXISTING group from the old chart"
 group_cr legacy-a-kid kid /legacy-a gold | kc apply -f - >/dev/null
-until_cmd 72 5 ready $KG legacy-a-kid && pass "U3: the child /legacy-a/kid is Ready" || { fail "legacy-a-kid not Ready"; cr_json legacy-a-kid | jq -c .status; }
+until_cmd 24 5 ready $KG legacy-a-kid && pass "U3: the child /legacy-a/kid is Ready" || {
+  fail "legacy-a-kid not Ready"; cr_json legacy-a-kid | jq -c .status
+  echo "DIAG what Keycloak answers for the lookups the observe makes:"
+  for pth in legacy-a legacy-a/kid nope/kid; do echo "DIAG GET group-by-path/$pth -> HTTP $(api GET "/group-by-path/$pth" -o /dev/null -w '%{http_code}')"; done
+  echo "DIAG body of a missing nested path: $(api GET "/group-by-path/legacy-a/kid" | cut -c1-300)"
+  echo "DIAG snowplow log tail:"; kc -n $NS logs deploy/snowplow --tail=80 2>&1 | grep -i -E "group|error|fail|jq" | cut -c1-500 | tail -30
+  exit 1; }
 [ -n "$(gid_path /legacy-a/kid)" ] && pass "U3: /legacy-a/kid exists in Keycloak under the old group" || fail "U3: /legacy-a/kid missing"
 [ "$(kids_of /legacy-a)" = '["/legacy-a/kid"]' ] && pass "U3: the old group's children are exactly [/legacy-a/kid]" || fail "U3: children of /legacy-a: $(kids_of /legacy-a)"
 [ "$(gid_path /legacy-a)" = "$LA" ] && pass "U3: adding a child did not change the parent's id" || fail "U3: parent id changed"
