@@ -12,6 +12,9 @@ spec:
   realm: downstream
   enabled: true
   displayName: Downstream realm
+  # The upstream host of this scenario is served over plain http; Keycloak refuses http provider URLs in a realm that requires SSL
+  # ("The url [authorization_url] requires secure connections").
+  sslRequired: none
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakGroup
