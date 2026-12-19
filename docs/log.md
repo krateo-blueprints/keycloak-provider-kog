@@ -11,6 +11,12 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — Keycloak 26.8.3 proven; SAML single logout without `singleLogoutServiceUrl`
+
+**What.** Every e2e workflow has a Keycloak 26.8.3 leg (blueprint charts 0.10.0: operator 26.8.3, Krateo server image 26.8.3-0.1.3, selected by `KC_CHART_VERSION`; the default leg stays on 0.4.2 / 26.6.3). The remember-me measurement is identical on both (A and B refused at t+20s, C at t+900s).
+
+**Finding.** `demo/brokered-idp` control arm `slo0` (right Destination, no `singleLogoutServiceUrl` on the downstream provider) fails on 26.6.3 (the logout is undone) and works on 26.8.3: Keycloak 26.8.0 (commit 715cb9c3ed, #53242) skips the `LogoutResponse` instead (`IdP '...' has no Single Logout Service URL; skipping LogoutResponse`). The run now gates the control on the server version, so `singleLogoutServiceUrl` is required below 26.8.0 and recommended from it. The operator 26.8 also needs the chart's `keycloaksamlclients` CRD and RBAC (chart 0.4.2 predates it: operator crash loop), shipped in 0.10.0.
+
 ## 2026-12-19 — brokered identity provider: what ends a downstream session
 
 **What.** `demo/brokered-idp` (workflow `brokered-idp`) proves with CRs only an upstream realm brokered into a downstream realm over OIDC and SAML, with a wrong-certificate control, and measures what an upstream logout, disable or delete does to a downstream session on Keycloak 26.6.3.
