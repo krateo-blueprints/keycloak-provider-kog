@@ -173,7 +173,7 @@ spec:
 YAML
 kc -n keycloak-system rollout status deploy/keycloak-postgres --timeout=300s >/dev/null && pass "postgres" || { fail "postgres"; exit 1; }
 # The chart's startupProbe failureThreshold (3) is tight for a small node; watchNamespaces defaults to krateo-system.
-hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
+hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 ${KC_VERSION:+--set image.tag=$KC_VERSION --set keycloakImage=quay.io/keycloak/keycloak:$KC_VERSION} > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
 KCIMG=$(hm show values ./keycloak-operator-$KCCHARTV.tgz | grep -E '^keycloakImage:' | awk '{print $2}')
 echo "Keycloak default image of chart keycloak-operator $KCCHARTV: $KCIMG" | tee -a $OUT/versions.txt
 OPDEP=deploy/keycloak-operator
@@ -184,7 +184,7 @@ hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
   && pass "keycloak chart $KCCHARTV" || { fail "keycloak chart"; tail -20 $WK/kc.log; exit 1; }
 waitfor 240 kc -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready" || { fail "Keycloak not Ready"; kc -n keycloak-system get pods,keycloak; exit 1; }
 kc -n keycloak-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' | tee -a $OUT/versions.txt
-
+if [ -n "${KC_VERSION:-}" ]; then kc -n keycloak-system get pods -o json | jq -e --arg v "quay.io/keycloak/keycloak:$KC_VERSION" '[.items[].status.containerStatuses[]?.image]|index($v)' >/dev/null && pass "Keycloak server runs $KC_VERSION" || { fail "Keycloak server is not $KC_VERSION"; exit 1; }; fi
 step "authn $AUTHNV, snowplow $SNOWV, oasgen-provider $OASGENV"
 openssl genrsa 2048 2>/dev/null | kc -n krateo-system create secret generic authn-jwt-signing-key --from-file=private.pem=/dev/stdin >/dev/null
 hm install authn-crds ./authn-crds-$AUTHNV.tgz -n krateo-system --wait > $WK/a1.log 2>&1 && pass "authn-crds" || { fail "authn-crds"; tail $WK/a1.log; exit 1; }

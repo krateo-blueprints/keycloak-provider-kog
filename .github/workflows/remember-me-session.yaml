@@ -15,9 +15,16 @@ permissions:
 
 jobs:
   measure:
-    name: remember-me session (oasgen 1.11.0)
+    name: remember-me session (oasgen 1.11.0)${{ matrix.keycloak && format(', Keycloak {0}', matrix.keycloak) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - oasgen: "1.11.0"
+          - oasgen: "1.11.0"
+            keycloak: "26.8.3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -32,7 +39,9 @@ jobs:
 
       - name: Measure
         env:
-          OASGEN_VERSION: "1.11.0"
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          # Empty = the keycloak-operator chart's default image (26.6.3 with chart 0.4.2).
+          KC_VERSION: ${{ matrix.keycloak }}
           OUT: ${{ runner.temp }}/out
         run: tests/realm-password-policy/remember-me.sh 2>&1 | tee "$RUNNER_TEMP/measure.log"; exit "${PIPESTATUS[0]}"
 
@@ -40,7 +49,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### remember-me session"
+            echo "### remember-me session, Keycloak ${{ matrix.keycloak || 'chart default' }}"
             echo '```'
             grep -hE '^(PASS|FAIL) |^MEASURED|^\[[ABC]\]|^SUMMARY' "$RUNNER_TEMP/measure.log" 2>/dev/null || echo "no log"
             echo '```'
@@ -49,6 +58,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: remember-me-session
+          name: remember-me-session${{ matrix.keycloak && format('-kc{0}', matrix.keycloak) || '' }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn

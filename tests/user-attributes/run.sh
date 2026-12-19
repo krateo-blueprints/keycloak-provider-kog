@@ -174,7 +174,7 @@ spec:
     - port: 5432
 YAML
 kc -n keycloak-system rollout status deploy/keycloak-postgres --timeout=300s >/dev/null && pass "postgres" || { fail "postgres"; exit 1; }
-hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
+hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 ${KC_VERSION:+--set image.tag=$KC_VERSION --set keycloakImage=quay.io/keycloak/keycloak:$KC_VERSION} > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
 kc -n keycloak-system rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "keycloak operator Ready" || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
 hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
   --set keycloak.hostname=$KC_PUBLIC_URL --set keycloak.ingress.enabled=false \
@@ -182,7 +182,7 @@ hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
   && pass "keycloak chart $KCCHARTV" || { fail "keycloak chart"; tail -20 $WK/kc.log; exit 1; }
 waitfor 240 kc -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready" || { fail "Keycloak not Ready"; kc -n keycloak-system get pods,keycloak; exit 1; }
 kc -n keycloak-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' | tee -a $OUT/versions.txt
-
+if [ -n "${KC_VERSION:-}" ]; then kc -n keycloak-system get pods -o json | jq -e --arg v "quay.io/keycloak/keycloak:$KC_VERSION" '[.items[].status.containerStatuses[]?.image]|index($v)' >/dev/null && pass "Keycloak server runs $KC_VERSION" || { fail "Keycloak server is not $KC_VERSION"; exit 1; }; fi
 step "oasgen-provider $OASGENV (stock: no snowplow or authn is needed by the user kind)"
 hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n $NS --wait > $WK/o1.log 2>&1 && pass "oasgen-provider-crds" || { fail "oasgen crds"; tail $WK/o1.log; exit 1; }
 hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n $NS --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
