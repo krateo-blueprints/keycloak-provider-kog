@@ -89,6 +89,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 | `KeycloakUserRealmRoleMapping` | delegated — see below | `(realm, username)` |
+| `KeycloakUserGroupMembership` | delegated — see below (0.23.0) | `(realm, username, group)` |
 
 `KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` in any namespace declares
 `authenticationFlowBindingOverrides.<type>` for the same realm and `clientId`, the binding is not bound, writes nothing and its
@@ -240,6 +241,48 @@ spec:
   shows `Synced=False` with the status. They are still sent when another declared role is missing, so the roles that exist are granted.
 - **Delete** removes every managed direct mapping (honouring `krateo.io/deletion-policy`: `orphan` leaves them), then re-reads the
   user's mappings and holds the finalizer until none is left. The user itself is never touched.
+
+Same deployment requirements as `KeycloakServiceAccountRoleMapping` (Snowplow + authn wired into the rest-dynamic-controller
+deployment, the Endpoint Secret, and the controller identity the chart renders).
+
+## KeycloakUserGroupMembership — the delegated contract
+
+The membership of **one** user (`username`, in `realm`) in **one** group (`group`, its path). `KeycloakUser.spec.groups` applies only when the user
+is created (Keycloak's user update ignores it), so this kind adds and removes a membership after the user exists. Keycloak addresses both only by
+UUID, so the verbs are delegated to Snowplow `RESTAction`s (`rd-usergroupmembership.yaml` + `restactions-usergroupmembership.yaml`) that
+resolve the user by username and the group by path. The shape is that of `KeycloakClientOptionalClientScope`: no `get` verb, and a delete that
+verifies its own outcome.
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUserGroupMembership
+metadata:
+  name: jane-platform
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: master
+  username: jane
+  group: /platform
+```
+
+- **Identifiers:** `realm`, `username`, `group`. The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
+- **`group` is a path, not a name.** A group name is unique only among the groups of one parent, so a realm may hold several groups with the same
+  name; the path (`/platform`, `/platform/admins`) is unique. It must be a full path: a leading slash, non-empty segments separated by single slashes, no trailing slash, no `.` or `..` segment, at most 1024 characters (enforced at admission by the CRD schema: `^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$`). The RESTActions resolve it with one `GET /group-by-path/<path>`, spliced with snowplow's `segments()` (each `/`-separated piece escaped as one segment; snowplow refuses a plain value holding a slash, literal or `%2F`, as `InvalidPath`). `segments()` appears only on that GET; the `PUT` and `DELETE` of the membership use the resolved ids. Needs snowplow 1.12.66 or later.
+- **Create joins, delete leaves.** `PUT` and `DELETE /users/{id}/groups/{groupId}` are both idempotent. Deleting the CR removes only this membership
+  (honouring `krateo.io/deletion-policy`: `orphan` leaves it), then re-reads the user's groups and holds the finalizer until the group is gone from
+  them. The user and the group are never touched, and the user's other memberships are never read for convergence nor changed.
+- **Drift is re-joined.** The observe reports `status.member=false` when the user is not in the group, which `upToDateExpr` reads as drift and answers with the update (the same idempotent `PUT` as the
+  create). A membership removed by hand is therefore restored by the next reconcile with no change to the CR: measured in CI (`user-group-membership`, oasgen-provider 1.11.0 and 1.15.0, several runs of the scenario), the user was back in the group 53 to 85 seconds after the removal (75 s in the last two runs, one per version), within the controller's own resync interval and with no edit to the CR.
+- **`username` and `group` are immutable** (CEL `self == oldSelf` in the CRD, so a change is refused at admission, `realm` is create-only like the other delegated kinds).
+  A change could not be a move: the resource has no get verb to find the old membership with, so an edit would join the new target and leave the old
+  membership in place with nothing to remove it. To move a user, delete the CR and create another.
+- **A user or a group that does not exist yet is waited for**, not an error: the CR is not Ready, the join is a no-op, `status.reason` names what is missing
+  (`user not found in realm <realm>: <username>` or `group not found in realm <realm>: <path>`), and it converges once it exists.
+- **Status fields:** `member`, `userId`, `groupId`, `reason`.
+- **Bounds.** The membership test reads all the groups of the user in one call (`GET /users/{id}/groups`), without paging.
+- **Namespace allowlist.** The `admission` ValidatingAdmissionPolicy matches the whole `resourceGroup`, so this kind is covered with no further wiring.
 
 Same deployment requirements as `KeycloakServiceAccountRoleMapping` (Snowplow + authn wired into the rest-dynamic-controller
 deployment, the Endpoint Secret, and the controller identity the chart renders).

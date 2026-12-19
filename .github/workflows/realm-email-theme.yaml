@@ -2,7 +2,7 @@ name: realm-email-theme
 
 # Proves on a throwaway kind cluster with a real Keycloak that KeycloakRealm.emailTheme is created, updated and
 # drift-repaired like loginTheme, and left alone when the CR omits it: see tests/realm-email-theme/run.sh.
-# oasgen-provider / rest-dynamic-controller 1.11.0 (the version demo runs) and 1.15.0.
+# oasgen-provider / rest-dynamic-controller 1.11.0 (the version demo runs), 1.15.0 and 1.16.0.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
 on:
   workflow_dispatch:
@@ -16,6 +16,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Every non-PR run (push to main, schedule, dispatch) gets its own group keyed on run_id, so it
+# never queues behind or cancels another run: a shared group would let a third quick push cancel the pending one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   prove:
     name: oasgen ${{ matrix.oasgen }}
@@ -24,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        oasgen: ["1.11.0", "1.15.0"]
+        oasgen: ["1.11.0", "1.15.0", "1.16.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

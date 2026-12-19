@@ -1,0 +1,534 @@
+#!/usr/bin/env bash
+# CI proof of KeycloakUserGroupMembership on a throwaway kind cluster with a real Keycloak and the FULL delegation stack
+# (snowplow + authn wired into the rest-dynamic-controller, as the delegated kinds need):
+#
+#   OASGEN_VERSION=1.15.0 tests/user-group-membership/run.sh
+#   OASGEN_VERSION=1.16.0 STAMP_EXPECT=fixed tests/user-group-membership/run.sh   # the first release with the oasgen#1282 fix
+#
+# The users and the groups are created through the chart's own KeycloakUser and KeycloakGroup kinds; the Keycloak admin API is used here
+# to READ state (and, once, in the drift section, to remove a membership by hand as the injected drift). Acceptance, each a PASS/FAIL line,
+# each assertion with a positive and a negative control:
+#   a. join        a membership CR for (user, group A) puts the user in A and not in B; the user held no group before
+#   b. status      status.member is true; the CR is Ready
+#   c. leave       deleting the CR removes the user from A; the user, group A and group B still exist
+#   d. re-join     creating the CR again joins again
+#   e. drift       the membership is removed by hand (admin API, test only): whether KOG restores it and in how many seconds is MEASURED and printed
+#   f. waiting     a membership for a group that does not exist is not Ready, names the group in status.reason, joins nothing; once the group exists it converges
+#   g. immutable   changing spec.group or spec.username is refused at admission (positive control: changing nothing else is accepted)
+#   h. admission   the namespace allowlist policy of this chart refuses the new kind in an unlisted namespace (the kind is covered with no further wiring)
+#   i. referent    deleting the CR after its user, or its group, is already gone releases the finalizer
+#   j. nested      a nested group path (/parent/child): join, leave (the finalizer is released), a same-leaf-name negative control under another parent
+#   k. schema      a malformed spec.group (empty piece, "..", no leading slash, empty) is refused by the CRD at admission, with accepted controls
+#   Strict Ready   Ready is sampled through the create, the nested join and the missing-group case. With STAMP_EXPECT=fixed (oasgen >= 1.16.0, oasgen#1282 fixed)
+#                  NO sample may be Ready=True while status.member is not true; otherwise such a sample is a labelled KNOWN-FAIL (oasgen#1282), not a failure.
+# Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
+set -uo pipefail
+OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+NAME=kc-user-group-membership
+OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
+WK=$(mktemp -d); KCFG=$(mktemp)
+export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
+kc() { kubectl --kubeconfig "$KCFG" "$@"; }
+hm() { helm --kubeconfig "$KCFG" "$@"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo; echo "== $(date -u +%H:%M:%SZ) $* =="; }
+FAILS=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
+KC_PUBLIC_URL=https://keycloak.example.com
+KC_URL=http://keycloak-service.keycloak-system.svc.cluster.local:8080
+AUTHN_URL=http://authn.krateo-system.svc.cluster.local:8082
+LOCAL=http://127.0.0.1:18080
+NS=krateo-system
+REALM=master
+PF_PID=
+KU=keycloakuser.keycloak.ogen.krateo.io
+KM=keycloakusergroupmembership.keycloak.ogen.krateo.io
+KG=keycloakgroup.keycloak.ogen.krateo.io
+cleanup() {
+  rc=$?
+  echo "== cleanup rc=$rc $(now)"
+  [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
+  if [ -s "$KCFG" ]; then
+    kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
+    kc -n $NS get restdefinition,$KU,$KG,$KM -o yaml 2>&1 | sed -E 's/(password|secret)[^ ]*: .*/\1: [redacted]/I' > "$OUT/crs.yaml"
+    for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-(user|group|usergroupmembership)-controller$'); do
+      kc -n $NS logs "$d" --tail=-1 > "$OUT/log-$(basename "$d").txt" 2>&1
+    done
+    kc -n $NS logs deploy/oasgen-provider --tail=300 > "$OUT/oasgen.log" 2>&1
+    kc -n $NS logs deploy/snowplow --tail=300 > "$OUT/snowplow.log" 2>&1
+    kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -100 > "$OUT/events.txt"
+  fi
+  kind delete cluster --name $NAME --kubeconfig "$KCFG" 2>&1 | tail -2
+  df -h / | tail -1
+  rm -f "$KCFG"
+}
+trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+
+step "kind cluster (oasgen $OASGENV, authn $AUTHNV, snowplow $SNOWV)"
+echo "start $(now) load: $(uptime); kind $(kind version); helm $(helm version --short)"
+kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
+kind create cluster --name $NAME --kubeconfig "$KCFG" --wait 180s || exit 1
+[ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
+
+step "pull charts"
+mkdir -p $WK/pull && cd $WK/pull
+: > $OUT/versions.txt
+pull() { hm pull "$1" --version "$2" > $WK/pull.log 2>&1 || { fail "pull $1"; cat $WK/pull.log; exit 1; }; echo "$1 $2 $(grep -i '^Digest' $WK/pull.log)" | tee -a $OUT/versions.txt; }
+P=oci://ghcr.io/krateo-platformops/charts
+pull $P/oasgen-provider-crds $OASGENV; pull $P/oasgen-provider $OASGENV
+pull $P/authn-crds $AUTHNV; pull $P/authn $AUTHNV
+pull $P/snowplow-crds $SNOWV; pull $P/snowplow $SNOWV
+pull oci://ghcr.io/krateo-blueprints/charts/keycloak-operator $KCCHARTV
+pull oci://ghcr.io/krateo-blueprints/charts/keycloak $KCCHARTV
+pull oci://ghcr.io/external-secrets/charts/external-secrets 2.15.0
+# The chart of this checkout, packaged from a COPY so the CHART_VERSION placeholder is stamped without touching the tree.
+KOGV=0.0.0-ci
+cp -R "$ROOT/helm/keycloak-config-kog" $WK/kog-src
+sed -i.bak "s/CHART_VERSION/$KOGV/g" $WK/kog-src/Chart.yaml && rm -f $WK/kog-src/Chart.yaml.bak
+hm package $WK/kog-src -d $WK/pull > /dev/null && echo "keycloak-config-kog $KOGV (this checkout $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null))" | tee -a $OUT/versions.txt
+
+step "namespaces, ESO"
+kc create ns krateo-system >/dev/null; kc create ns keycloak-system >/dev/null
+hm install external-secrets ./external-secrets-2.15.0.tgz -n external-secrets --create-namespace --set installCRDs=true --wait --timeout 8m > $WK/eso.log 2>&1 \
+  && pass "external-secrets 2.15.0" || { fail "ESO"; tail -20 $WK/eso.log; exit 1; }
+
+step "Postgres + Keycloak $KCCHARTV (operator + keycloak charts)"
+# credentials are generated and piped straight into Secrets: never echoed, never held by this shell
+openssl rand -hex 16 | tr -d '\n' | kc -n keycloak-system create secret generic keycloak-db --from-literal=username=keycloak --from-file=password=/dev/stdin >/dev/null
+kc -n keycloak-system apply -f - >/dev/null <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak-postgres
+spec:
+  selector:
+    matchLabels:
+      app: keycloak-postgres
+  template:
+    metadata:
+      labels:
+        app: keycloak-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - name: POSTGRES_USER
+              value: keycloak
+            - name: POSTGRES_DB
+              value: keycloak
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-db
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-postgres
+spec:
+  selector:
+    app: keycloak-postgres
+  ports:
+    - port: 5432
+YAML
+kc -n keycloak-system rollout status deploy/keycloak-postgres --timeout=300s >/dev/null && pass "postgres" || { fail "postgres"; exit 1; }
+# The chart's startupProbe failureThreshold (3) is tight for a small node; watchNamespaces defaults to krateo-system.
+hm install keycloak-operator ./keycloak-operator-$KCCHARTV.tgz -n keycloak-system --set watchNamespaces=keycloak-system --set startupProbe.failureThreshold=60 > $WK/kcop.log 2>&1 && pass "keycloak-operator chart" || { fail "kc operator"; tail $WK/kcop.log; exit 1; }
+KCIMG=$(hm show values ./keycloak-operator-$KCCHARTV.tgz | grep -E '^keycloakImage:' | awk '{print $2}')
+echo "Keycloak default image of chart keycloak-operator $KCCHARTV: $KCIMG" | tee -a $OUT/versions.txt
+OPDEP=deploy/keycloak-operator
+kc -n keycloak-system rollout status $OPDEP --timeout=600s >/dev/null && pass "keycloak operator Ready" || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
+hm install keycloak ./keycloak-$KCCHARTV.tgz -n keycloak-system \
+  --set keycloak.hostname=$KC_PUBLIC_URL --set keycloak.ingress.enabled=false \
+  --set db.provider=external --set db.host=keycloak-postgres --set db.secret.create=false --set db.secret.name=keycloak-db > $WK/kc.log 2>&1 \
+  && pass "keycloak chart $KCCHARTV" || { fail "keycloak chart"; tail -20 $WK/kc.log; exit 1; }
+waitfor 240 kc -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready" || { fail "Keycloak not Ready"; kc -n keycloak-system get pods,keycloak; exit 1; }
+kc -n keycloak-system get pods -o json | jq -r '.items[]|.metadata.name as $n|.status.containerStatuses[]?|[$n,.image,.imageID]|@tsv' | tee -a $OUT/versions.txt
+
+step "authn $AUTHNV, snowplow $SNOWV, oasgen-provider $OASGENV"
+openssl genrsa 2048 2>/dev/null | kc -n krateo-system create secret generic authn-jwt-signing-key --from-file=private.pem=/dev/stdin >/dev/null
+hm install authn-crds ./authn-crds-$AUTHNV.tgz -n krateo-system --wait > $WK/a1.log 2>&1 && pass "authn-crds" || { fail "authn-crds"; tail $WK/a1.log; exit 1; }
+hm install authn ./authn-$AUTHNV.tgz -n krateo-system > $WK/a2.log 2>&1 && pass "authn chart" || { fail "authn chart"; tail $WK/a2.log; exit 1; }
+kc -n krateo-system patch deploy authn --type json -p '[{"op":"add","path":"/spec/template/spec/containers/0/livenessProbe/initialDelaySeconds","value":90}]' >/dev/null 2>&1 || echo "(authn liveness patch n/a)"
+kc -n krateo-system rollout status deploy/authn --timeout=600s >/dev/null && pass "authn Ready" || { fail "authn not Ready"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/authn --tail=40; exit 1; }
+hm install snowplow-crds ./snowplow-crds-$SNOWV.tgz -n krateo-system --wait > $WK/s1.log 2>&1 && pass "snowplow-crds" || { fail "snowplow-crds"; tail $WK/s1.log; exit 1; }
+hm install snowplow ./snowplow-$SNOWV.tgz -n krateo-system --set service.type=ClusterIP \
+  --set resources.limits.cpu=2 --set resources.limits.memory=2Gi --set resources.requests.cpu=1 --set resources.requests.memory=512Mi > $WK/s2.log 2>&1 \
+  && pass "snowplow chart" || { fail "snowplow chart"; tail $WK/s2.log; exit 1; }
+kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && pass "snowplow Ready" || { fail "snowplow not Ready"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/snowplow --tail=40; exit 1; }
+cat > $WK/oasgen-values.yaml <<YAML
+rdc:
+  env:
+    URL_SNOWPLOW: http://snowplow.krateo-system.svc.cluster.local:8081
+    URL_AUTHN: $AUTHN_URL
+  volumes:
+    - name: authn-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: authn
+              expirationSeconds: 3600
+              path: token
+  volumeMounts:
+    - name: authn-token
+      mountPath: /var/run/secrets/krateo.io/serviceaccount
+      readOnly: true
+YAML
+hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n krateo-system --wait > $WK/o1.log 2>&1 && pass "oasgen-provider-crds" || { fail "oasgen crds"; tail $WK/o1.log; exit 1; }
+hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n krateo-system -f $WK/oasgen-values.yaml --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
+
+step "keycloak-config-kog $KOGV (the user, group and usergroupmembership kinds only)"
+only_kinds() { hm show values "$1" | python3 -c "
+import sys, yaml
+v = yaml.safe_load(sys.stdin)
+print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k not in ('user', 'group', 'usergroupmembership')))"; }
+hm install keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n $NS $(only_kinds ./keycloak-config-kog-$KOGV.tgz) \
+  --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k1.log 2>&1 \
+  && pass "keycloak-config-kog $KOGV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
+waitfor 120 kc -n $NS get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n $NS get externalsecret,secretstore; exit 1; }
+waitfor 180 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n $NS get restdefinitions; exit 1; }
+kc -n $NS get restdefinitions -o json | jq -r '.items[] | .metadata.name as $n | (.status.conditions // [])[] | select(.type == "StatusFieldsResolved") | "\($n) StatusFieldsResolved=\(.status)"'
+kc -n $NS get restdefinitions -o json | jq -e '[.items[] | (.status.conditions // [])[] | select(.type == "StatusFieldsResolved" and .status != "True")] | length == 0' >/dev/null \
+  && pass "no RestDefinition has StatusFieldsResolved=False" || fail "a RestDefinition has unresolved status fields"
+waitfor 60 kc get crd keycloakusers.keycloak.ogen.krateo.io keycloakgroups.keycloak.ogen.krateo.io keycloakusergroupmemberships.keycloak.ogen.krateo.io && pass "KeycloakUser, KeycloakGroup and KeycloakUserGroupMembership CRDs served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
+waitfor 60 kc -n $NS wait --for=condition=Ready pods --all --timeout=5s || kc -n $NS get pods
+
+step "port-forward to Keycloak for the out-of-band admin API"
+kc -n keycloak-system port-forward svc/keycloak-service 18080:8080 > $WK/pf.log 2>&1 & PF_PID=$!
+waitfor 24 curl -fsS "$LOCAL/realms/master/.well-known/openid-configuration" && pass "port-forward serves Keycloak" || { fail "port-forward"; cat $WK/pf.log; exit 1; }
+# The admin token is minted per call from the blueprint's bootstrap service account (60 s lifespan); never printed.
+admin_token() {
+  local id sec
+  id=$(kc -n keycloak-system get secret keycloak-bootstrap-service -o jsonpath='{.data.client-id}' | base64 -d)
+  sec=$(kc -n keycloak-system get secret keycloak-bootstrap-service -o jsonpath='{.data.client-secret}' | base64 -d)
+  curl -fsS "$LOCAL/realms/master/protocol/openid-connect/token" -d grant_type=client_credentials \
+    --data-urlencode "client_id=$id" --data-urlencode "client_secret=$sec" | jq -r .access_token
+}
+[ -n "$(admin_token)" ] && pass "admin token minted from the bootstrap service account" || { fail "no admin token"; exit 1; }
+api() { # api METHOD PATH [curl args]
+  local m=$1 p=$2; shift 2
+  curl -sS -X "$m" -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' "$LOCAL/admin/realms/$REALM$p" "$@"
+}
+uid_of() { api GET "/users?username=$1&exact=true" | jq -r '.[0].id // empty'; }
+kc_field() { api GET "/users?username=$1&exact=true" | jq -r ".[0].$2"; }
+req_actions() { api GET "/users/$(uid_of "$1")" | jq -c '.requiredActions | sort'; }
+# Groups of a user as sorted paths, read from the admin API (read only).
+held() { api GET "/users/$(uid_of "$1")/groups" | jq -c '[.[].path] | sort'; }
+gid_of() { api GET "/groups?search=$1&exact=true" | jq -r '[.[] | select(.name == "'"$1"'")][0].id // empty'; }
+until_cmd() { # until_cmd TRIES SLEEP CMD...: a poll, success on the first zero exit
+  local t=$1 s=$2; shift 2
+  for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep "$s"; done
+  return 1
+}
+ready() { [ "$(kc -n $NS get "$1" "$2" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
+gen() { openssl rand -hex 16 | tr -d '\n'; }
+secret() { # secret NAME VALUE: the value goes in through stdin, never an argument or a log
+  printf %s "$2" | kc -n $NS create secret generic "$1" --from-file=password=/dev/stdin >/dev/null
+}
+
+step "configurations (no credentials are needed: the users carry none)"
+for k in KeycloakUser KeycloakGroup KeycloakUserGroupMembership; do
+kc apply -f - >/dev/null <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: ${k}Configuration
+metadata:
+  name: keycloak-admin
+  namespace: $NS
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: $NS
+        key: token
+YAML
+done
+
+user_cr() { # user_cr USERNAME
+  cat <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: $1
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: $REALM
+  username: $1
+  enabled: true
+YAML
+}
+group_cr() { # group_cr NAME
+  cat <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: $1
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: $REALM
+  name: $1
+YAML
+}
+member_cr() { # member_cr CRNAME USERNAME GROUPPATH [NAMESPACE]
+  cat <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUserGroupMembership
+metadata:
+  name: $1
+  namespace: ${4:-$NS}
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: $REALM
+  username: $2
+  group: "$3"
+YAML
+}
+cr_json() { kc -n $NS get $KM "$1" -o json; }
+reason_of() { cr_json "$1" | jq -r '.status.reason // ""'; }
+# in_group USER GROUPPATH: the detector every membership assertion uses (admin API, read only)
+in_group() { held "$1" | jq -e --arg p "$2" 'index($p) != null' >/dev/null; }
+cr_gone() { [ -z "$(kc -n $NS get $KM "$1" -o name 2>/dev/null)" ]; }
+# Strict Ready. One read of the CR gives the Ready condition and status.member together, so a pair is never torn.
+# A VIOLATION is Ready=True while status.member is not true (a membership that does not hold must not report Ready). That is the defect oasgen#1282
+# opens right after a delegated write (the update/create branch sets Available before the next observe). With STAMP_EXPECT=fixed it is a FAIL;
+# otherwise it is printed as KNOWN-FAIL (oasgen#1282) and does not fail the run (the relaxed assertion of the pre-1.16.0 legs).
+SS_TOTAL=0; SS_BAD=0
+ready_member() { cr_json "$1" 2>/dev/null | jq -r '[([.status.conditions[]? | select(.type == "Ready")][0].status // "none"), ((.status.member // "unset") | tostring)] | join(" ")'; }
+ss_sample() { # ss_sample TAG CR
+  local pair rd mb; pair=$(ready_member "$2"); rd=${pair% *}; mb=${pair#* }
+  SS_TOTAL=$((SS_TOTAL+1))
+  if [ "$rd" = True ] && [ "$mb" != true ]; then
+    SS_BAD=$((SS_BAD+1))
+    if [ "${STAMP_EXPECT:-}" = fixed ]; then echo "READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd member=$mb VIOLATION (STAMP_EXPECT=fixed)"
+    else echo "KNOWN-FAIL (oasgen#1282): READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd member=$mb"; fi
+  else echo "READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd member=$mb"; fi
+}
+ss_run() { # ss_run TAG CR SECONDS INTERVAL [STOPCMD...]: sample until SECONDS elapsed; with a STOPCMD, until it succeeds and then 20 s more
+  local tag=$1 cr=$2 secs=$3 iv=$4 t0 stop_at=; shift 4; t0=$(date +%s)
+  while :; do
+    ss_sample "$tag" "$cr"
+    if [ $# -gt 0 ] && [ -z "$stop_at" ] && "$@" >/dev/null 2>&1; then stop_at=$(( $(date +%s) + 20 )); fi
+    [ -n "$stop_at" ] && [ "$(date +%s)" -ge "$stop_at" ] && break
+    [ $(( $(date +%s) - t0 )) -ge "$secs" ] && break
+    sleep "$iv"
+  done
+}
+ss_assert() { # ss_assert TAG: the verdict of the samples taken since ss_reset
+  echo "READY-SAMPLES $1 total=$SS_TOTAL violations=$SS_BAD STAMP_EXPECT=${STAMP_EXPECT:-unset}"
+  [ "$SS_TOTAL" -gt 0 ] || { fail "STRICT-READY $1: no sample was taken (the instrument saw nothing)"; return; }
+  if [ "${STAMP_EXPECT:-}" = fixed ]; then
+    [ "$SS_BAD" = 0 ] && pass "STRICT-READY $1: none of $SS_TOTAL samples had Ready=True while status.member was not true (STAMP_EXPECT=fixed)" || fail "STRICT-READY $1: $SS_BAD of $SS_TOTAL samples had Ready=True while status.member was not true (STAMP_EXPECT=fixed, so oasgen#1282 must not open)"
+  else
+    pass "READY $1 (relaxed, oasgen < 1.16.0): $SS_BAD of $SS_TOTAL samples had Ready=True while status.member was not true (KNOWN-FAIL oasgen#1282 when > 0)"
+  fi
+}
+ss_reset() { SS_TOTAL=0; SS_BAD=0; }
+
+step "a. a user with no group, and two groups, all through the chart's own kinds"
+user_cr ugm-user | kc apply -f - >/dev/null
+group_cr ugm-team-a | kc apply -f - >/dev/null
+group_cr ugm-team-b | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-user && pass "KeycloakUser ugm-user Ready" || { fail "ugm-user not Ready"; kc -n $NS get $KU ugm-user -o yaml | tail -40; exit 1; }
+for g in ugm-team-a ugm-team-b; do until_cmd 72 5 ready $KG $g && pass "KeycloakGroup $g Ready" || { fail "$g not Ready"; kc -n $NS get $KG $g -o yaml | tail -40; exit 1; }; done
+[ -n "$(uid_of ugm-user)" ] && pass "positive control: the user exists in Keycloak (read through the admin API)" || fail "ugm-user is not in Keycloak"
+[ -z "$(uid_of ugm-no-such-user)" ] && pass "negative control: a user that was never created is not found by the same read" || fail "the user read finds a user that does not exist"
+[ -n "$(gid_of ugm-team-a)" ] && [ -n "$(gid_of ugm-team-b)" ] && pass "positive control: both groups exist" || fail "a group is missing"
+[ -z "$(gid_of ugm-no-such-group)" ] && pass "negative control: a group that was never created is not found by the same read" || fail "the group read finds a group that does not exist"
+[ "$(held ugm-user)" = '[]' ] && pass "precondition: the user holds no group: $(held ugm-user)" || fail "the user holds groups before the membership: $(held ugm-user)"
+
+step "b. membership CR for (ugm-user, /ugm-team-a): joins A, not B"
+T0=$(date +%s)
+member_cr ugm-in-a ugm-user /ugm-team-a | kc apply -f - >/dev/null
+joined() { in_group ugm-user /ugm-team-a; }
+ss_reset; ss_run create ugm-in-a 360 2 joined; ss_assert create
+until_cmd 72 5 joined && pass "JOIN: ugm-user is in /ugm-team-a ($(( $(date +%s) - T0 )) s after the CR was applied): $(held ugm-user)" || fail "JOIN: ugm-user is not in /ugm-team-a within 6 min: $(held ugm-user)"
+in_group ugm-user /ugm-team-b && fail "JOIN (negative control): ugm-user is in /ugm-team-b although only A was declared" || pass "JOIN (negative control): ugm-user is NOT in /ugm-team-b: $(held ugm-user)"
+[ "$(held ugm-user)" = '["/ugm-team-a"]' ] && pass "the user holds exactly [/ugm-team-a]" || fail "the user holds $(held ugm-user)"
+# The status is written by the observe, which runs after the update that joined: right after the join it still holds the pre-join member=false
+# while Ready is already True (oasgen#1282, the update sets Available first). So status.member is polled, and Ready is read after it.
+SM0=$(date +%s)
+member_true() { [ "$(cr_json ugm-in-a | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 member_true && pass "status.member=true ($(( $(date +%s) - SM0 )) s after the join was seen in Keycloak), status.reason='$(reason_of ugm-in-a)'" || fail "status.member did not become true: $(cr_json ugm-in-a | jq -c .status)"
+until_cmd 72 5 ready $KM ugm-in-a && pass "the membership CR is Ready" || { fail "ugm-in-a not Ready"; cr_json ugm-in-a | jq -c .status; }
+[ -z "$(reason_of ugm-in-a)" ] && pass "status.reason is empty for a membership that holds" || fail "status.reason: $(reason_of ugm-in-a)"
+echo "ids in status: userId=$(cr_json ugm-in-a | jq -r '.status.userId') groupId=$(cr_json ugm-in-a | jq -r '.status.groupId')"
+[ "$(cr_json ugm-in-a | jq -r '.status.userId')" = "$(uid_of ugm-user)" ] && [ "$(cr_json ugm-in-a | jq -r '.status.groupId')" = "$(gid_of ugm-team-a)" ] \
+  && pass "status.userId and status.groupId are the Keycloak ids of the user and of group A" || fail "status ids differ from Keycloak's"
+[ "$(cr_json ugm-in-a | jq -r '.status.groupId')" != "$(gid_of ugm-team-b)" ] && pass "negative control: status.groupId is not group B's id" || fail "status.groupId is group B's"
+
+step "c. deleting the CR leaves the group; the user and both groups survive"
+kc -n $NS delete $KM ugm-in-a --wait=false >/dev/null
+until_cmd 120 5 cr_gone ugm-in-a && pass "LEAVE: the membership CR is gone (the finalizer was released after the delete verified)" || { fail "ugm-in-a was not released in 10 min"; cr_json ugm-in-a | jq -c .status; }
+in_group ugm-user /ugm-team-a && fail "LEAVE: ugm-user is still in /ugm-team-a" || pass "LEAVE: ugm-user is no longer in /ugm-team-a: $(held ugm-user)"
+[ -n "$(uid_of ugm-user)" ] && pass "LEAVE (positive control): the user still exists" || fail "the user was deleted by the membership delete"
+[ -n "$(gid_of ugm-team-a)" ] && [ -n "$(gid_of ugm-team-b)" ] && pass "LEAVE (positive control): groups A and B still exist" || fail "a group was deleted by the membership delete"
+ready $KU ugm-user && pass "the KeycloakUser CR is still Ready and present" || fail "the KeycloakUser CR is not Ready"
+
+step "d. re-creating the CR joins again"
+member_cr ugm-in-a ugm-user /ugm-team-a | kc apply -f - >/dev/null
+until_cmd 72 5 joined && pass "RE-JOIN: ugm-user is in /ugm-team-a again: $(held ugm-user)" || fail "RE-JOIN: not in /ugm-team-a within 6 min"
+in_group ugm-user /ugm-team-b && fail "RE-JOIN (negative control): the user is in /ugm-team-b" || pass "RE-JOIN (negative control): the user is still not in /ugm-team-b"
+until_cmd 72 5 ready $KM ugm-in-a && pass "the re-created CR is Ready" || fail "re-created ugm-in-a not Ready"
+
+step "e. DRIFT: the membership is removed by hand (admin API, test only): does KOG restore it, and when"
+DRIFT_BOUND=1200
+in_group ugm-user /ugm-team-a && pass "drift precondition (positive control): the user is in /ugm-team-a before the injection" || fail "drift precondition: not a member"
+echo "drift injection: DELETE users/<id>/groups/<A> -> HTTP $(api DELETE "/users/$(uid_of ugm-user)/groups/$(gid_of ugm-team-a)" -o /dev/null -w '%{http_code}')"
+in_group ugm-user /ugm-team-a && fail "drift injection (negative control): the user is still in /ugm-team-a, the injection did nothing" || pass "drift injection (negative control): the detector reports the user NOT in /ugm-team-a: $(held ugm-user)"
+DT0=$(date +%s); echo "DRIFT injected at $(now)"
+until_cmd $((DRIFT_BOUND/5)) 5 joined; DRIFT_RC=$?
+DRIFT_S=$(( $(date +%s) - DT0 ))
+echo "DRIFT restored=$([ $DRIFT_RC = 0 ] && echo yes || echo no) seconds=$DRIFT_S bound=${DRIFT_BOUND}s"
+[ $DRIFT_RC = 0 ] && pass "DRIFT: KOG re-joined the user to /ugm-team-a in $DRIFT_S s (bound ${DRIFT_BOUND} s) with no change to the CR" || fail "DRIFT: the membership was NOT restored within ${DRIFT_BOUND} s: $(held ugm-user)"
+echo "status after the drift: $(cr_json ugm-in-a | jq -c '{member, reason}')  conditions: $(kc -n $NS get $KM ugm-in-a -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason} {end}')"
+in_group ugm-user /ugm-team-b && fail "DRIFT (negative control): the restore also joined /ugm-team-b" || pass "DRIFT (negative control): only /ugm-team-a was restored"
+
+step "f. a membership for a group that does not exist waits, names the group, joins nothing; then converges"
+member_cr ugm-late ugm-user /ugm-team-late | kc apply -f - >/dev/null
+late_named() { [ "$(reason_of ugm-late)" = "group not found in realm $REALM: /ugm-team-late" ]; }
+until_cmd 60 5 late_named && pass "the missing group is named in status.reason: $(reason_of ugm-late)" || { fail "status.reason does not name the missing group: '$(reason_of ugm-late)'"; cr_json ugm-late | jq -c .status; }
+# Ready is read as a sample, not once: after each delegated update rest-dynamic-controller sets Available before the next observe sets it back
+# (oasgen#1282), so one read can be True for a moment while status.member is false. status.reason is the reliable signal (asserted above).
+ss_reset; ss_run missing-group ugm-late 60 5; ss_assert missing-group
+late_ready_samples=""; for i in 1 2 3 4 5 6; do late_ready_samples="$late_ready_samples $(kc -n $NS get $KM ugm-late -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"; sleep 10; done
+echo "ugm-late Ready samples:$late_ready_samples; status.member=$(cr_json ugm-late | jq -r '.status.member')"
+echo "$late_ready_samples" | grep -q False && pass "the membership for a missing group is not Ready in at least one of 6 samples" || fail "ugm-late was never seen not Ready:$late_ready_samples"
+[ "$(cr_json ugm-late | jq -r '.status.member')" = false ] && pass "status.member is false for the missing group (negative control for the later convergence)" || fail "status.member is not false for the missing group"
+[ "$(held ugm-user)" = '["/ugm-team-a"]' ] && pass "nothing else was joined: $(held ugm-user)" || fail "the user holds $(held ugm-user)"
+[ -z "$(reason_of ugm-in-a)" ] && pass "negative control: the healthy membership's reason stays empty" || fail "ugm-in-a reason: $(reason_of ugm-in-a)"
+group_cr ugm-team-late | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KG ugm-team-late && pass "KeycloakGroup ugm-team-late Ready" || fail "ugm-team-late not Ready"
+late_ok() { in_group ugm-user /ugm-team-late && ready $KM ugm-late; }
+until_cmd 120 10 late_ok && pass "once the group exists the membership converges: the user is in /ugm-team-late and the CR is Ready: $(held ugm-user)" || fail "ugm-late did not converge: $(held ugm-user)"
+[ -z "$(reason_of ugm-late)" ] && pass "status.reason cleared once the group exists" || fail "ugm-late reason: $(reason_of ugm-late)"
+
+step "g. spec.group and spec.username are immutable (refused at admission); a no-op and a metadata change are accepted"
+out=$(kc -n $NS patch $KM ugm-in-a --type merge -p '{"spec":{"group":"/ugm-team-b"}}' 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "group is immutable after create" && pass "spec.group change is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-260)" || fail "spec.group change was not refused (rc=$rc): $out"
+out=$(kc -n $NS patch $KM ugm-in-a --type merge -p '{"spec":{"username":"ugm-other"}}' 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "username is immutable after create" && pass "spec.username change is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-260)" || fail "spec.username change was not refused (rc=$rc): $out"
+kc -n $NS patch $KM ugm-in-a --type merge -p '{"spec":{"group":"/ugm-team-a","username":"ugm-user"}}' >/dev/null 2>&1 && pass "positive control: patching the same values is accepted" || fail "patching the same values was refused"
+kc -n $NS label $KM ugm-in-a ugm-test=1 --overwrite >/dev/null 2>&1 && pass "positive control: a metadata change is accepted" || fail "a label change was refused"
+[ "$(cr_json ugm-in-a | jq -r '.spec.group')" = /ugm-team-a ] && in_group ugm-user /ugm-team-a && ! in_group ugm-user /ugm-team-b && pass "the refused edits changed nothing: spec.group is still /ugm-team-a, the user is in A and not in B" || fail "state changed after the refused edits"
+
+step "h. the namespace allowlist policy covers the new kind with no further wiring"
+kc create ns ugm-unlisted >/dev/null 2>&1
+out=$(member_cr ugm-elsewhere ugm-user /ugm-team-a ugm-unlisted | kc apply -f - 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q 'not in "ugm-unlisted"' && pass "ADMISSION: a KeycloakUserGroupMembership in an unlisted namespace is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-300)" || fail "ADMISSION: not refused in an unlisted namespace (rc=$rc): $out"
+[ -z "$(kc -n ugm-unlisted get $KM -o name 2>/dev/null)" ] && pass "ADMISSION: nothing was created in the unlisted namespace" || fail "a membership exists in the unlisted namespace"
+member_cr ugm-allowed ugm-user /ugm-team-b | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "ADMISSION (positive control): the same kind is accepted in the release namespace (server dry run)" || fail "ADMISSION (positive control): refused in the release namespace"
+
+step "i. delete the CR when its referent is already gone (the user first, then the group first): the finalizer must clear, not wedge"
+# A leaver (the user deleted) or a group deleted elsewhere: the delete RESTAction must read the 404 / empty lookup as "already left".
+DEL_BOUND=300
+user_cr ugm-gone-user | kc apply -f - >/dev/null
+user_cr ugm-gone-user2 | kc apply -f - >/dev/null
+group_cr ugm-gone-group | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-gone-user && until_cmd 72 5 ready $KU ugm-gone-user2 && until_cmd 72 5 ready $KG ugm-gone-group && pass "referent fixtures Ready" || fail "referent fixtures not Ready"
+member_cr ugm-gone-m1 ugm-gone-user /ugm-team-b | kc apply -f - >/dev/null
+member_cr ugm-gone-m2 ugm-gone-user2 /ugm-gone-group | kc apply -f - >/dev/null
+j1() { in_group ugm-gone-user /ugm-team-b; }; j2() { in_group ugm-gone-user2 /ugm-gone-group; }
+until_cmd 72 5 j1 && until_cmd 72 5 j2 && pass "precondition (positive control): both memberships hold before their referent is deleted" || fail "memberships did not join"
+# case 1: the USER is deleted first
+kc -n $NS delete $KU ugm-gone-user --wait=false >/dev/null
+kcr_gone() { [ -z "$(kc -n $NS get "$1" "$2" -o name 2>/dev/null)" ]; }
+until_cmd 72 5 kcr_gone $KU ugm-gone-user && [ -z "$(uid_of ugm-gone-user)" ] && pass "case 1: the user is gone from the cluster and from Keycloak before the membership CR is deleted" || fail "case 1: the user is not gone"
+kc -n $NS delete $KM ugm-gone-m1 --wait=false >/dev/null
+T0=$(date +%s)
+until_cmd $((DEL_BOUND/5)) 5 cr_gone ugm-gone-m1; RC=$?
+[ $RC = 0 ] && pass "case 1 (user gone first): the membership CR was released in $(( $(date +%s) - T0 )) s (bound ${DEL_BOUND} s)" || { fail "case 1: the membership CR is still Terminating after ${DEL_BOUND} s"; kc -n $NS get $KM ugm-gone-m1 -o yaml | tail -30; }
+[ -n "$(gid_of ugm-team-b)" ] && pass "case 1 (positive control): group B was not touched" || fail "case 1: group B is gone"
+# case 2: the GROUP is deleted first
+kc -n $NS delete $KG ugm-gone-group --wait=false >/dev/null
+until_cmd 72 5 kcr_gone $KG ugm-gone-group && [ -z "$(gid_of ugm-gone-group)" ] && pass "case 2: the group is gone from the cluster and from Keycloak before the membership CR is deleted" || fail "case 2: the group is not gone"
+kc -n $NS delete $KM ugm-gone-m2 --wait=false >/dev/null
+T0=$(date +%s)
+until_cmd $((DEL_BOUND/5)) 5 cr_gone ugm-gone-m2; RC=$?
+[ $RC = 0 ] && pass "case 2 (group gone first): the membership CR was released in $(( $(date +%s) - T0 )) s (bound ${DEL_BOUND} s)" || { fail "case 2: the membership CR is still Terminating after ${DEL_BOUND} s"; kc -n $NS get $KM ugm-gone-m2 -o yaml | tail -30; }
+[ -n "$(uid_of ugm-gone-user2)" ] && pass "case 2 (positive control): the user was not touched" || fail "case 2: the user is gone"
+# negative control for "a non-404 failure still raises": it cannot be injected into a live Keycloak here; it is asserted on the exact shipped
+# filter in tests/delegation/run.py (a 500 on the leave, the user lookup, the group lookup or the re-read raises; a still-held group raises).
+kc -n $NS delete $KU ugm-gone-user2 --wait=false >/dev/null 2>&1
+
+step "j. a NESTED group path (/parent/child). The chart's KeycloakGroup creates top-level groups only, so the subgroup fixture is made through the admin API (test fixture only)"
+group_cr ugm-parent | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KG ugm-parent && pass "parent group Ready" || fail "parent group not Ready"
+group_cr ugm-parent2 | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KG ugm-parent2 && pass "second parent group Ready" || fail "second parent group not Ready"
+PID=$(gid_of ugm-parent)
+echo "second subgroup with the SAME leaf name under another parent: HTTP $(api POST "/groups/$(gid_of ugm-parent2)/children" -d '{"name":"ugm-child"}' -o /dev/null -w '%{http_code}')"
+echo "subgroup fixture: POST /groups/<parent>/children -> HTTP $(api POST "/groups/$PID/children" -d '{"name":"ugm-child"}' -o /dev/null -w '%{http_code}')"
+echo "DIAG group-by-path with a literal slash : HTTP $(api GET "/group-by-path/ugm-parent/ugm-child" -o /dev/null -w '%{http_code}')"
+echo "DIAG group-by-path with %2F             : HTTP $(api GET "/group-by-path/ugm-parent%2Fugm-child" -o /dev/null -w '%{http_code}')"
+echo "DIAG group-by-path, missing nested      : HTTP $(api GET "/group-by-path/ugm-parent/ugm-nope" -o /dev/null -w '%{http_code}')"
+user_cr ugm-nested-user | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-nested-user && pass "nested-path user Ready" || fail "nested-path user not Ready"
+member_cr ugm-nested ugm-nested-user /ugm-parent/ugm-child | kc apply -f - >/dev/null
+nested_in() { in_group ugm-nested-user /ugm-parent/ugm-child; }
+ss_reset; ss_run nested-join ugm-nested 360 2 nested_in; ss_assert nested-join
+until_cmd 72 5 nested_in && pass "NESTED: the user is in /ugm-parent/ugm-child: $(held ugm-nested-user)" || { fail "NESTED: not in /ugm-parent/ugm-child"; cr_json ugm-nested | jq -c .status; kc -n $NS logs deploy/keycloak-config-kog-usergroupmembership-controller --tail=6 2>&1; }
+nested_ready() { ready $KM ugm-nested && [ "$(cr_json ugm-nested | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 nested_ready && pass "NESTED: Ready=True together with status.member=true, reason '$(reason_of ugm-nested)'" || fail "NESTED: not Ready with member=true: $(cr_json ugm-nested | jq -c .status)"
+in_group ugm-nested-user /ugm-parent2/ugm-child && fail "NESTED (negative control): the user is in the same-named subgroup of ANOTHER parent" || pass "NESTED (negative control): the user is not in /ugm-parent2/ugm-child (same leaf name, other parent): $(held ugm-nested-user)"
+in_group ugm-nested-user /ugm-parent && fail "NESTED (negative control): the user is also in the parent" || pass "NESTED (negative control): the user is not in the parent /ugm-parent"
+kc -n $NS delete $KM ugm-nested --wait=false >/dev/null
+until_cmd 60 5 cr_gone ugm-nested && pass "NESTED: deleting the nested membership released its finalizer (the CR is gone)" || { fail "NESTED: the nested membership CR is still Terminating after 5 min"; kc -n $NS get $KM ugm-nested -o yaml | tail -30; }
+nested_in && fail "NESTED: still in the subgroup after delete" || pass "NESTED: left the subgroup"
+kc -n $NS delete $KU ugm-nested-user --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-parent ugm-parent2 --wait=false >/dev/null 2>&1
+
+step "k. spec.group is validated structurally by the CRD at admission: a malformed path is refused by kubectl, with accepted controls"
+# The negative is APPLIED (kubectl apply, a real create): if admission did not refuse it, the CR would exist and be reported below.
+bad_apply() { # bad_apply LABEL GROUP: expect a refusal naming spec.group
+  local out rc; out=$(member_cr "ugm-bad-$1" ugm-user "$2" | kc apply -f - 2>&1); rc=$?
+  [ $rc != 0 ] && echo "$out" | grep -q 'spec.group' && pass "SCHEMA: spec.group=$(printf %s "$2" | jq -R .) is refused at admission: $(echo "$out" | tr '\n' ' ' | cut -c1-300)" || fail "SCHEMA: spec.group=$(printf %s "$2" | jq -R .) was not refused (rc=$rc): $out"
+}
+bad_apply empty-piece "/a//b"
+bad_apply dotdot "/a/../b"
+bad_apply dot "/a/./b"
+bad_apply noslash "a/b"
+bad_apply empty ""
+bad_apply trailing "/a/b/"
+[ -z "$(kc -n $NS get $KM -o name 2>/dev/null | grep ugm-bad-)" ] && pass "SCHEMA: none of the malformed memberships exists in the cluster" || fail "SCHEMA: a malformed membership was created: $(kc -n $NS get $KM -o name | grep ugm-bad-)"
+long=/$(head -c 1100 /dev/zero | tr '\0' a)
+out=$(member_cr ugm-bad-long ugm-user "$long" | kc apply -f - 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q 'spec.group' && pass "SCHEMA: a 1101-character spec.group is refused (maxLength)" || fail "SCHEMA: an over-long spec.group was not refused (rc=$rc)"
+for ok in /org/team /ugm-team-b /org/.hidden /a.b/...; do
+  member_cr ugm-ok-schema ugm-user "$ok" | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): spec.group=$ok is accepted (server dry run)" || fail "SCHEMA (positive control): spec.group=$ok was refused"
+done
+
+step "cleanup"
+kc -n $NS delete $KM ugm-in-a ugm-late --wait=false >/dev/null 2>&1
+kc -n $NS delete $KG ugm-team-late --wait=false >/dev/null 2>&1
+until_cmd 120 5 cr_gone ugm-in-a && until_cmd 60 5 cr_gone ugm-late && pass "memberships deleted" || fail "memberships not released"
+kc -n $NS delete $KU ugm-user --wait=false >/dev/null 2>&1
+kc -n $NS delete $KG ugm-team-a ugm-team-b --wait=false >/dev/null 2>&1
+all_gone() { [ -z "$(kc -n $NS get $KU,$KG,$KM -o name 2>/dev/null)" ]; }
+until_cmd 72 5 all_gone || { echo "still present:"; kc -n $NS get $KU,$KG,$KM -o name; }
+[ -z "$(uid_of ugm-user)" ] && pass "ugm-user removed from Keycloak" || fail "ugm-user still in Keycloak"
+[ -z "$(gid_of ugm-team-a)" ] && [ -z "$(gid_of ugm-team-b)" ] && [ -z "$(gid_of ugm-team-late)" ] && pass "the three groups are removed from Keycloak" || fail "a group is still in Keycloak"
+echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
+exit $FAILS

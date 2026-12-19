@@ -6,7 +6,7 @@
 What each RESTAction-delegated kind needs beyond its RestDefinition and RESTActions, so nobody
 applies it by hand. The delegated kinds are KeycloakAuthenticationExecution (four RESTActions:
 observe/create/update/delete), KeycloakServiceAccountRoleMapping and KeycloakClientOptionalClientScope and KeycloakClientFlowBinding
-and KeycloakUserRealmRoleMapping (three each: observe/apply/delete).
+KeycloakUserRealmRoleMapping and KeycloakUserGroupMembership (three each: observe/apply/delete).
 For every enabled one:
 
   1. an authn ServiceAccount allowlist CR: the kind's controller may exchange its projected
@@ -36,6 +36,9 @@ keeps them.
 {{- end }}
 {{- if $kogRD.userrealmrolemapping.enabled }}
 {{- $delegated = append $delegated (dict "key" "userrealmrolemapping" "kind" $kogRD.userrealmrolemapping.kind "actions" (list "observe" "apply" "delete")) }}
+{{- end }}
+{{- if $kogRD.usergroupmembership.enabled }}
+{{- $delegated = append $delegated (dict "key" "usergroupmembership" "kind" $kogRD.usergroupmembership.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}
 {{- if and $delegated (ne (toString $ei.enabled) "false") }}
 {{- $group := $ei.group | default "krateo:rdc" }}

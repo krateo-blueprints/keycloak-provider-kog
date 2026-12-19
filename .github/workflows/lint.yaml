@@ -14,6 +14,13 @@ on:
       - main
   workflow_dispatch:
 
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Every non-PR run (push to main, schedule, dispatch) gets its own group keyed on run_id, so it
+# never queues behind or cancels another run: a shared group would let a third quick push cancel the pending one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # krateo-blueprints/charts PUBLISHING.md rule 9: every reusable workflow this repository calls is pinned by
   # commit SHA with a version comment. The shared check refuses any that is not.
@@ -146,24 +153,29 @@ jobs:
       # generator (cmd/oasgen-render, the code the controller runs; no cluster) over every RestDefinition the chart
       # installs and fails on any StatusFieldNotFound, the code behind that condition. The self-test is the
       # negative control: it sends a field its response schema lacks and fails unless oasgen reports it.
-      # The tag is a version the chart is measured on (requires-oasgen-provider is >= 1.11.0).
+      # The tags are versions the chart is measured on (requires-oasgen-provider is >= 1.11.0): the newest releases, 1.15.0 and 1.16.0.
       - name: Gate StatusFieldsResolved (every status field resolves against oasgen's own generator)
         env:
-          OASGEN_TAG: 1.15.0
+          OASGEN_TAGS: "1.15.0 1.16.0"
         run: |
           set -euo pipefail
           python3 -m pip install --quiet pyyaml
-          git clone --quiet --depth 1 --branch "$OASGEN_TAG" https://github.com/krateo-platformops/oasgen-provider.git "$RUNNER_TEMP/oasgen"
-          (cd "$RUNNER_TEMP/oasgen/go/oasgen-provider" && GOTOOLCHAIN=auto go build -o "$RUNNER_TEMP/oasgen-render" ./cmd/oasgen-render)
-          "$RUNNER_TEMP/oasgen-render" -addr 127.0.0.1:18081 > "$RUNNER_TEMP/oasgen-render.log" 2>&1 &
-          for i in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:18081/healthz > /dev/null && break
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:18081/healthz > /dev/null || { cat "$RUNNER_TEMP/oasgen-render.log"; exit 1; }
-          python3 hack/check-status-fields-resolved.py --selftest http://127.0.0.1:18081
           helm template release helm/keycloak-config-kog > "$RUNNER_TEMP/rendered-oasgen.yaml"
-          python3 hack/check-status-fields-resolved.py "$RUNNER_TEMP/rendered-oasgen.yaml" http://127.0.0.1:18081
+          for tag in $OASGEN_TAGS; do
+            echo "== oasgen-provider $tag"
+            git clone --quiet --depth 1 --branch "$tag" https://github.com/krateo-platformops/oasgen-provider.git "$RUNNER_TEMP/oasgen-$tag"
+            (cd "$RUNNER_TEMP/oasgen-$tag/go/oasgen-provider" && GOTOOLCHAIN=auto go build -o "$RUNNER_TEMP/oasgen-render-$tag" ./cmd/oasgen-render)
+            "$RUNNER_TEMP/oasgen-render-$tag" -addr 127.0.0.1:18081 > "$RUNNER_TEMP/oasgen-render-$tag.log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 30); do
+              curl -fsS http://127.0.0.1:18081/healthz > /dev/null && break
+              sleep 1
+            done
+            curl -fsS http://127.0.0.1:18081/healthz > /dev/null || { cat "$RUNNER_TEMP/oasgen-render-$tag.log"; exit 1; }
+            python3 hack/check-status-fields-resolved.py --selftest http://127.0.0.1:18081
+            python3 hack/check-status-fields-resolved.py "$RUNNER_TEMP/rendered-oasgen.yaml" http://127.0.0.1:18081
+            kill "$pid"; wait "$pid" 2>/dev/null || true
+          done
 
       # Gating. A release upgraded with `helm upgrade --reuse-values` keeps its OLD values, so keys added
       # since that release are ABSENT (nil), not defaulted. Templates must tolerate that: 0.5.0 crashed
