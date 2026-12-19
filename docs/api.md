@@ -67,7 +67,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 
 | CR Kind | Keycloak verbs (from `verbsDescription`) | Addressing |
 |---|---|---|
-| `KeycloakRealm` | create `POST /admin/realms`; get/update/delete `…/realms/{realm}`; findby `GET /admin/realms` | natural key `realm`; `id` read-only in `status` |
+| `KeycloakRealm` | create `POST /admin/realms`; get/update/delete `…/realms/{realm}`; findby `GET /admin/realms` | natural key `realm`; `id` read-only in `status`; password policy and brute-force protection are declarable (see configuration.md), omitted fields are not sent |
 | `KeycloakClient` | findby `…/clients`; create `POST …/clients`; get/update/delete `…/clients/{id}` | `clientId` → `id` via findby; inline `protocolMappers` matched by mapper `name` (see below); confidential secret from a Secret (`clientSecretRef`) |
 | `KeycloakProtocolMapper` | findby + CRUD on `…/client-scopes` or client mappers | `name` → UUID via findby; parent `clientUuid` |
 | `KeycloakClientScope` | findby + CRUD on `…/client-scopes/{id}` | `name` → UUID via findby |

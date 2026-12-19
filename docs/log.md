@@ -11,6 +11,16 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-17 — KeycloakRealm password policy and brute-force protection
+
+**Why.** A realm's password policy and brute-force detection could only be set by hand in the admin console, so they were not reproducible from Git.
+
+**What.** `KeycloakRealm` gains `passwordPolicy`, `bruteForceProtected`, `permanentLockout`, `maxTemporaryLockouts`, `failureFactor`,
+`waitIncrementSeconds`, `maxFailureWaitSeconds`, `minimumQuickLoginWaitSeconds`, `quickLoginCheckMilliSeconds` and `maxDeltaTimeSeconds`, with
+Keycloak 26's names and types. All are optional and an omitted field is not sent, so existing `KeycloakRealm` resources are unaffected.
+`tests/realm-password-policy/run.sh` (workflow `realm-password-policy`) proves that, with a hand-set policy and brute force surviving an update, and
+the declared path: read-back, weak password refused and strong accepted, lockout after 5 failures and recovery after the wait, expiry (a user re-imported with a past credential createdDate), and SSO session caps (max lifespan and idle timeout measured).
+
 ## 2026-12-19 — unreleased: `KeycloakUserProfile` applies a policy added to an otherwise matching profile
 
 Keycloak returns `unmanagedAttributePolicy` from `GET /users/profile` only once a policy is set, and the default compare skips a spec key the
