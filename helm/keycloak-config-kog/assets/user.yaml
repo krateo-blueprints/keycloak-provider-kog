@@ -43,6 +43,22 @@ components:
           type: string
         emailVerified:
           type: boolean
+        attributes:
+          type: object
+          description: >-
+            User attributes (Keycloak's map of attribute name to a list of string values, for example
+            {department: [engineering]}), set WHEN CREATED. Create-only: the update request (UserUpdateRepresentation)
+            carries no `attributes` and the drift comparison does not consider it (compareScope updatable). That is
+            deliberate. Keycloak's PUT /users/{id} REPLACES the whole attribute map when the body carries one, so a
+            reconciled map would erase every attribute another writer set (identity-lifecycle stamps one on the users
+            it creates), and a PUT without the field leaves the attributes alone. Editing it on the CR after create
+            changes nothing in Keycloak; change an attribute of an existing user outside this resource. The realm must
+            let the attribute exist: Keycloak 26 silently drops an attribute the realm's user profile does not declare
+            unless unmanagedAttributePolicy allows it (see KeycloakUserProfile).
+          additionalProperties:
+            type: array
+            items:
+              type: string
         requiredActions:
           type: array
           description: >-
@@ -58,7 +74,7 @@ components:
           type: array
           description: Group paths/names the user joins WHEN CREATED. Keycloak's user update ignores this field,
             so a later change adds or removes no membership; manage memberships after create with
-            group-membership resources.
+            KeycloakUserGroupMembership resources.
           items:
             type: string
         credentials:
@@ -79,7 +95,7 @@ components:
           readOnly: true
     UserUpdateRepresentation:
       description: >-
-        The body of the update (PUT). The same as UserRepresentation WITHOUT `enabled` and `requiredActions`, which makes
+        The body of the update (PUT). The same as UserRepresentation WITHOUT `enabled`, `requiredActions` and `attributes`, which makes
         them create-only (see their descriptions there). hack/check-user-update-schema.py keeps the two in step.
       type: object
       required:
@@ -100,7 +116,7 @@ components:
           type: array
           description: Group paths/names the user joins WHEN CREATED. Keycloak's user update ignores this field,
             so a later change adds or removes no membership; manage memberships after create with
-            group-membership resources.
+            KeycloakUserGroupMembership resources.
           items:
             type: string
         credentials:
