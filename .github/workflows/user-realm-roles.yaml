@@ -64,11 +64,7 @@ jobs:
       - name: Prove
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
-          # Empty = the keycloak-operator chart's default images. KC_VERSION overrides the Keycloak server image (upstream quay.io/keycloak/keycloak),
-          # KC_OPERATOR_VERSION the operator image tag.
-          KC_VERSION: ${{ !matrix.chart_version && matrix.keycloak || '' }}
-          KC_OPERATOR_VERSION: ${{ matrix.keycloak_operator }}
-          # The released blueprint charts (operator and Keycloak server of that release); empty = the script default.
+          # Empty = the script default (the published blueprint chart 0.4.2, Keycloak 26.6.3); 0.10.0 carries operator and server 26.8.3.
           KC_CHART_VERSION: ${{ matrix.chart_version }}
           STAMP_EXPECT: ${{ matrix.stamp_expect }}
           OUT: ${{ runner.temp }}/out
