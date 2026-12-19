@@ -490,7 +490,8 @@ OPTIONAL reaches a token only when the caller requests it. `KeycloakClientDefaul
 (`PUT …/clients/{uuid}/default-client-scopes/{scopeId}`). It owns that one assignment: the client's other default scopes
 are never touched, a scope removed by hand is re-added on the next reconcile, and deleting the CR removes only that scope.
 Until the client and the scope both exist it stays not Ready and retries; nothing else is affected. A scope the client holds
-as optional is moved to default by Keycloak (measured in the `client-default-scope` workflow). Same shape and requirements as
+as optional is not moved by Keycloak (measured in the `client-default-scope` workflow, 26.6.3 and 26.8.3): the CR stays not Ready
+until the optional assignment is removed. Same shape and requirements as
 `KeycloakClientOptionalClientScope` (Snowplow RESTActions). Sample: `samples/32-client-default-client-scope.yaml`.
 
 Use it for **Keycloak >= 26.8.2**, whose Admin REST API answers 401 to a token that does not carry the built-in `kc-admin-api`

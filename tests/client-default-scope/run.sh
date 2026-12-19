@@ -315,10 +315,17 @@ until_cmd 120 5 has $APPID extra-a && pass "re-added after $(( $(date +%s) - T0 
 step "d. the scope is currently OPTIONAL on the client: measure what happens"
 echo "before: default=$(dflt $APPID) optional=$(optl $APPID)"
 cds cds-opt app extra-opt | kc apply -f - >/dev/null
-until_cmd 90 5 has $APPID extra-opt && pass "extra-opt is now a default scope" || fail "extra-opt did not become a default scope"
-sleep 10
+sleep 75
 echo "MEASURED optional->default: default=$(dflt $APPID) optional=$(optl $APPID) Ready=$(ready $KD cds-opt && echo True || echo not-ready)"
-optl $APPID | jq -e 'index("extra-opt") == null' >/dev/null && pass "Keycloak MOVED it: no longer optional" || echo "NOTE: Keycloak kept it in both lists"
+if hasnt $APPID extra-opt; then
+  pass "Keycloak does NOT move an optional scope to default (PUT is a no-op); the CR stays not Ready, as the optional kind does for a default scope"
+  ready $KD cds-opt && fail "CR Ready although the scope is not a default scope" || pass "CR not Ready"
+  api DELETE "/clients/$APPID/optional-client-scopes/$(suid extra-opt)" -o /dev/null
+  until_cmd 90 5 has $APPID extra-opt && pass "once the optional assignment is removed, the CR assigns it as default" || fail "not assigned after the optional assignment was removed"
+else
+  echo "NOTE: Keycloak moved the scope: default=$(dflt $APPID) optional=$(optl $APPID)"
+  optl $APPID | jq -e 'index("extra-opt") == null' >/dev/null && pass "Keycloak moved it (no longer optional)" || echo "NOTE: Keycloak kept it in both lists"
+fi
 until_cmd 60 5 ready $KD cds-opt && pass "CR Ready" || fail "CR not Ready"
 
 step "e. a scope or a client that does not exist: not Ready, no crash"
