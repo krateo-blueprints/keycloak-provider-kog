@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — brokered identity provider: what ends a downstream session
+
+**What.** `demo/brokered-idp` (workflow `brokered-idp`) proves with CRs only an upstream realm brokered into a downstream realm over OIDC and SAML, with a wrong-certificate control, and measures what an upstream logout, disable or delete does to a downstream session on Keycloak 26.6.3.
+
+**Findings.**
+- OIDC upstream to downstream back-channel logout has no receiver in Keycloak's broker (only `GET .../endpoint/logout_response`; POSTs answer 405). Nothing declarable makes it work.
+- SAML back-channel logout works when the `Destination` of the upstream's `LogoutRequest` is the downstream realm's own URL for the broker endpoint: the upstream client's `saml_single_logout_service_url_post` and the downstream realm's `attributes.frontendUrl` are the same URL, and the assertion carries a `SessionIndex` (`saml.authnstatement`). Otherwise the downstream drops it with a WARN event (`error="invalid_saml_response", reason="invalid_destination"`) that only shows on the downstream side, and the session survives. Second condition, measured with a control: the downstream `KeycloakIdentityProvider` must carry `config.singleLogoutServiceUrl`, else the request is received but the session survives. All three are CR-declarable; the failing arms are the controls.
+- A SOAP single logout service (`saml_single_logout_service_url_soap`) does not help: the downstream endpoint has no SOAP binding (HTML error page, `SOAPExceptionImpl: Invalid Content-Type:text/html` upstream).
+- Disabling or deleting the upstream user sends no logout on either protocol.
+- Bound that always works: the downstream `ssoSessionIdleTimeout` / `ssoSessionMaxLifespan` on the `KeycloakRealm` CR.
+
 ## 2026-12-17 — KeycloakRealm password policy and brute-force protection
 
 **Why.** A realm's password policy and brute-force detection could only be set by hand in the admin console, so they were not reproducible from Git.

@@ -1,0 +1,190 @@
+# SAML single logout, the arm that works. Everything of the SAML sign-in again, in a third realm that is served under the URL the
+# upstream realm calls back: its frontendUrl is the in-cluster URL of the Service downstream-idp, and the upstream client's single
+# logout service (POST binding) is that same URL. The downstream provider accepts a logout request only if its Destination equals
+# the realm's own URL for the endpoint; here it does, in the realm of 40-downstream-saml.yaml it does not (see ci/run.sh).
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealm
+metadata:
+  name: downstream-slo
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream-slo
+  enabled: true
+  displayName: Downstream realm served under the single logout URL
+  sslRequired: none
+  attributes:
+    frontendUrl: __DSLO_URL__
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: downstream-slo-app
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream-slo
+  clientId: downstream-app
+  protocol: openid-connect
+  enabled: true
+  publicClient: true
+  standardFlowEnabled: true
+  redirectUris:
+    - http://127.0.0.1:65500/callback
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-saml-slo
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: __DSLO_URL__/realms/downstream-slo
+  protocol: saml
+  enabled: true
+  frontchannelLogout: false
+  redirectUris:
+    - __DSLO_URL__/realms/downstream-slo/broker/upstream-saml/endpoint
+  attributes:
+    saml_assertion_consumer_url_post: __DSLO_URL__/realms/downstream-slo/broker/upstream-saml/endpoint
+    saml_single_logout_service_url_post: __DSLO_URL__/realms/downstream-slo/broker/upstream-saml/endpoint
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    saml.authnstatement: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: username
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: groups
+        attribute.nameformat: Basic
+        friendly.name: groups
+        full.path: "false"
+        single: "false"
+    - name: email
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: email
+        attribute.name: email
+        attribute.nameformat: Basic
+        friendly.name: email
+    - name: firstName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: firstName
+        attribute.name: firstName
+        attribute.nameformat: Basic
+        friendly.name: firstName
+    - name: lastName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: lastName
+        attribute.name: lastName
+        attribute.nameformat: Basic
+        friendly.name: lastName
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-slo-upstream-saml
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream-slo
+  alias: upstream-saml
+  providerId: saml
+  displayName: Upstream (SAML)
+  enabled: true
+  trustEmail: true
+  firstBrokerLoginFlowAlias: first broker login
+  config:
+    entityId: __DSLO_URL__/realms/downstream-slo
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
+    postBindingAuthnRequest: "true"
+    postBindingResponse: "true"
+    wantAuthnRequestsSigned: "false"
+    validateSignature: "true"
+    signingCertificate: __SAML_CERT__
+    nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
+    principalType: SUBJECT
+    backchannelSupported: "true"
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: downstream-slo-saml-import-email
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream-slo
+  alias: upstream-saml
+  name: import-email
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: email
+    user.attribute: email
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: downstream-slo-saml-import-firstname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream-slo
+  alias: upstream-saml
+  name: import-firstName
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: firstName
+    user.attribute: firstName
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: downstream-slo-saml-import-lastname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream-slo
+  alias: upstream-saml
+  name: import-lastName
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: lastName
+    user.attribute: lastName
+    syncMode: INHERIT
