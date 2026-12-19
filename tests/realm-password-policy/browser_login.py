@@ -5,7 +5,7 @@
 
 LOCAL_URL is where this runner reaches Keycloak; PUBLIC_URL is the hostname Keycloak is configured with and writes into its form
 actions and redirects (they are mapped back to LOCAL_URL). Prints one JSON line: prompts (password, update-password, ...) and whether
-an authorization code was issued. The password comes from the environment, never from the command line, and is never printed.
+an authorization code was issued. REMEMBER_ME=1 ticks "Remember me"; CODE_OUT=FILE saves the authorization code. The password comes from the environment, never from the command line, and is never printed.
 Keycloak marks its cookies Secure for its https hostname while this runner speaks http, so the cookie jar accepts them over http."""
 import http.cookiejar, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 
@@ -54,7 +54,10 @@ for _ in range(8):
         if "/login-actions/" in loc:
             resp = call("GET", to_local(loc))
             continue
-        code = "code" in urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
+        code = "code" in qs
+        if code and os.environ.get("CODE_OUT"):  # for a caller that exchanges the code; the file is never printed
+            open(os.environ["CODE_OUT"], "w").write(qs["code"][0])
         break
     if s != 200:
         print(json.dumps({"error": "HTTP %d" % s, "prompts": prompts})); sys.exit(1)
@@ -65,5 +68,5 @@ for _ in range(8):
     m = re.search(r'<form[^>]*action="([^"]+)"', b)
     if not m:
         print(json.dumps({"error": "no form", "prompts": prompts})); sys.exit(1)
-    resp = call("POST", to_local(m.group(1)), urllib.parse.urlencode({"username": user, "password": password, "credentialId": ""}).encode())
+    resp = call("POST", to_local(m.group(1)), urllib.parse.urlencode(dict({"username": user, "password": password, "credentialId": ""}, **({"rememberMe": "on"} if os.environ.get("REMEMBER_ME") else {}))).encode())
 print(json.dumps({"prompts": prompts, "code": code}))
