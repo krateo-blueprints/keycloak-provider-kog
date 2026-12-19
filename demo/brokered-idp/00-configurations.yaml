@@ -1,0 +1,79 @@
+# One configuration per kind: every KOG kind authenticates with the rotated admin bearer token the chart's ExternalSecret mints.
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakRealmConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: __NS__
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: __NS__
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: __NS__
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: __NS__
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakUserConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: __NS__
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: __NS__
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakGroupConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: __NS__
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: __NS__
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakIdentityProviderConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: __NS__
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: __NS__
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakIdentityProviderMapperConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: __NS__
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: __NS__
+        key: token
