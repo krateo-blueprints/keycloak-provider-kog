@@ -42,6 +42,7 @@ jobs:
           OASGEN_VERSION: ${{ matrix.oasgen }}
           # Empty = the keycloak-operator chart's default image (26.6.3 with chart 0.4.2).
           KC_VERSION: ${{ matrix.keycloak }}
+          KC_OPERATOR_VERSION: ${{ matrix.keycloak_operator }}
           OUT: ${{ runner.temp }}/out
         run: tests/realm-password-policy/remember-me.sh 2>&1 | tee "$RUNNER_TEMP/measure.log"; exit "${PIPESTATUS[0]}"
 

@@ -118,6 +118,7 @@ jobs:
         env:
           KOG_VERSION: ${{ matrix.kog }}
           KC_VERSION: ${{ matrix.keycloak }}
+          KC_OPERATOR_VERSION: ${{ matrix.keycloak_operator }}
           OASGEN_VERSION: ${{ matrix.oasgen }}
           AUTHN_VERSION: ${{ matrix.authn }}
           UPGRADE_FROM: ${{ matrix.upgrade_from }}

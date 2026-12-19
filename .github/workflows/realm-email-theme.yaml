@@ -53,8 +53,10 @@ jobs:
       - name: Prove
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
-          # Empty = the keycloak-operator chart's default image; set = tests/*/run.sh overrides operator and server to that upstream version.
+          # Empty = the keycloak-operator chart's default images. KC_VERSION overrides the Keycloak server image (upstream quay.io/keycloak/keycloak),
+          # KC_OPERATOR_VERSION the operator image tag; the 26.8 operator needs the chart's CRD and RBAC for 26.8 (see PR), so it is not set yet.
           KC_VERSION: ${{ matrix.keycloak }}
+          KC_OPERATOR_VERSION: ${{ matrix.keycloak_operator }}
           OUT: ${{ runner.temp }}/out
         run: tests/realm-email-theme/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
 
