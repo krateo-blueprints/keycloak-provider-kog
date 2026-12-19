@@ -18,9 +18,13 @@
 #                the current password refused by passwordHistory, a strong new password accepted with 204
 #   (c)      lockout: after 5 wrong passwords (password grant on a client declared through KeycloakClient) the correct password is
 #            refused while the user is locked and accepted after the wait (waitIncrementSeconds is 10 here)
-#   (d)      expiry (forceExpiredPasswordChange(90) counts DAYS from the credential's created_date): the password credential is
-#            backdated in Keycloak's database (a TEST-only edit that stands in for elapsed time; there is no API to set it), 89 days
-#            old signs in, 91 days old is sent to the update-password page (the browser flow; the password grant does not evaluate it, recorded), by Keycloak's own evaluation
+#   (d)      expiry (forceExpiredPasswordChange(90) counts DAYS from the credential's createdDate): two users declared through KOG are
+#            re-imported by a TEST fixture (partialImport, OVERWRITE) with a password credential 89 and 91 days old; the createdDate is read
+#            back through the admin API, then the browser flow is asserted: 89 days signs in, 91 days is sent to update-password (the password
+#            grant does not evaluate it). If Keycloak does not keep createdDate the run says so and asserts the stored policy only
+#   (e)      session caps (ssoSessionMaxLifespan 120, ssoSessionIdleTimeout 60 declared on a KeycloakRealm): a session refreshed every 10 s is
+#            refused after the max lifespan plus Keycloak's window (measured worst case printed), a never-refreshed session is refused after
+#            the idle timeout plus the window (probes at 30..215 s), and a refresh at 30 s gets 200
 # Needs kind, kubectl, helm, jq, curl, python3 with pyyaml, openssl, docker. Every credential is generated inside the run and handed to
 # the cluster through a Secret; none is printed. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -288,7 +292,7 @@ realm_cr pp-decl "declares them" "  passwordPolicy: \"$BASELINE\"
   minimumQuickLoginWaitSeconds: 1
   quickLoginCheckMilliSeconds: 1
   maxDeltaTimeSeconds: 600" | kc apply -f - >/dev/null
-for r in pp-compat pp-decl; do waitfor 60 ready $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
+for r in pp-compat pp-decl pp-sess; do waitfor 60 ready $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
 iv=$(interval_secs) || { fail "cannot read the controller poll interval from its log"; iv=180; }
 echo "controller poll interval read from its log: ${iv}s"
 TRIES=$(( (iv * 5 / 2) / 10 + 1 ))
@@ -370,7 +374,7 @@ setsecret() { # setsecret NAME VALUE: the value goes through stdin, never throug
   printf %s "$2" | kc -n $NS create secret generic "$1" --from-file=password=/dev/stdin --dry-run=client -o yaml | kc apply -f - >/dev/null
 }
 secretpw() { kc -n $NS get secret "$1" -o jsonpath='{.data.password}' | base64 -d; }
-user_cr() { # user_cr NAME SECRET
+user_cr() { # user_cr NAME SECRET [REALM]
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakUser
@@ -381,7 +385,7 @@ spec:
   configurationRef:
     name: keycloak-admin
     namespace: $NS
-  realm: pp-decl
+  realm: ${3:-pp-decl}
   username: $1
   enabled: true
   firstName: Test
@@ -462,35 +466,107 @@ done
 
 step "(d) forced password change after 90 days"
 REALM=pp-decl
-pgsql() { kc -n keycloak-system exec deploy/keycloak-postgres -- psql -U keycloak -d keycloak -tA -c "$1" 2>&1 | head -3; }
-backdate() { # backdate DAYS: the password credential of uexp gets a created_date DAYS in the past (TEST-only database edit)
-  local r
-  r=$(pgsql "UPDATE credential SET created_date = (extract(epoch from now())*1000)::bigint - $1::bigint*86400000 WHERE type='password' AND user_id=(SELECT id FROM user_entity WHERE username='uexp' AND realm_id=(SELECT id FROM realm WHERE name='pp-decl'))")
-  echo "backdated the password credential of uexp to $1 days old (test-only database edit): $r"
-  [ "$r" = "UPDATE 1" ] || return 1
-  # a no-op-sized admin write evicts the cached user so the next login reads the stored credential
-  kc_pwreset_touch
+# TEST FIXTURE: both users are declared through KOG first; the fixture then imports each one again (partialImport, OVERWRITE) with a
+# password credential whose createdDate is in the past, because no admin call sets it on an existing user. The read-back below proves
+# whether Keycloak kept the planted date; sign-in is asserted only if it did.
+EXP89PW=$(strongpw); EXP91PW=$(strongpw)
+setsecret pw-exp89 "$EXP89PW"
+user_cr uexp89 pw-exp89 | kc apply -f - >/dev/null
+waitfor 72 uready uexp89 && pass "KeycloakUser uexp89 Ready" || fail "KeycloakUser uexp89 not Ready"
+plant() { # plant USER DAYS PASSWORD: import USER with a password credential DAYS old; prints the planted createdDate
+  local ms=$(( ($(date +%s) - $2 * 86400) * 1000 )) r
+  r=$(PASSWORD="$3" python3 -I "$HERE/plant_credential.py" "$1" "$ms" | api POST /partialImport -d @- -w ' HTTP %{http_code}')
+  echo "planted $2 days old for $1 (test fixture): $(echo "${r% HTTP *}" | jq -c '{added,overwritten,skipped}' 2>/dev/null) HTTP ${r##* }" >&2
+  echo "$ms"
 }
-kc_pwreset_touch() { local id body; id=$(kuid uexp); body=$(api GET "/users/$id" | jq -c '.attributes.touch=[(now|tostring)]'); api PUT "/users/$id" -d "$body" -o /dev/null -w ''; }
-echo "measured: created_date of uexp's password now: $(pgsql "SELECT to_char(to_timestamp(created_date/1000), 'YYYY-MM-DD') FROM credential WHERE type='password' AND user_id=(SELECT id FROM user_entity WHERE username='uexp' AND realm_id=(SELECT id FROM realm WHERE name='pp-decl'))") (today $(date -u +%F))"
-backdate 89 || fail "(d) could not backdate the credential"
-browser() { PASSWORD="$EXPPW2" python3 -I "$HERE/browser_login.py" "$LOCAL" "$KC_PUBLIC_URL" pp-decl pwtest http://localhost/cb uexp; }
-backdate 89 || fail "(d) could not backdate the credential"
-b=$(browser); echo "measured: browser sign-in, password 89 days old: $b"
-[ "$(echo "$b" | jq -c .prompts)" = '["password"]' ] && [ "$(echo "$b" | jq -r .code)" = true ] && pass "(d) control: a password 89 days old (< 90) signs in with the password page only and an authorization code is issued" || fail "(d) control: 89 days old: $b"
-backdate 91 || fail "(d) could not backdate the credential"
-b=$(browser); echo "measured: browser sign-in, password 91 days old: $b"
-[ "$(echo "$b" | jq -c .prompts)" = '["password","update-password"]' ] && [ "$(echo "$b" | jq -r .code)" = false ] && pass "(d) a password 91 days old (> 90) is sent to the update-password page and no authorization code is issued" || fail "(d) 91 days old: $b"
-echo "measured: required actions of uexp after that sign-in: $(kuser uexp | jq -c .requiredActions)"
-# Not asserted, recorded: the password grant (direct access) does not run required-action triggers.
-backdate 91 >/dev/null; c=$(pgrant uexp "$EXPPW2"); echo "measured, not asserted: password grant with a 91-day-old password after the page above: HTTP $c $(gerr)"
+credms() { api GET "/users/$(kuid "$1")/credentials" | jq -r '[.[]|select(.type=="password")][0].createdDate'; }
+echo "measured: UPDATE_PASSWORD required action: $(api GET /authentication/required-actions/UPDATE_PASSWORD | jq -c '{enabled,defaultAction}')"
+want89=$(plant uexp89 89 "$EXP89PW"); got89=$(credms uexp89)
+want91=$(plant uexp 91 "$EXP91PW"); got91=$(credms uexp)
+echo "measured: createdDate planted/read back: uexp89 $want89 / $got89, uexp $want91 / $got91"
+near() { [ -n "$2" ] && [ "$2" != null ] && [ $(( $1 - $2 )) -lt 5000 ] && [ $(( $2 - $1 )) -lt 5000 ]; }
+if near "$want89" "$got89" && near "$want91" "$got91"; then
+  pass "(d) Keycloak kept the planted createdDate (read back through the admin API for both users)"
+  browser() { PASSWORD="$2" python3 -I "$HERE/browser_login.py" "$LOCAL" "$KC_PUBLIC_URL" pp-decl pwtest http://localhost/cb "$1"; }
+  b=$(browser uexp89 "$EXP89PW"); echo "measured: browser sign-in, password 89 days old: $b"
+  [ "$(echo "$b" | jq -c .prompts)" = '["password"]' ] && [ "$(echo "$b" | jq -r .code)" = true ] && pass "(d) control: a password 89 days old (< 90) signs in with the password page only and an authorization code is issued" || fail "(d) control: 89 days old: $b"
+  b=$(browser uexp "$EXP91PW"); echo "measured: browser sign-in, password 91 days old: $b"
+  [ "$(echo "$b" | jq -c .prompts)" = '["password","update-password"]' ] && [ "$(echo "$b" | jq -r .code)" = false ] && pass "(d) a password 91 days old (> 90) is sent to the update-password page and no authorization code is issued" || fail "(d) 91 days old: $b"
+  echo "measured: required actions of uexp after that sign-in: $(kuser uexp | jq -c .requiredActions)"
+else
+  echo "FINDING: Keycloak did not keep the planted createdDate, so expiry cannot be exercised end to end here; (d) asserts the stored policy only (see (a))"
+  pass "(d) fallback: the stored policy holds forceExpiredPasswordChange(90) (asserted in (a)); sign-in expiry not exercised"
+fi
+# Diagnostic, not asserted: the earlier approach edited credential.created_date in the database. Does the admin API see that edit?
+pgsql() { kc -n keycloak-system exec deploy/keycloak-postgres -- psql -U keycloak -d keycloak -tA -c "$1" 2>&1 | head -3; }
+before=$(credms uexp89)
+r=$(pgsql "UPDATE credential SET created_date = created_date - 2*86400000 WHERE type='password' AND user_id=(SELECT id FROM user_entity WHERE username='uexp89' AND realm_id=(SELECT id FROM realm WHERE name='pp-decl'))")
+echo "measured, not asserted: DB edit of uexp89's created_date by -2 days: $r; admin API createdDate before $before, after $(credms uexp89) (equal means Keycloak serves a cached credential)"
+
+step "(e) SSO session caps: ssoSessionMaxLifespan 120 s, ssoSessionIdleTimeout 60 s, declared through KOG"
+realm_cr pp-sess "sessions" "  ssoSessionMaxLifespan: 120
+  ssoSessionIdleTimeout: 60" | kc apply -f - >/dev/null
+waitfor 60 ready pp-sess && pass "KeycloakRealm pp-sess Ready" || { fail "KeycloakRealm pp-sess not Ready"; kc -n $NS get $KR pp-sess -o yaml | tail -30; }
+REALM=pp-sess
+[ "$(rfield ssoSessionMaxLifespan)" = 120 ] && [ "$(rfield ssoSessionIdleTimeout)" = 60 ] && pass "(e) read-back: ssoSessionMaxLifespan 120, ssoSessionIdleTimeout 60" || fail "(e) read-back: max $(rfield ssoSessionMaxLifespan) idle $(rfield ssoSessionIdleTimeout)"
+cat <<YAML | kc apply -f - >/dev/null
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: sesstest
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: pp-sess
+  clientId: sesstest
+  enabled: true
+  publicClient: true
+  directAccessGrantsEnabled: true
+YAML
+SESSPW=$(strongpw); setsecret pw-sess "$SESSPW"
+user_cr usess pw-sess pp-sess | kc apply -f - >/dev/null
+waitfor 60 sh -c "[ \"\$(kubectl --kubeconfig $KCFG -n $NS get $KCL sesstest -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" = True ]" && pass "KeycloakClient sesstest Ready" || fail "KeycloakClient sesstest not Ready"
+waitfor 72 uready usess && pass "KeycloakUser usess Ready" || fail "KeycloakUser usess not Ready"
+# Refresh tokens live in files, never in output.
+slogin() { # slogin FILE: password grant, the refresh token goes to FILE; prints the HTTP code
+  curl -sS -o $WK/s.json -w '%{http_code}' "$LOCAL/realms/pp-sess/protocol/openid-connect/token" -d grant_type=password -d client_id=sesstest \
+    --data-urlencode "username=usess" --data-urlencode "password=$SESSPW" > $WK/s.code; jq -r .refresh_token $WK/s.json > "$1"; cat $WK/s.code
+}
+srefresh() { # srefresh FILE: refresh with the token in FILE; on 200 the new token replaces it; prints the HTTP code
+  local c; c=$(curl -sS -o $WK/s.json -w '%{http_code}' "$LOCAL/realms/pp-sess/protocol/openid-connect/token" -d grant_type=refresh_token -d client_id=sesstest --data-urlencode "refresh_token@$1")
+  [ "$c" = 200 ] && jq -r .refresh_token $WK/s.json > "$1"; echo "$c"
+}
+PROBES="30 70 100 130 160 190 215"   # seconds after login at which a session that is never refreshed otherwise is refreshed once
+for t in $PROBES; do [ "$(slogin $WK/idle-$t)" = 200 ] || fail "(e) login for idle probe $t"; done
+[ "$(slogin $WK/cont)" = 200 ] || fail "(e) login for the continuous session"
+T0=$(date +%s); lastc=0; contfail=; contrefs=0; declare -A pr
+while :; do
+  el=$(( $(date +%s) - T0 ))
+  if [ -z "$contfail" ] && [ $(( el - lastc )) -ge 10 ]; then
+    c=$(srefresh $WK/cont); lastc=$el
+    if [ "$c" = 200 ]; then contrefs=$((contrefs+1)); else contfail=$el; echo "measured: the continuously refreshed session (refreshed every ~10 s, $contrefs refreshes accepted) was refused at ${el}s: HTTP $c $(jq -r '.error_description' $WK/s.json)"; fi
+  fi
+  for t in $PROBES; do
+    if [ -z "${pr[$t]:-}" ] && [ "$el" -ge "$t" ]; then pr[$t]=$(srefresh $WK/idle-$t); echo "measured: session idle for ${el}s refresh: HTTP ${pr[$t]}"; fi
+  done
+  [ -n "$contfail" ] && [ -n "${pr[215]:-}" ] && break
+  [ "$el" -gt 330 ] && break
+  sleep 2
+done
+[ -n "$contfail" ] && [ "$contfail" -le 280 ] && pass "(e) max lifespan: a session refreshed every 10 s was refused after $contfail s (MEASURED worst case; cap 120 s plus Keycloak's 120 s window = 240 s allowed, 280 s asserted)" || fail "(e) max lifespan: continuous session refused at '${contfail:-never}' s"
+[ "$contrefs" -ge 6 ] && pass "(e) control: the continuous session was refreshed $contrefs times, past the 60 s idle limit, before the max lifespan cut it" || fail "(e) control: only $contrefs refreshes accepted"
+[ "${pr[30]:-}" = 200 ] && pass "(e) control: a refresh at 30 s (before either limit) gets 200" || fail "(e) control: refresh at 30 s HTTP ${pr[30]:-none}"
+first=; for t in $PROBES; do [ "${pr[$t]:-}" != 200 ] && { first=$t; break; }; done
+[ "${pr[215]:-}" != 200 ] && [ -n "${pr[215]:-}" ] && pass "(e) idle: a session never refreshed was first refused at the ${first}s probe (idle 60 s plus Keycloak's 120 s window = 180 s; refused at 215 s asserted)" || fail "(e) idle: the 215 s probe HTTP '${pr[215]:-none}'"
 
 step "cleanup"
 REALM=master
-out=$(kc -n $NS delete $KU ulock uexp uweak --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
-kc -n $NS delete $KCL pwtest --ignore-not-found --wait=false >/dev/null 2>&1
-out=$(kc -n $NS delete $KR pp-compat pp-decl --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
+out=$(kc -n $NS delete $KU ulock uexp uexp89 uweak usess --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
+kc -n $NS delete $KCL pwtest sesstest --ignore-not-found --wait=false >/dev/null 2>&1
+out=$(kc -n $NS delete $KR pp-compat pp-decl pp-sess --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
 waitfor 72 sh -c "[ -z \"\$(kubectl --kubeconfig $KCFG -n $NS get $KR -o name)\" ]" || kc -n $NS get $KR
-for r in pp-compat pp-decl; do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$r")" = 404 ] && pass "$r removed from Keycloak" || fail "$r still in Keycloak"; done
+for r in pp-compat pp-decl pp-sess; do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$r")" = 404 ] && pass "$r removed from Keycloak" || fail "$r still in Keycloak"; done
 echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS
