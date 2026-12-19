@@ -23,6 +23,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Every non-PR run (push to main, schedule, dispatch) gets its own group keyed on run_id, so it
+# never queues behind or cancels another run: a shared group would let a third quick push cancel the pending one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rehearse:
     name: rehearse (kog ${{ matrix.kog }}${{ matrix.upgrade_from && format(' upgraded from {0}', matrix.upgrade_from) || '' }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }}${{ matrix.snowplow && format(', snowplow {0}', matrix.snowplow) || '' }})
