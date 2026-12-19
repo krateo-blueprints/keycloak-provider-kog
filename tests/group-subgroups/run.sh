@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI proof of hierarchical KeycloakGroup (spec.parentPath) and of the UPGRADE from the published 0.22.0, on a throwaway kind cluster with a real
+# CI proof of hierarchical KeycloakGroup (spec.parentPath) and of the UPGRADE from a published release (0.25.0 by default, the latest), on a throwaway kind cluster with a real
 # Keycloak and the FULL delegation stack (snowplow + authn wired into the rest-dynamic-controller):
 #
 #   OASGEN_VERSION=1.15.0 tests/group-subgroups/run.sh
@@ -19,7 +19,7 @@
 #   H      DEEP GUARD a three-level tree goes bottom-up
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
-OLDV=${OLD_KOG_VERSION:-0.22.0} OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
+OLDV=${OLD_KOG_VERSION:-0.25.0} OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 NAME=kc-group-subgroups
@@ -316,7 +316,7 @@ LA=$(gid_path /legacy-a); LB=$(gid_path /legacy-b); LC=$(gid_path /legacy-c)
 [ -n "$LA" ] && [ -n "$LB" ] && [ -n "$LC" ] && pass "[$OLDV] the three groups exist in Keycloak (read through the admin API)" || fail "a legacy group is missing in Keycloak"
 [ "$(sid legacy-a)" = "$LA" ] && [ "$(sid legacy-b)" = "$LB" ] && [ "$(sid legacy-c)" = "$LC" ] && pass "[$OLDV] status.id of each CR is its Keycloak id" || fail "[$OLDV] status.id differs from Keycloak: $(sid legacy-a) $(sid legacy-b) $(sid legacy-c)"
 [ -z "$(gid_path /legacy-none)" ] && pass "negative control: a group that was never created is not found by the same read" || fail "the read finds a group that does not exist"
-# A hand-set attribute on legacy-d (the admin API, test only), which the CR does not declare: the 0.24.0 authoritative update would remove it.
+# A hand-set attribute on legacy-d (the admin API, test only), which the CR does not declare: the authoritative update would remove it.
 LD=$(gid_path /legacy-d)
 echo "plant: PUT legacy-d attributes tier+handset -> HTTP $(api PUT "/groups/$LD" -o /dev/null -w '%{http_code}' -d '{"name":"legacy-d","attributes":{"tier":["bronze"],"handset":["keep-me"]}}')"
 [ "$(gattr /legacy-d handset)" = '["keep-me"]' ] && pass "planted: legacy-d holds a hand-set attribute the CR does not declare" || fail "the hand-set attribute was not planted"

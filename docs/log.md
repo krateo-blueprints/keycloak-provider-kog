@@ -11,6 +11,34 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — unreleased (the release after 0.25.0): hierarchical KeycloakGroup
+
+> **UPGRADE WARNING (the release after 0.25.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
+> reconcile after the upgrade makes a group's attributes in Keycloak equal the CR's `spec.attributes`, so any key set by hand (or by another writer) and not
+> declared on the CR is deleted. **Before upgrading, declare the attributes you want to keep in `spec.attributes`.** To see exactly what would be removed, run
+> the read-only `hack/check-group-attributes.sh --kc-url <keycloak url>` first: it prints, per KeycloakGroup, only the group and the key NAMES (never values or
+> secrets) that Keycloak holds and the CR does not declare; exit 1 means something would be removed. Group ids and memberships are unaffected.
+
+**Why.** `KeycloakGroup` could only create top-level groups, and its key was the group name matched against `GET /groups`, which lists the top-level groups only: a child could not be
+found again, and a child named like a top-level group would have been bound to it. Keycloak also deletes a group's whole subtree with one `DELETE`, which would leave child resources pointing at nothing.
+
+**What.** `spec.parentPath` (optional, immutable); the natural key is the **path**. The kind is now delegated to three Snowplow RESTActions (observe / apply / delete) like `KeycloakUserRealmRoleMapping`:
+a child is created through `POST /groups/{parentId}/children`, groups are resolved with `group-by-path`, and the delete is **refused while the group has children** (the parent stays Terminating, `status.reason` names them, it completes once they are gone, in either order).
+
+**Decisions.**
+- **`identifiers` stays `[name]`.** It is immutable on a RestDefinition, so adding `parentPath` to it would have refused the upgrade of every existing install. It no longer decides anything: the RESTActions read the whole spec.
+- **Upgrade from a published release (0.25.0 in CI, and 0.22.0)** keeps every group: a top-level group resolves to the path it already has. CI installs the published 0.25.0 (and, in a second leg, 0.22.0) with four groups (one carrying a hand-set attribute the check script lists), upgrades, and compares: same Keycloak ids, Ready, no group CREATE or DELETE and exactly one update (the group that held the hand-set key) in the admin events, an attribute edit still updates in place (the three groups' attributes equal their specs, so the authoritative update changes nothing), children can then be added under them.
+- **`name` became immutable** too (the old rename went through `PUT` by `status.id`, which the observe no longer has); `parentPath` can be neither added to nor removed from an existing group (an object-level CEL rule, measured in the generated CRD).
+- **Never "absent"**, as for the membership kind: a child whose parent does not exist has to say so in `status.reason`.
+- **`status.reason` names the children of a live group as well**: the observe is given no deletion signal, and a raised delete error never reaches the CR (snowplow withholds it). Informational for a live group, the explanation of the wait for a Terminating one. Measured: a Terminating parent completed 122 s after its last child was gone.
+- **Nested paths need `segments()`.** The first CI run showed snowplow refusing a path value that holds a slash (`read stage not sent`, reason `InvalidPath`), so every child observe failed. `segments(E)` (snowplow >= 1.12.66) is the declared multi-segment form. `KeycloakUserGroupMembership` used a plain value and failed the same way for a nested group; fixed in the same change.
+- **Snowplow floor: 1.12.66, for `segments()`.** Read from the snowplow sources by tag: `internal/pathtemplate/pathtemplate.go` has no `segments(` at 1.12.65 and holds the declared multi-segment value from 1.12.66; between 1.12.66 and 1.12.93 the `segments()` contract is unchanged (only the refusal error carries the rendered path). An earlier note said 1.12.87: that figure is not supported by the sources and is withdrawn. This is the floor the source gives; CI ran 1.12.90 (the default) and 1.12.93, nothing in between. The kind has no other snowplow requirement of its own beyond the delegated-kind wiring.
+- **`segments()` stays on GET stages, and the path-like fields are validated at admission.** `segments(E)` is a declared value that can choose HOW MANY segments it is, and snowplow's own rule is "never declare one built from caller input on a stage whose credential the caller does not hold" (pathtemplate.go, "Declared multi-segment values"). Here it is used only on the `GET /group-by-path/...` stages (`grp`, `parent`, `verify`); every write (`POST .../children`, `POST /groups`, `PUT`, `DELETE`) is built from the realm and a resolved Keycloak id, never from the spec path (asserted offline in `tests/delegation`, with a negative control). The spec is trusted input: the author of a `KeycloakGroup` CR needs the RBAC to create it, the CRs are accepted only in the namespaces the chart's `ValidatingAdmissionPolicy` allowlists (`admission.allowedNamespaces`), and the stage runs with the controller's own credential, not the caller's. Even so `parentPath`, `name` and `path` carry a structural schema (every segment non-empty and not `.` or `..`, `maxLength` 1024 / 255 / 1280), so `/a//b`, `/a/../b`, `a/b`, a trailing slash and `""` are refused at admission, and snowplow refuses the same shapes again when it renders the path.
+- **`hack/check-version-move.sh`** compared the previous chart's `status.id` with nothing for a kind the target chart delegates (no get verb in the render) and reported IDCHANGED for every group although no id moved. It now keeps the snapshot's identifier fields for such a kind (test case m, with a negative control that a changed id is still caught).
+- **`attributes` are authoritative** (Keycloak holds exactly what the spec declares; a removed key is removed). The former update merged them and kept a removed key. An attribute set by hand and not declared on the CR is removed by the first reconcile after the upgrade.
+- `realmRoles` / `clientRoles` stay in the schema; measured in CI, Keycloak's group endpoints ignore them (a group created with `realmRoles: [offline_access]` holds `[]`).
+- **New requirement for the kind:** snowplow + authn wired into the rdc deployment and the endpoint Secret, as for the other delegated kinds.
+
 ## 2026-12-17 — KeycloakRealm password policy and brute-force protection
 
 **Why.** A realm's password policy and brute-force detection could only be set by hand in the admin console, so they were not reproducible from Git.
@@ -45,34 +73,6 @@ attributes alone when it has none (measured in CI, `tests/user-attributes`), and
 **Realm prerequisite.** Keycloak 26 drops an attribute its user profile does not declare unless `unmanagedAttributePolicy` allows it
 (measured: dropped silently on create in `master`). Declare the attribute through `KeycloakUserProfile`, or set the policy.
 Gate: `hack/check-user-update-schema.py` now lists `attributes` as create-only. Proof: `tests/user-attributes/run.sh`.
-## 2026-12-17 — 0.24.0: hierarchical KeycloakGroup
-
-> **UPGRADE WARNING (0.24.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
-> reconcile after the upgrade makes a group's attributes in Keycloak equal the CR's `spec.attributes`, so any key set by hand (or by another writer) and not
-> declared on the CR is deleted. **Before upgrading, declare the attributes you want to keep in `spec.attributes`.** To see exactly what would be removed, run
-> the read-only `hack/check-group-attributes.sh --kc-url <keycloak url>` first: it prints, per KeycloakGroup, only the group and the key NAMES (never values or
-> secrets) that Keycloak holds and the CR does not declare; exit 1 means something would be removed. Group ids and memberships are unaffected.
-
-**Why.** `KeycloakGroup` could only create top-level groups, and its key was the group name matched against `GET /groups`, which lists the top-level groups only: a child could not be
-found again, and a child named like a top-level group would have been bound to it. Keycloak also deletes a group's whole subtree with one `DELETE`, which would leave child resources pointing at nothing.
-
-**What.** `spec.parentPath` (optional, immutable); the natural key is the **path**. The kind is now delegated to three Snowplow RESTActions (observe / apply / delete) like `KeycloakUserRealmRoleMapping`:
-a child is created through `POST /groups/{parentId}/children`, groups are resolved with `group-by-path`, and the delete is **refused while the group has children** (the parent stays Terminating, `status.reason` names them, it completes once they are gone, in either order).
-
-**Decisions.**
-- **`identifiers` stays `[name]`.** It is immutable on a RestDefinition, so adding `parentPath` to it would have refused the upgrade of every existing install. It no longer decides anything: the RESTActions read the whole spec.
-- **Upgrade from 0.22.0** keeps every group: a top-level group resolves to the path it already has. CI installs the published 0.22.0 with three groups, upgrades, and compares: same Keycloak ids, Ready, admin events `{"CREATE":3}` before and after (no create, update or delete), an attribute edit still updates in place (the three groups' attributes equal their specs, so the authoritative update changes nothing), children can then be added under them.
-- **`name` became immutable** too (the old rename went through `PUT` by `status.id`, which the observe no longer has); `parentPath` can be neither added to nor removed from an existing group (an object-level CEL rule, measured in the generated CRD).
-- **Never "absent"**, as for the membership kind: a child whose parent does not exist has to say so in `status.reason`.
-- **`status.reason` names the children of a live group as well**: the observe is given no deletion signal, and a raised delete error never reaches the CR (snowplow withholds it). Informational for a live group, the explanation of the wait for a Terminating one. Measured: a Terminating parent completed 122 s after its last child was gone.
-- **Nested paths need `segments()`.** The first CI run showed snowplow refusing a path value that holds a slash (`read stage not sent`, reason `InvalidPath`), so every child observe failed. `segments(E)` (snowplow >= 1.12.66) is the declared multi-segment form. `KeycloakUserGroupMembership` used a plain value and failed the same way for a nested group; fixed in the same change.
-- **Snowplow floor: 1.12.66, for `segments()`.** Read from the snowplow sources by tag: `internal/pathtemplate/pathtemplate.go` has no `segments(` at 1.12.65 and holds the declared multi-segment value from 1.12.66; between 1.12.66 and 1.12.93 the `segments()` contract is unchanged (only the refusal error carries the rendered path). An earlier note said 1.12.87: that figure is not supported by the sources and is withdrawn. This is the floor the source gives; CI ran 1.12.90 (the default) and 1.12.93, nothing in between. The kind has no other snowplow requirement of its own beyond the delegated-kind wiring.
-- **`segments()` stays on GET stages, and the path-like fields are validated at admission.** `segments(E)` is a declared value that can choose HOW MANY segments it is, and snowplow's own rule is "never declare one built from caller input on a stage whose credential the caller does not hold" (pathtemplate.go, "Declared multi-segment values"). Here it is used only on the `GET /group-by-path/...` stages (`grp`, `parent`, `verify`); every write (`POST .../children`, `POST /groups`, `PUT`, `DELETE`) is built from the realm and a resolved Keycloak id, never from the spec path (asserted offline in `tests/delegation`, with a negative control). The spec is trusted input: the author of a `KeycloakGroup` CR needs the RBAC to create it, the CRs are accepted only in the namespaces the chart's `ValidatingAdmissionPolicy` allowlists (`admission.allowedNamespaces`), and the stage runs with the controller's own credential, not the caller's. Even so `parentPath`, `name` and `path` carry a structural schema (every segment non-empty and not `.` or `..`, `maxLength` 1024 / 255 / 1280), so `/a//b`, `/a/../b`, `a/b`, a trailing slash and `""` are refused at admission, and snowplow refuses the same shapes again when it renders the path.
-- **`hack/check-version-move.sh`** compared the previous chart's `status.id` with nothing for a kind the target chart delegates (no get verb in the render) and reported IDCHANGED for every group although no id moved. It now keeps the snapshot's identifier fields for such a kind (test case m, with a negative control that a changed id is still caught).
-- **`attributes` are authoritative** (Keycloak holds exactly what the spec declares; a removed key is removed). The former update merged them and kept a removed key. An attribute set by hand and not declared on the CR is removed by the first reconcile after the upgrade.
-- `realmRoles` / `clientRoles` stay in the schema; measured in CI, Keycloak's group endpoints ignore them (a group created with `realmRoles: [offline_access]` holds `[]`).
-- **New requirement for the kind:** snowplow + authn wired into the rdc deployment and the endpoint Secret, as for the other delegated kinds.
-
 ## 2026-12-17 — 0.23.0: KeycloakUserGroupMembership
 
 **Why.** `KeycloakUser.groups` applies only when the user is created (Keycloak's user update ignores it), so a user created without a group, or whose

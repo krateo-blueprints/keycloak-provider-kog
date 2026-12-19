@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# READ-ONLY pre-upgrade check for keycloak-config-kog 0.24.0, where KeycloakGroup.spec.attributes becomes AUTHORITATIVE.
+# READ-ONLY pre-upgrade check for keycloak-config-kog from the release after 0.25.0, where KeycloakGroup.spec.attributes becomes AUTHORITATIVE.
 #
-# Before 0.24.0 an update merged the declared attributes over what Keycloak holds, so an attribute set by hand (or by any other writer) and
-# not declared on the CR survived. From 0.24.0 the first reconcile makes Keycloak's attributes equal the spec, which REMOVES such keys.
+# Before that release an update merged the declared attributes over what Keycloak holds, so an attribute set by hand (or by any other writer) and
+# not declared on the CR survived. From it the first reconcile makes Keycloak's attributes equal the spec, which REMOVES such keys.
 # This script lists, for every KeycloakGroup CR, the attribute keys Keycloak holds that the CR does not declare: exactly what the upgrade
 # would remove. Declare the keys you want to keep in spec.attributes BEFORE upgrading.
 #

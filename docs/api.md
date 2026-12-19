@@ -71,7 +71,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakClient` | findby `…/clients`; create `POST …/clients`; get/update/delete `…/clients/{id}` | `clientId` → `id` via findby; inline `protocolMappers` matched by mapper `name` (see below); confidential secret from a Secret (`clientSecretRef`) |
 | `KeycloakProtocolMapper` | findby + CRUD on `…/client-scopes` or client mappers | `name` → UUID via findby; parent `clientUuid` |
 | `KeycloakClientScope` | findby + CRUD on `…/client-scopes/{id}` | `name` → UUID via findby |
-| `KeycloakGroup` | delegated — see below (0.24.0; plain findby + CRUD before) | the path, `parentPath` + `/` + `name` |
+| `KeycloakGroup` | delegated — see below (unreleased; plain findby + CRUD before) | the path, `parentPath` + `/` + `name` |
 | `KeycloakUser` | findby + CRUD on `…/users/{id}`; credentials from a Secret | `username` → UUID via findby |
 | `KeycloakIdentityProvider` | CRUD on `…/identity-provider/instances/{alias}`; client secret from a Secret (`clientSecretRef`) | natural key `alias` |
 | `KeycloakIdentityProviderMapper` | findby + CRUD on IdP mappers | `name` → UUID via findby; needs both `alias` (path) **and** `identityProviderAlias` (body) |
@@ -287,9 +287,9 @@ spec:
 Same deployment requirements as `KeycloakServiceAccountRoleMapping` (Snowplow + authn wired into the rest-dynamic-controller
 deployment, the Endpoint Secret, and the controller identity the chart renders).
 
-## KeycloakGroup — the delegated contract (hierarchical groups, 0.24.0)
+## KeycloakGroup — the delegated contract (hierarchical groups, unreleased)
 
-> **UPGRADE WARNING (0.24.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
+> **UPGRADE WARNING (the release after 0.25.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
 > reconcile after the upgrade makes a group's attributes in Keycloak equal the CR's `spec.attributes`, so any key set by hand (or by another writer) and not
 > declared on the CR is deleted. **Before upgrading, declare the attributes you want to keep in `spec.attributes`.** To see exactly what would be removed, run
 > the read-only `hack/check-group-attributes.sh --kc-url <keycloak url>` first: it prints, per KeycloakGroup, only the group and the key NAMES (never values or
@@ -298,7 +298,7 @@ deployment, the Endpoint Secret, and the controller identity the chart renders).
 A realm group, top-level or nested. Keycloak creates a child through `POST /groups/{parentId}/children` (not through `POST /groups`), addresses every
 group only by UUID, and deletes the **whole subtree** with a single `DELETE /groups/{id}`. A plain `RestDefinition` can express neither the conditional
 create path nor a guarded delete, so the verbs are delegated to Snowplow `RESTAction`s (`rd-group.yaml` + `restactions-group.yaml`), the shape of
-`KeycloakUserRealmRoleMapping`. Since 0.24.0 the kind therefore needs the same deployment as the other delegated kinds (Snowplow + authn wired into the
+`KeycloakUserRealmRoleMapping`. From the release after 0.25.0 the kind therefore needs the same deployment as the other delegated kinds (Snowplow + authn wired into the
 rest-dynamic-controller deployment, the Endpoint Secret, the controller identity the chart renders); it did not before. A nested path is spliced with snowplow's `segments()`, so snowplow must be >= 1.12.66 (see docs/log.md, 0.24.0).
 
 ```yaml
@@ -340,16 +340,16 @@ spec:
 - **Update.** The observe never reports a group "absent" (`notFoundExpr: 'false'`, as for `KeycloakUserGroupMembership`, so `status.reason` reaches the CR); a group that
   does not exist is drift, and the apply (create **and** update) creates it, or `PUT`s its `name` and `attributes`. **`spec.attributes` is authoritative** (0.24.0): after the update
   Keycloak's attributes equal the spec exactly, so a key removed from the CR is removed from Keycloak, and a CR with no `attributes` clears them. The drift test is "Keycloak's attributes equal the declared ones".
-  Before 0.24.0 the update merged (`partialFields`) and a removed key stayed. **Upgrade note:** an attribute that exists on a group in Keycloak but is not declared on its CR (set by hand or
+  Before this change the update merged (`partialFields`) and a removed key stayed. **Upgrade note:** an attribute that exists on a group in Keycloak but is not declared on its CR (set by hand or
   by another writer; none is known in the realm chart, identity-lifecycle or selfservice) is removed by the first reconcile after the upgrade.
   `realmRoles` and `clientRoles` stay in the schema
   for the existing resources and are sent as before, but Keycloak's group endpoints ignore them and they take no part in the drift test.
 - **Identifiers: `name`, unchanged.** `identifiers` is immutable on a `RestDefinition`, so an upgrade cannot change it; it no longer decides anything (the observe is delegated and
   reads the whole spec).
 - **Status fields:** `id` (as before), `found`, `path`, `inSync`, `reason`.
-- **Upgrade from 0.22.0 / 0.23.0.** The existing resources are top-level groups with no `parentPath`: they resolve to the same path, so the observe finds the group Keycloak
+- **Upgrade from 0.22.0 up to 0.25.0.** The existing resources are top-level groups with no `parentPath`: they resolve to the same path, so the observe finds the group Keycloak
   already holds and reports its id; while the declared attributes still hold they are up to date, so there is no create, no delete and no new id, and an attribute edit still updates in
-  place. CI installs the published 0.22.0 with three groups, upgrades, and compares the Keycloak ids and the admin events before and after (`tests/group-subgroups`). The first
+  place. CI installs the published 0.25.0 (and 0.22.0) with groups, upgrades, and compares the Keycloak ids and the admin events before and after (`tests/group-subgroups`). The first
   reconcile after the upgrade rewrites `status` (the new fields). **Requirement that is new for this kind:** Snowplow and authn must be wired into the rdc deployment and
   `snowplow.endpointSecretName` must exist; without them an upgraded `KeycloakGroup` can no longer be observed (it is reported as an error, never as absent, so nothing is created or
   deleted), and `restDefinitions.group.enabled=false` is the way to opt out.

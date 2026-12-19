@@ -291,7 +291,7 @@ echo "chart render: $NRD RestDefinitions, $NFB of them with a findby verb ($(jq 
 jq -r '.[]|[.kind,.group,(if .findby then "1" else "0" end),(.idFields|join(","))]|@tsv' "$WORK/expected.json" >"$WORK/kinds.tsv"
 if [ -n "$VERIFY" ]; then
   # A kind whose target chart delegates its verbs (observeApiRef, no get verb) has no get-verb identifier in the render, but the snapshot recorded
-  # the identifier the PREVIOUS chart addressed its objects by (KeycloakGroup, 0.22.0 -> 0.24.0: status.id). That value must survive the move, so the
+  # the identifier the PREVIOUS chart addressed its objects by (KeycloakGroup, 0.22.0 -> the release after 0.25.0: status.id). That value must survive the move, so the
   # snapshot's identifier fields are kept for such a kind: reading none would make a lost or changed id invisible, or (worse) read as IDCHANGED.
   jq -r '.kinds[]|select((.ids|length)>0)|[.kind,.ids]|@tsv' "$VERIFY" >"$WORK/snapids.tsv"
   awk -F'\t' 'BEGIN{OFS="\t"} NR==FNR{ids[$1]=$2; next} ($4=="" && ($1 in ids)){$4=ids[$1]} {print}' "$WORK/snapids.tsv" "$WORK/kinds.tsv" >"$WORK/kinds.merged" && mv "$WORK/kinds.merged" "$WORK/kinds.tsv"

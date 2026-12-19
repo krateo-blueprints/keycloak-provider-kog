@@ -72,7 +72,7 @@ restDefinitions:
   clientscope:
     enabled: true
     kind: KeycloakClientScope
-  # A realm group, top-level or nested (spec.parentPath). Delegated to Snowplow RESTActions since 0.24.0 (a child is created through
+  # A realm group, top-level or nested (spec.parentPath). Delegated to Snowplow RESTActions from the release after 0.25.0 (a child is created through
   # a different endpoint than a top-level group, and a delete is refused while the group has children), with the same requirements as
   # clientoptionalclientscope: snowplow + authn wired into the rdc deployment and the snowplow endpoint Secret.
   group:

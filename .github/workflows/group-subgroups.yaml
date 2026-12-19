@@ -2,7 +2,7 @@ name: group-subgroups
 
 # Proves on a throwaway kind cluster with a real Keycloak and the full delegation stack (snowplow, authn, the rest-dynamic-controller wired
 # to both) hierarchical KeycloakGroup (spec.parentPath): the same leaf name under two parents, a deeper child, the parent-delete guard in both
-# orders, a membership into one of two same-named groups, immutability, and THE UPGRADE from the published 0.22.0 (three existing top-level
+# orders, a membership into one of two same-named groups, immutability, and THE UPGRADE from the published 0.25.0 (and 0.22.0) (three existing top-level
 # groups keep their Keycloak ids, stay Ready, and get no create, delete or update). See tests/group-subgroups/run.sh for the acceptance
 # lines. The chart is the one of this commit. oasgen-provider / rest-dynamic-controller 1.11.0 (the chart's floor) and 1.15.0. No secrets:
 # Keycloak runs in the cluster and every credential is generated inside the job and never printed.
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   prove:
-    name: oasgen ${{ matrix.oasgen }}
+    name: oasgen ${{ matrix.oasgen }}, from ${{ matrix.old }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -29,6 +29,11 @@ jobs:
         oasgen:
           - "1.11.0"
           - "1.15.0"
+        # The published chart the upgrade starts from: 0.25.0 is the latest release (what clusters upgrade FROM), 0.22.0 the last one before
+        # the delegated kinds the group kind joins.
+        old:
+          - "0.25.0"
+          - "0.22.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -45,6 +50,7 @@ jobs:
       - name: Prove
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
+          OLD_KOG_VERSION: ${{ matrix.old }}
           OUT: ${{ runner.temp }}/out
         run: tests/group-subgroups/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
 
@@ -52,7 +58,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### oasgen ${{ matrix.oasgen }}"
+            echo "### oasgen ${{ matrix.oasgen }}, from ${{ matrix.old }}"
             echo '```'
             grep -hE '^(PASS|FAIL) |^SUMMARY|^BEFORE|^AFTER|^MEASURED|^ids:' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
             echo '```'
@@ -61,6 +67,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: group-subgroups-oasgen-${{ matrix.oasgen }}
+          name: group-subgroups-oasgen-${{ matrix.oasgen }}-from-${{ matrix.old }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn

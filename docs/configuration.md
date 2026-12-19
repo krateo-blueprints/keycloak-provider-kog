@@ -74,7 +74,7 @@ avoid crdgen collisions with same-named lowercase body properties (the Nova KOG'
 | `client` | `KeycloakClient` | `true` |
 | `protocolmapper` | `KeycloakProtocolMapper` | `true` |
 | `clientscope` | `KeycloakClientScope` | `true` |
-| `group` | `KeycloakGroup` (delegated to Snowplow RESTActions since 0.24.0, like the other delegated kinds) | `true` |
+| `group` | `KeycloakGroup` (delegated to Snowplow RESTActions from the release after 0.25.0, like the other delegated kinds) | `true` |
 | `user` | `KeycloakUser` | `true` |
 | `identityprovider` | `KeycloakIdentityProvider` | `true` |
 | `idpmapper` | `KeycloakIdentityProviderMapper` | `true` |
