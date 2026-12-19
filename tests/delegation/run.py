@@ -44,9 +44,15 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+# snowplow's declared multi-segment path value, segments(E) (>= 1.12.66): E is split on "/", each piece is escaped as ONE segment, and
+# ".", ".." and empty pieces are refused (snowplow answers InvalidPath and does not send the stage). Modelled here, refusals included.
+SEGMENTS_DEF = ('def segments(e): e | split("/") | map(if . == "" or . == "." or . == ".." then error("InvalidPath: refused segment") else @uri end) '
+                '| join("/"); ')
+
+
 def jq(program, data):
     """Evaluate a jq program exactly as authored in the manifests."""
-    p = sh(["jq", "-c", program], input=json.dumps(data))
+    p = sh(["jq", "-c", SEGMENTS_DEF + program], input=json.dumps(data))
     if p.returncode != 0:
         raise RuntimeError(f"jq failed: {p.stderr}\nprogram:\n{program}")
     return json.loads(p.stdout)
@@ -1009,6 +1015,183 @@ check("no credentials -> the body is unchanged", jq(RT, {"username": "a", "first
 aoy = yaml.safe_load(open(os.path.join(CHART, "assets", "user.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
 ao = aoy["components"]["schemas"]["CredentialRepresentation"]["properties"]["applyOn"]
 check("the applyOn schema is an enum always|create with NO default (an absent applyOn means always, so existing resources are not rewritten)", ao["enum"] == ["always", "create"] and "default" not in ao, ao)
+
+# ===========================================================================
+# KeycloakUserGroupMembership (observe / apply / delete RESTActions, NO get verb)
+# ===========================================================================
+print()
+print("KeycloakUserGroupMembership")
+gras = {d["metadata"]["name"].split("-usergroupmembership-")[-1]: d
+        for d in docs if d.get("kind") == "RESTAction" and "usergroupmembership" in d["metadata"]["name"]}
+check("rendered RESTActions observe/apply/delete", set(gras) == {"observe", "apply", "delete"}, sorted(gras))
+grd = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("usergroupmembership"))
+gres = grd["spec"]["resource"]
+check("no get verb (the user's group list always answers 200: a get would hold the finalizer forever)",
+      [v["action"] for v in gres["verbsDescription"]] == ["create"])
+check("create and update both delegate to the apply RESTAction",
+      gres["createApiRef"]["name"] == gres["updateApiRef"]["name"] == "kog-usergroupmembership-apply")
+check("status is typed by statusSchema, covering exactly the composed fields",
+      sorted(gres["identifiers"] + gres["additionalStatusFields"]) == sorted(gres["observeApiRef"]["statusSchema"])
+      and set(gres["observeApiRef"]["statusSchema"].values()) <= {"string", "boolean"})
+G_NOT_FOUND = gres["observeApiRef"]["notFoundExpr"]["inline"]
+G_UP = gres["observeApiRef"]["upToDateExpr"]["inline"]
+GF = json.load(open(os.path.join(FIXTURES, "usergroupmembership.json")))
+GO = {s["name"]: s for s in gras["observe"]["spec"]["api"]}
+GA = {s["name"]: s for s in gras["apply"]["spec"]["api"]}
+GD = {s["name"]: s for s in gras["delete"]["spec"]["api"]}
+check("observe chain order user -> grp -> memberof", [s["name"] for s in gras["observe"]["spec"]["api"]] == ["user", "grp", "memberof"])
+check("apply chain order user -> grp -> join", [s["name"] for s in gras["apply"]["spec"]["api"]] == ["user", "grp", "join"])
+check("delete chain order user -> grp -> leave -> verify", [s["name"] for s in gras["delete"]["spec"]["api"]] == ["user", "grp", "leave", "verify"])
+check("the writes are a PUT (join) and a DELETE (leave) on /users/<id>/groups/<id>",
+      GA["join"]["verb"] == "PUT" and GD["leave"]["verb"] == "DELETE"
+      and unwrap(GA["join"]["path"]) == unwrap(GD["leave"]["path"]) == '"/admin/realms/" + .realm + "/users/" + .uid + "/groups/" + .gid')
+check("the apply's resolution stages carry no continueOnError (a hard failure truncates the chain before the write)",
+      not any(GA[n].get("continueOnError") for n in ("user", "grp", "join")))
+for kind_, ras_ in (("observe", gras["observe"]), ("apply", gras["apply"]), ("delete", gras["delete"])):
+    check(f"{kind_}: every stage calls Keycloak through the endpoint Secret (none reads the Kubernetes API)",
+          all("endpointRef" in st_ and "/apis/" not in st_["path"] for st_ in ras_["spec"]["api"]))
+check("the group is looked up by PATH (one GET group-by-path, spliced with segments()), never by listing the realm's groups",
+      all("/group-by-path/" in GS["grp"]["path"] and "segments(" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GO, GA, GD)))
+check("segments() is used ONLY on the GET group-by-path stage: no other stage of any of the three RESTActions carries it, so every mutating stage "
+      "(PUT join, DELETE leave) addresses the RESOLVED ids",
+      all(("segments(" in st_["path"]) == (st_["name"] == "grp") for ras_ in gras.values() for st_ in ras_["spec"]["api"])
+      and all(st_.get("verb", "GET") == "GET" for ras_ in gras.values() for st_ in ras_["spec"]["api"] if "segments(" in st_["path"])
+      and all("segments(" not in st_["path"] and ".group" not in st_["path"] and ".spec" not in st_["path"]
+              for ras_ in gras.values() for st_ in ras_["spec"]["api"] if st_.get("verb") in ("PUT", "DELETE")))
+check("segments() is never in the query part of a path (snowplow refuses it there): nothing before it carries a '?'",
+      all("?" not in st_["path"].split("segments(")[0] for ras_ in gras.values() for st_ in ras_["spec"]["api"] if "segments(" in st_["path"]))
+check("the expression is the one KeycloakGroup uses: segments(.group | ltrimstr(\"/\"))",
+      all(GS["grp"]["path"] == '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }' for GS in (GO, GA, GD)))
+GIDS = {"realm": "master", "username": "Member-E2E", "group": "/team-a"}
+
+
+def gx(group="/team-a", username="Member-E2E", **stages):
+    d = {"name": "m", "namespace": "kogns", "realm": "master", "username": username, "group": group,
+         "spec": {"realm": "master", "username": username, "group": group}}
+    d.update(stages)
+    return d
+
+
+check("grp path: leading slash dropped, every segment url-encoded as ONE segment, the separator kept (nested paths too)",
+      jq(unwrap(GO["grp"]["path"]), gx(group="/team a/ops")) == "/admin/realms/master/group-by-path/team%20a/ops"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/team-a")) == "/admin/realms/master/group-by-path/team-a"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/org-a/dev")) == "/admin/realms/master/group-by-path/org-a/dev"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/a%2Fb")) == "/admin/realms/master/group-by-path/a%252Fb")
+for g_ in ("/a//b", "/a/../b", "/a/./b", "/a/b/", "//a"):
+    for nm_, GS in (("observe", GO), ("apply", GA), ("delete", GD)):
+        try:
+            jq(unwrap(GS["grp"]["path"]), gx(group=g_))
+            check(f"{nm_}: segments() refuses {g_!r} (empty, '.' or '..' piece) so the stage is not sent", False)
+        except RuntimeError:
+            check(f"{nm_}: segments() refuses {g_!r} (empty, '.' or '..' piece) so the stage is not sent", True)
+check("the user is matched case-insensitively (Keycloak stores lower case)",
+      jq(GO["memberof"]["dependsOn"]["iterator"], gx(user=GF["user"])) == [{"realm": "master", "uid": "u-x"}])
+check("an unknown user resolves memberof to nothing",
+      jq(GO["memberof"]["dependsOn"]["iterator"], gx(username="nobody", user=GF["user"])) == [])
+
+OF = gras["observe"]["spec"]["filter"]
+obs_member = jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"]))
+check("observe: member -> member true with both ids, empty reason",
+      obs_member == dict(GIDS, member=True, userId="u-x", groupId="g-a", reason=""), obs_member)
+obs_not = jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_b_only"]))
+check("observe (NEGATIVE control): user and group exist but the user holds only another group -> member false, ids still composed",
+      obs_not == dict(GIDS, member=False, userId="u-x", groupId="g-a", reason=""), obs_not)
+obs_none = jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=[]))
+check("observe: a user in no group -> member false", obs_none["member"] is False)
+obs_nogroup = jq(OF, gx(user=GF["user"], grpError=[{"code": 404}]))
+check("observe: the group does not exist (404) -> member false, reason names the path",
+      obs_nogroup == dict(GIDS, member=False, reason="group not found in realm master: /team-a"), obs_nogroup)
+obs_nouser = jq(OF, gx(user=[], grp=GF["group_a"]))
+check("observe: the user does not exist -> member false, reason names the user",
+      obs_nouser == dict(GIDS, member=False, reason="user not found in realm master: Member-E2E"), obs_nouser)
+for k_ in ("userError", "grpError", "memberofError"):
+    try:
+        jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"], **{k_: [{"code": 500}]}))
+        check(f"observe: a non-404 {k_} raises (an unknown is never read as absent)", False)
+    except RuntimeError:
+        check(f"observe: a non-404 {k_} raises (an unknown is never read as absent)", True)
+check("observe: a 404 in userError/grpError/memberofError does not raise",
+      jq(OF, gx(user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"], memberofError=[{"code": 404}]))["member"] is True)
+check("notFoundExpr is never true: the status of a membership whose user or group is missing must still be written (status.reason)",
+      all(jq(G_NOT_FOUND, {"status": st}) is False for st in ({"member": False}, {"member": True}, {})))
+check("upToDateExpr: member true -> up to date; member false or absent -> drift (update re-joins)",
+      jq(G_UP, {"status": {"member": True}}) is True and jq(G_UP, {"status": {"member": False}}) is False and jq(G_UP, {"status": {}}) is False)
+
+check("apply: join iterates exactly the user id and group id",
+      jq(GA["join"]["dependsOn"]["iterator"], gx(user=GF["user"], grp=GF["group_a"])) == [{"realm": "master", "uid": "u-x", "gid": "g-a"}])
+check("apply: an unknown user -> no join (a no-op)", jq(GA["join"]["dependsOn"]["iterator"], gx(username="nobody", user=GF["user"], grp=GF["group_a"])) == [])
+check("apply: a missing group -> no join (a no-op)", jq(GA["join"]["dependsOn"]["iterator"], gx(user=GF["user"])) == [])
+check("apply: the grp stage is skipped for an unknown user", jq(GA["grp"]["dependsOn"]["iterator"], gx(username="nobody", user=GF["user"])) == [])
+
+DF = gras["delete"]["spec"]["filter"]
+check("delete: leave iterates the pair; a gone user or group is a no-op",
+      jq(GD["leave"]["dependsOn"]["iterator"], gx(user=GF["user"], grp=GF["group_a"])) == [{"realm": "master", "uid": "u-x", "gid": "g-a"}]
+      and jq(GD["leave"]["dependsOn"]["iterator"], gx(user=GF["user"])) == []
+      and jq(GD["leave"]["dependsOn"]["iterator"], gx(user=[], grp=GF["group_a"])) == [])
+check("delete: verified gone -> {} (the finalizer is released)",
+      jq(DF, gx(user=GF["user"], grp=GF["group_a"], verify=GF["member_of_b_only"])) == {})
+try:
+    jq(DF, gx(user=GF["user"], grp=GF["group_a"], verify=GF["member_of_a"]))
+    check("delete (NEGATIVE control): still a member after the leave raises, so the finalizer is held", False)
+except RuntimeError:
+    check("delete (NEGATIVE control): still a member after the leave raises, so the finalizer is held", True)
+check("delete: the group is already gone (404) -> {} (nothing to verify)", jq(DF, gx(user=GF["user"], grpError=[{"code": 404}], verify=GF["member_of_b_only"])) == {})
+try:
+    jq(DF, gx(user=GF["user"], grp=GF["group_a"], leaveError=[{"code": 500}], verify=GF["member_of_b_only"]))
+    check("delete: a non-404 failure of the leave raises", False)
+except RuntimeError:
+    check("delete: a non-404 failure of the leave raises", True)
+check("delete: the user is already gone (empty lookup, no verify) -> {} (the finalizer is released)", jq(DF, gx(user=[], grp=GF["group_a"])) == {})
+check("delete: user and group both gone -> {}", jq(DF, gx(user=[], grpError=[{"code": 404}])) == {})
+for k_ in ("userError", "grpError", "verifyError"):
+    try:
+        jq(DF, gx(user=GF["user"], grp=GF["group_a"], verify=GF["member_of_b_only"], **{k_: [{"code": 500}]}))
+        check(f"delete (NEGATIVE control): a non-404 {k_} still raises", False)
+    except RuntimeError:
+        check(f"delete (NEGATIVE control): a non-404 {k_} still raises", True)
+def raised(fn):
+    try:
+        fn()
+        return False
+    except RuntimeError:
+        return True
+
+
+GDA, GDB = GF["group_dev_a"], GF["group_dev_b"]
+o_a = jq(OF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, memberof=GF["member_of_dev_a"]))
+check("NESTED observe: /org-a/dev resolves to ITS dev (g-dev-a) and the user who holds it is a member",
+      o_a == dict(GIDS, group="/org-a/dev", member=True, userId="u-x", groupId="g-dev-a", reason=""), o_a)
+o_b = jq(OF, gx(group="/org-b/dev", user=GF["user"], grp=GDB, memberof=GF["member_of_dev_a"]))
+check("NESTED observe (NEGATIVE control): the same user, holding /org-a/dev only, is NOT a member of /org-b/dev (same leaf name, other parent)",
+      o_b["member"] is False and o_b["groupId"] == "g-dev-b", o_b)
+o_c = jq(OF, gx(group="/dev", user=GF["user"], grpError=[{"code": 404}], memberof=GF["member_of_dev_a"]))
+check("NESTED observe: /dev (top-level, 404 from group-by-path) is neither nested dev: group not found",
+      o_c["member"] is False and o_c["reason"] == "group not found in realm master: /dev", o_c)
+check("NESTED apply: join iterates the nested group's id",
+      jq(GA["join"]["dependsOn"]["iterator"], gx(group="/org-b/dev", user=GF["user"], grp=GDB)) == [{"realm": "master", "uid": "u-x", "gid": "g-dev-b"}])
+check("NESTED delete: leave iterates the nested group's id",
+      jq(GD["leave"]["dependsOn"]["iterator"], gx(group="/org-a/dev", user=GF["user"], grp=GDA)) == [{"realm": "master", "uid": "u-x", "gid": "g-dev-a"}])
+check("NESTED delete (NEGATIVE control): still a member of /org-a/dev after the leave raises",
+      raised(lambda: jq(DF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, verify=GF["member_of_dev_a"]))))
+check("NESTED delete: a member of the OTHER dev only is verified gone from /org-a/dev -> {}",
+      jq(DF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, verify=GF["member_of_dev_b"])) == {})
+gasset = yaml.safe_load(open(os.path.join(CHART, "assets", "usergroupmembership.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
+gprops = gasset["components"]["schemas"]["UserGroupMembershipInput"]["properties"]
+check("username and group are immutable at admission (CEL self == oldSelf), like the siblings' natural keys",
+      all(p_["x-kubernetes-validations"][0]["rule"] == "self == oldSelf" for p_ in (gprops["username"], gprops["group"])))
+GPAT, GMAX, GMIN = gprops["group"]["pattern"], gprops["group"]["maxLength"], gprops["group"].get("minLength", 0)
+
+
+def group_ok(v):
+    """What the CRD schema (pattern, minLength, maxLength) admits; the pattern is unanchored in Kubernetes, and anchored here as authored."""
+    return GMIN <= len(v) <= GMAX and re.search(GPAT, v) is not None
+
+
+for v_ in ("/org/team", "/team-a", "/a", "/team a/ops", "/org/.hidden", "/org/..x", "/org/...", "/a.b/c", "/org-a/dev", "/ü/ß"):
+    check(f"spec.group schema (control): {v_!r} is accepted", group_ok(v_))
+for v_ in ("/a//b", "/a/../b", "/a/./b", "a/b", "", "/", "//", "/a/b/", "/..", "/.", "/a/..", "/a/.", "//a", "team-a", "/" + "a" * GMAX):
+    check(f"spec.group schema: {v_[:40]!r} is refused", not group_ok(v_))
+check("spec.group has a sane maxLength", 0 < GMAX <= 4096, GMAX)
 
 # ---------------------------------------------------------------------------
 print()

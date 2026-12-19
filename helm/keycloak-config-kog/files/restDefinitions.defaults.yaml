@@ -68,3 +68,6 @@ clientflowbinding:
 userrealmrolemapping:
   enabled: true
   kind: KeycloakUserRealmRoleMapping
+usergroupmembership:
+  enabled: true
+  kind: KeycloakUserGroupMembership

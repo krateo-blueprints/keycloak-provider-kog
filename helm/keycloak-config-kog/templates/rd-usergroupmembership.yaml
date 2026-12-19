@@ -1,0 +1,68 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.usergroupmembership.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-usergroupmembership
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-usergroupmembership/usergroupmembership.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.usergroupmembership.kind }}
+    # The membership of ONE user in ONE group. Keycloak ignores `groups` on a user update, and the membership calls
+    # address both only by UUID, so all lifecycle verbs are DELEGATED to Snowplow RESTActions
+    # (templates/restactions-usergroupmembership.yaml) that resolve the user by username and the group by path.
+    # Same shape as KeycloakClientOptionalClientScope: no get verb.
+    identifiers:
+      - realm
+      - username
+      - group
+    additionalStatusFields:
+      - member
+      - userId
+      - groupId
+      - reason
+    # Server-generated path params, resolved by the RESTActions: never part of the spec.
+    excludedSpecFields:
+      - userId
+      - groupId
+    verbsDescription:
+      - action: create
+        method: PUT
+        path: /admin/realms/{realm}/users/{userId}/groups/{groupId}
+      # NO get verb: Keycloak has no per-membership GET, and the user's group list always answers 200, which the
+      # controller's delete verification would read as "still present" and hold the finalizer forever. Existence is
+      # the observe's membership test below, and the delete RESTAction verifies its own outcome.
+    observeApiRef:
+      name: {{ .Release.Name }}-usergroupmembership-observe
+      namespace: {{ .Release.Namespace }}
+      # NEVER "absent": rest-dynamic-controller writes the status only for a resource it finds, and a membership whose
+      # user or group does not exist yet must still say which (status.reason), as KeycloakClientFlowBinding does. Not being a
+      # member (never joined, removed by hand, the user or the group not there yet) is drift instead: upToDateExpr below.
+      notFoundExpr:
+        inline: 'false'
+      # Typed from this map alone, so it names the identifiers as well (see rd-clientoptionalclientscope.yaml).
+      statusSchema:
+        realm: string
+        username: string
+        group: string
+        member: boolean
+        userId: string
+        groupId: string
+        reason: string
+      # Drift => update, which is the same idempotent join as the create (the apply is a no-op while the user or the group
+      # does not exist, and status.reason says which).
+      upToDateExpr:
+        inline: '.status.member // false'
+    createApiRef:
+      name: {{ .Release.Name }}-usergroupmembership-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-usergroupmembership-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-usergroupmembership-delete
+      namespace: {{ .Release.Namespace }}
+{{- end }}
