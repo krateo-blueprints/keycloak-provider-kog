@@ -47,6 +47,8 @@ jobs:
           - oasgen: "1.16.0"
             stamp_expect: fixed
             keycloak: "26.8.3"
+            blueprint_ref: feat/keycloak-26.8.3
+            keycloak_image: "ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.1.3@sha256:1a8faeb93c9fe64f9d2560e57175553e789eaf22cc0cced34bc5d342435c8898"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -64,9 +66,13 @@ jobs:
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
           # Empty = the keycloak-operator chart's default images. KC_VERSION overrides the Keycloak server image (upstream quay.io/keycloak/keycloak),
-          # KC_OPERATOR_VERSION the operator image tag; the 26.8 operator needs the chart's CRD and RBAC for 26.8 (see PR), so it is not set yet.
-          KC_VERSION: ${{ matrix.keycloak }}
+          # KC_OPERATOR_VERSION the operator image tag.
+          KC_VERSION: ${{ !matrix.keycloak_image && matrix.keycloak || '' }}
           KC_OPERATOR_VERSION: ${{ matrix.keycloak_operator }}
+          # KC_BLUEPRINT_REF: the keycloak and keycloak-operator charts from that git ref of krateo-keycloak-blueprint (empty: the published KC_CHART_VERSION).
+          KC_BLUEPRINT_REF: ${{ matrix.blueprint_ref }}
+          # KC_IMAGE: the server image (the keycloak chart's keycloak.image; the chart decides startOptimized).
+          KC_IMAGE: ${{ matrix.keycloak_image }}
           STAMP_EXPECT: ${{ matrix.stamp_expect }}
           OUT: ${{ runner.temp }}/out
         run: tests/user-realm-roles/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
