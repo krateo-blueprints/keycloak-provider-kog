@@ -93,6 +93,53 @@ components:
           format: int32
           minimum: 1
           description: Lifetime in seconds of action links a user triggers (e.g. forgot password).
+        passwordPolicy:
+          type: string
+          description: Keycloak's password policy expression, policies joined by " and ", e.g.
+            "length(12) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername and notEmail and passwordHistory(5) and forceExpiredPasswordChange(90)".
+            forceExpiredPasswordChange counts days from the credential's creation. Leave it unset to keep
+            whatever policy the realm holds (an unset field is not sent); set it to "" to clear the policy.
+        bruteForceProtected:
+          type: boolean
+          description: Lock a user out after failed logins. Unset leaves the realm's current setting.
+        permanentLockout:
+          type: boolean
+          description: Lock the user permanently, instead of temporarily, once the failure limit is reached.
+        maxTemporaryLockouts:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Temporary lockouts allowed before the lockout becomes permanent (Keycloak >= 26.1; 0 = never escalates).
+        failureFactor:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Failed logins, within maxDeltaTimeSeconds, that trigger a lockout. Keycloak's default is 30.
+        waitIncrementSeconds:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Seconds of lockout, multiplied by the number of failure cycles.
+        maxFailureWaitSeconds:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Upper bound in seconds of a temporary lockout.
+        minimumQuickLoginWaitSeconds:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Seconds a user is locked after failures arriving faster than quickLoginCheckMilliSeconds.
+        quickLoginCheckMilliSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Failures closer together than this many milliseconds count as quick failures.
+        maxDeltaTimeSeconds:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Window in seconds after which the failure count resets (Keycloak's default is 43200, 12 hours).
         smtpServer:
           type: object
           description: Outgoing mail server for this realm (set-password, verify-email and forgot-password

@@ -235,6 +235,32 @@ admission:
       krateo.io/tenant: "true"
 ```
 
+## Password policy and brute-force protection (`KeycloakRealm` spec)
+
+`KeycloakRealm` declares a realm's password policy and brute-force detection with the Keycloak 26 `RealmRepresentation` names and types:
+
+| field | type | Keycloak meaning |
+|---|---|---|
+| `passwordPolicy` | string | the policy expression, policies joined by ` and `, e.g. `length(12) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername and notEmail and passwordHistory(5) and forceExpiredPasswordChange(90)` |
+| `bruteForceProtected` | boolean | lock a user out after failed logins |
+| `permanentLockout` | boolean | lock permanently instead of temporarily |
+| `maxTemporaryLockouts` | int32 | temporary lockouts before the lockout becomes permanent (Keycloak 26.1 and later) |
+| `failureFactor` | int32 | failures that trigger a lockout |
+| `waitIncrementSeconds` | int32 | seconds of lockout, multiplied by the failure cycles |
+| `maxFailureWaitSeconds` | int32 | upper bound of a temporary lockout |
+| `minimumQuickLoginWaitSeconds` | int32 | lockout after failures faster than `quickLoginCheckMilliSeconds` |
+| `quickLoginCheckMilliSeconds` | int64 | failures closer together than this are quick failures |
+| `maxDeltaTimeSeconds` | int32 | window after which the failure count resets |
+
+An omitted field is not sent, so a `KeycloakRealm` that predates these fields leaves whatever the realm holds (a policy set in the admin console,
+Keycloak's defaults) untouched across an update; `tests/realm-password-policy/run.sh` measures it, with a control that a declared value is
+applied. Declaring `passwordPolicy: ""` clears the policy (measured: Keycloak then holds none). A declared value is applied on create and on update and drift-repaired. `forceExpiredPasswordChange(N)` counts days from the password
+credential's creation date, so it takes effect at the user's next browser sign-in after N days (the page shown is update-password); the password grant
+(direct access) does not evaluate it. The e2e plants the age with a test fixture: partialImport (`POST /admin/realms/{realm}/partialImport`, `users[].credentials[].createdDate` in epoch ms) re-imports a user declared through KOG with a credential 89 and 91 days old, reads the date back, and asserts the sign-in.
+
+`ssoSessionMaxLifespan` and `ssoSessionIdleTimeout` (seconds) are declarable on the same resource. Keycloak enforces the idle timeout with a 120 s window on top, so an idle session
+may be accepted up to idle + 120 s; the e2e prints the measured seconds for a continuously refreshed session (max lifespan) and for an unrefreshed one (idle).
+
 ## Group (`resourceGroup`)
 
 | key | default | effect |
