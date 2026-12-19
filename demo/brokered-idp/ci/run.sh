@@ -45,8 +45,10 @@ stack_up
 # The upstream realm is served under its own host name: a second Service of the same Keycloak, selected like keycloak-service.
 # The fully qualified name: the short `upstream-idp.keycloak-system.svc` did not resolve from the Keycloak JVM (UnknownHostException).
 UPSTREAM_URL=http://upstream-idp.keycloak-system.svc.cluster.local:8080
+# A third host name, for the realm of the SAML single logout arm: that realm is served under the very URL the upstream realm calls.
+DSLO_URL=http://downstream-idp.keycloak-system.svc.cluster.local:8080
 R=$WK/rendered; mkdir -p $R
-for f in "$DEMO"/*.yaml; do sed -e "s#__NS__#$NS#g" -e "s#__PUBLIC__#$KC_PUBLIC_URL#g" -e "s#__INTERNAL__#$KC_URL#g" -e "s#__UPSTREAM_URL__#$UPSTREAM_URL#g" "$f" > "$R/$(basename "$f")"; done
+for f in "$DEMO"/*.yaml; do sed -e "s#__NS__#$NS#g" -e "s#__PUBLIC__#$KC_PUBLIC_URL#g" -e "s#__INTERNAL__#$KC_URL#g" -e "s#__UPSTREAM_URL__#$UPSTREAM_URL#g" -e "s#__DSLO_URL__#$DSLO_URL#g" "$f" > "$R/$(basename "$f")"; done
 
 # apply_kinds FILE KIND...: apply only the documents of those kinds; crs_of FILE KIND...: "resource name" lines of them
 select_docs() { python3 - "$@" <<'PY'
@@ -75,15 +77,17 @@ step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
 for p in oidc saml; do for t in a b none off leaver mover rev-out rev-del rev-dis; do secret pw-$p-$t "$(gen)"; done; done
-for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap; do secret pw-$u "$(gen)"; done
+for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap saml-rev-slo; do secret pw-$u "$(gen)"; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
-step "second host name for the same Keycloak: Service upstream-idp"
-kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",kind:"Service",metadata:{name:"upstream-idp"},spec:{selector:.spec.selector,ports:[{port:8080,targetPort:.spec.ports[0].targetPort}]}}' | kc -n keycloak-system apply -f - >/dev/null \
-  && kc -n keycloak-system get svc upstream-idp >/dev/null \
-  && pass "hostname: Service upstream-idp created (same pods as keycloak-service)" || { fail "hostname: Service upstream-idp"; exit 1; }
+step "second and third host name for the same Keycloak: Services upstream-idp and downstream-idp"
+for svc in upstream-idp downstream-idp; do
+  kc -n keycloak-system get svc keycloak-service -o json | jq --arg n $svc '{apiVersion:"v1",kind:"Service",metadata:{name:$n},spec:{selector:.spec.selector,ports:[{port:8080,targetPort:.spec.ports[0].targetPort}]}}' | kc -n keycloak-system apply -f - >/dev/null \
+    && kc -n keycloak-system get svc $svc >/dev/null \
+    && pass "hostname: Service $svc created (same pods as keycloak-service)" || { fail "hostname: Service $svc"; exit 1; }
+done
 
-kc -n keycloak-system get svc,endpoints upstream-idp keycloak-service -o wide
+kc -n keycloak-system get svc,endpoints upstream-idp downstream-idp keycloak-service -o wide
 kc -n keycloak-system run dnscheck --image=busybox:1.36 --restart=Never --command -- sh -c 'for h in keycloak-service upstream-idp upstream-idp.keycloak-system.svc.cluster.local; do echo "== $h"; nslookup $h 2>&1 | tail -3; wget -qO- -T 5 http://$h:8080/realms/master/.well-known/openid-configuration 2>&1 | head -c 60; echo; done' >/dev/null 2>&1
 sleep 20; kc -n keycloak-system logs dnscheck 2>&1 | tail -20
 
@@ -170,13 +174,14 @@ kc -n $NS delete keycloakidentityprovidermappers.keycloak.ogen.krateo.io orphan-
 
 # ---- The brokered sign-in: a browser's exchange, played with curl and one cookie jar. Query strings are never traced.
 CALLBACK=http://127.0.0.1:65500/callback
-pub2local() { local u=${1//$KC_PUBLIC_URL/$LOCAL}; echo "${u//$UPSTREAM_URL/$LOCAL}"; }
+DSR=downstream   # the realm the sign-in helpers below act on (the SAML single logout arm switches it to its own realm)
+pub2local() { local u=${1//$KC_PUBLIC_URL/$LOCAL}; u=${u//$DSLO_URL/$LOCAL}; echo "${u//$UPSTREAM_URL/$LOCAL}"; }
 trace_url() { echo "$1" | sed -E 's#\?.*##'; }
 drive() { # drive IDP USER PASSWORD -> RESULT=callback | loginerror | stuck ; LAST_PAGE_ERR
   local idp=$1 user=$2 pass_=$3 url method=GET logins=0 i code loc kind action jar hdr page body
   jar=$WK/jar-$user-$RANDOM; hdr=$WK/hdr; page=$WK/page.html; body=$WK/body
   : > $jar; RESULT=stuck; LAST_PAGE_ERR=; CODE=
-  url="$LOCAL/realms/downstream/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&kc_idp_hint=$idp"
+  url="$LOCAL/realms/$DSR/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&kc_idp_hint=$idp"
   for i in $(seq 1 25); do
     if [ "$method" = POST ]; then
       code=$(curl -sS -b $jar -c $jar -o $page -D $hdr -w '%{http_code}' -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @$body "$url")
@@ -205,7 +210,7 @@ drive() { # drive IDP USER PASSWORD -> RESULT=callback | loginerror | stuck ; LA
     esac
   done
 }
-dn_id() { api_admin GET "/downstream/users?username=$1&exact=true" | jq -r '.[0].id // empty'; }
+dn_id() { api_admin GET "/$DSR/users?username=$1&exact=true" | jq -r '.[0].id // empty'; }
 dn_idps() { api_admin GET "/downstream/users/$1/federated-identity" | jq -c '[.[].identityProvider] | sort'; }
 dn_groups() { api_admin GET "/downstream/users/$1/groups" | jq -c '[.[].path] | sort'; }
 up_pw() { kc -n $NS get secret pw-$1 -o jsonpath='{.data.password}' | base64 -d; }
@@ -245,7 +250,7 @@ up_field() { api_admin GET "/upstream/users?username=$1&exact=true" | jq -r ".[0
 up_groups() { api_admin GET "/upstream/users/$1/groups" | jq -c '[.[].path] | sort'; }
 until_ev() { local t=$1 s=$2 e=$3; for _ in $(seq 1 "$t"); do eval "$e" >/dev/null 2>&1 && return 0; sleep "$s"; done; return 1; }
 token_post() { # token_post FORM-ARGS...: HTTP status; the body goes to $WK/tok.json (never printed)
-  curl -sS -o "${TOKF:-$WK/tok.json}" -w '%{http_code}' -X POST "$LOCAL/realms/downstream/protocol/openid-connect/token" -d client_id=downstream-app "$@"
+  curl -sS -o "${TOKF:-$WK/tok.json}" -w '%{http_code}' -X POST "$LOCAL/realms/$DSR/protocol/openid-connect/token" -d client_id=downstream-app "$@"
 }
 refresh() { # HTTP status of a refresh grant with the refresh token of $WK/tok.json; on a refusal the error name (never a token) goes to stderr
   local c; jq -j .refresh_token "${TOKF:-$WK/tok.json}" > $WK/rt.txt  # -j: no trailing newline, which curl would send as part of the token
@@ -391,7 +396,7 @@ drive upstream-saml saml-a "$(up_pw saml-a)"
 [ "$RESULT" = callback ] && pass "badcert: control: in the same run the provider with the correct certificate accepts saml-a" || fail "badcert: control: the correct provider refused saml-a (RESULT=$RESULT)"
 
 # ---- revocation: does anything upstream end a downstream session? (measured; the downstream session is the user's token set)
-dn_sessions() { api_admin GET /downstream/users/$1/sessions | jq 'if type=="array" then length else "n/a" end'; }
+dn_sessions() { api_admin GET /$DSR/users/$1/sessions | jq 'if type=="array" then length else "n/a" end'; }
 up_sessions() { api_admin GET /upstream/users/$1/sessions | jq 'if type=="array" then length else "n/a" end'; }
 step "revocation: the back-channel logout endpoint of the downstream providers"
 for pth in oidc:upstream-oidc/endpoint/logout_response oidc:upstream-oidc/endpoint/backchannel-logout oidc:upstream-oidc/endpoint/no-such-path; do
@@ -406,6 +411,7 @@ echo "MEASURED revoke: POST upstream-oidc/endpoint (the provider's root) with a 
 echo "MEASURED revoke: Keycloak server version: $(kc -n keycloak-system get pods -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\n' | grep -i keycloak | head -2 | tr '\n' ' ')"
 rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   local p=$1 idp=$2 sc=$3 u=$1-rev-$3 id uid s0 s1 r hc
+  RA_VERDICT=error; RA_LOG=
   step "revocation: $p, upstream user $sc"
   drive $idp $u "$(up_pw $u)"
   [ "$RESULT" = callback ] || { fail "revoke: $p/$sc: sign-in RESULT=$RESULT"; return; }
@@ -422,15 +428,27 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   [ "$sc" = del ] && echo "MEASURED revoke: $p/$sc: upstream user exists after the action: $([ -n "$(up_id $u)" ] && echo yes || echo no)" || echo "MEASURED revoke: $p/$sc: upstream sessions right after the action: $(up_sessions $uid)"
   until_ev 12 5 '[ "$(dn_sessions $id)" = 0 ]' >/dev/null 2>&1
   s1=$(dn_sessions $id); r=$(refresh)
-  echo "MEASURED revoke: $p/$sc: 60 s after the action: downstream sessions $s0 -> $s1, downstream user enabled=$(api_admin GET /downstream/users/$id | jq -r .enabled), refresh HTTP $r"
+  echo "MEASURED revoke: $p/$sc: 60 s after the action: downstream sessions $s0 -> $s1, downstream user enabled=$(api_admin GET /$DSR/users/$id | jq -r .enabled), refresh HTTP $r"
+  RA_LOG=
   if [ "$p" = saml ]; then
     echo "  Keycloak log since $T0 on the SAML logout path (debug), text only:"
-    kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'logout|SessionIndex|brokerSession|backchannel|SAMLEndpoint|SamlProtocol|signature' | grep -viE 'GET /admin|token' | sed -E 's/^[0-9: ,-]+//' | cut -c1-300 | sort | uniq -c | sort -rn | head -25
+    RA_LOG=$(kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'logout|SessionIndex|brokerSession|backchannel|SAMLEndpoint|SamlProtocol|signature|IDENTITY_PROVIDER|invalid_|destination|Invalid Content-Type' | grep -viE 'GET /admin|token' | sed -E 's/^[0-9: ,-]+//' | cut -c1-320 | sort | uniq -c | sort -rn | head -25)
+    echo "$RA_LOG"
   fi
-  if [ "$s1" = 0 ] && [ "$r" = 400 ]; then echo "VERDICT revoke: $p/$sc: WORKS (downstream session ended, refresh refused)"; else echo "VERDICT revoke: $p/$sc: DOES NOT WORK (downstream sessions $s1, refresh $r)"; fi
+  if [ "$s1" = 0 ] && [ "$r" = 400 ]; then RA_VERDICT=works; echo "VERDICT revoke: $p/$sc: WORKS (downstream session ended, refresh refused)"; else RA_VERDICT=fails; echo "VERDICT revoke: $p/$sc: DOES NOT WORK (downstream sessions $s1, refresh $r)"; fi
   unset TOKF
 }
-for sc in out del dis; do rev_arm oidc upstream-oidc $sc; rev_arm saml upstream-saml $sc; done
+for sc in out del dis; do
+  rev_arm oidc upstream-oidc $sc; [ "$RA_VERDICT" = fails ] && pass "revoke: oidc/$sc: measured: the downstream session survives (no OIDC back-channel receiver in Keycloak's broker)" || fail "revoke: oidc/$sc: the downstream session ended, which the measurements of this server say cannot happen"
+  rev_arm saml upstream-saml $sc; [ "$RA_VERDICT" = fails ] && pass "revoke: saml/$sc: measured: the downstream session survives" || fail "revoke: saml/$sc: the downstream session ended"
+  # the cause, from the downstream's own debug/event log, only for the action that makes the upstream send a logout request
+  if [ $sc = out ]; then
+    echo "$RA_LOG" | grep -q 'error="invalid_saml_response", reason="invalid_destination"' \
+      && pass "slo: cause: the downstream provider refused the upstream's logout request with reason=invalid_destination (the request's Destination is the in-cluster URL, the downstream expects its own frontend URL)" \
+      || fail "slo: cause: no invalid_destination event on the downstream side after the logout (see the log above)"
+    echo "$RA_LOG" | grep -q 'No SingleLogoutService SOAP Binding registered' && pass "slo: the upstream looked for a SOAP single logout service first and fell back to the legacy POST back-channel" || fail "slo: no SOAP-binding fallback line"
+  fi
+done
 # what does the legacy POST logout look like, and what does the downstream endpoint do with it? A capture pod stands in for the
 # downstream endpoint (the client's POST logout URL is repointed through its CR), then the captured request is replayed downstream.
 step "saml: capture the legacy back-channel logout request and replay it"
@@ -482,6 +500,7 @@ kc -n keycloak-system wait --for=condition=Ready pod/capture --timeout=180s >/de
 kc -n $NS patch keycloakclients.keycloak.ogen.krateo.io upstream-broker-saml --type merge -p '{"spec":{"attributes":{"saml_single_logout_service_url_post":"http://capture.keycloak-system.svc.cluster.local:8080/slo"}}}' >/dev/null
 until_ev 36 5 '[ "$(api_admin GET "/upstream/clients?clientId=$KC_PUBLIC_URL/realms/downstream" | jq -r ".[0].attributes.saml_single_logout_service_url_post")" = "http://capture.keycloak-system.svc.cluster.local:8080/slo" ]' && pass "capture: the POST logout URL repointed through the client CR" || fail "capture: URL not repointed"
 rev_arm saml upstream-saml cap
+[ "$RA_VERDICT" = fails ] && pass "capture: measured: the downstream session survives while the request goes to the capture pod" || fail "capture: unexpected verdict $RA_VERDICT"
 kc -n keycloak-system exec capture -- cat /tmp/req.bin > $WK/cap.bin 2>/dev/null; kc -n keycloak-system exec capture -- cat /tmp/hdr.txt 2>/dev/null | sed 's/^/  captured request: /'
 if [ -s $WK/cap.bin ]; then
   pass "capture: the upstream realm DID send a back-channel logout request on the admin logout"
@@ -512,6 +531,25 @@ kc -n $NS patch keycloakclients.keycloak.ogen.krateo.io upstream-broker-saml --t
 until_ev 36 5 '[ -n "$(api_admin GET "/upstream/clients?clientId=$KC_PUBLIC_URL/realms/downstream" | jq -r ".[0].attributes.saml_single_logout_service_url_soap // empty")" ]' \
   && pass "soap: the SOAP single logout service URL declared on the SAML client CR reached Keycloak" || fail "soap: attribute not seen"
 rev_arm saml upstream-saml soap
+[ "$RA_VERDICT" = fails ] && pass "soap: measured: with the SOAP single logout service declared the downstream session still survives" || fail "soap: the downstream session ended with the SOAP binding"
+echo "$RA_LOG" | grep -q 'Invalid Content-Type:text/html' && pass "soap: the downstream answered the SOAP POST with an HTML error page (its SAML endpoint has no SOAP binding), the upstream logged the SOAPException" || fail "soap: no SOAPException on the upstream side"
+
+# ---- the settled SAML answer: the logout request is accepted when its Destination is the downstream realm's own URL for the endpoint.
+# The arms above send Destination = an in-cluster URL while the downstream realm's own URL is another host, and are refused with
+# invalid_destination. Here a third realm is served under the in-cluster URL the upstream client calls, with the same signed request.
+step "saml single logout: a downstream realm served under the URL the upstream calls"
+sed -i.bak "s#__SAML_CERT__#$CERT#" $R/60-saml-slo.yaml && rm -f $R/60-saml-slo.yaml.bak
+apply_kinds $R/60-saml-slo.yaml KeycloakRealm; all_ready $R/60-saml-slo.yaml KeycloakRealm || exit 1
+apply_kinds $R/60-saml-slo.yaml KeycloakClient; all_ready $R/60-saml-slo.yaml KeycloakClient || exit 1
+apply_kinds $R/60-saml-slo.yaml KeycloakIdentityProvider; all_ready $R/60-saml-slo.yaml KeycloakIdentityProvider || exit 1
+apply_kinds $R/60-saml-slo.yaml KeycloakIdentityProviderMapper; all_ready $R/60-saml-slo.yaml KeycloakIdentityProviderMapper || exit 1
+[ "$(api_admin GET /upstream/clients?clientId=$DSLO_URL/realms/downstream-slo | jq -r '.[0].attributes.saml_single_logout_service_url_post')" = "$DSLO_URL/realms/downstream-slo/broker/upstream-saml/endpoint" ] \
+  && pass "slo: the single logout service URL of the upstream client is the downstream realm's own URL for the endpoint" || fail "slo: single logout URL not as declared"
+DSR=downstream-slo
+rev_arm saml upstream-saml slo
+[ "$RA_VERDICT" = works ] && pass "slo: SAML single logout WORKS: the upstream admin logout ended the downstream session and its refresh token is refused" || fail "slo: the downstream session survived (see the measurements above)"
+echo "$RA_LOG" | grep -q 'invalid_destination' && fail "slo: the downstream still refused the request with invalid_destination" || pass "slo: control: no invalid_destination event this time (the negative arm 'saml/out' above, same signed request, is refused with it)"
+DSR=downstream
 
 # ---- group update and delete through the CR
 GR=keycloakgroups.keycloak.ogen.krateo.io

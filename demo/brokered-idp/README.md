@@ -11,8 +11,10 @@ it is declared with the keycloak-config-kog custom resources; nothing is created
 | `20-upstream-users.yaml` | six users (`oidc-a`, `oidc-b`, `oidc-none`, `saml-a`, `saml-b`, `saml-none`); passwords from Secrets `pw-<username>` |
 | `30-downstream-oidc.yaml` | realm `downstream`, groups `downstream-a` / `downstream-b`, the application client, the `upstream-oidc` identity provider and its `oidc-advanced-group-idp-mapper` mappers |
 | `40-downstream-saml.yaml` | the `upstream-saml` identity provider, `saml-user-attribute-idp-mapper` mappers for email and names, and the `saml-advanced-group-idp-mapper` mappers |
+| `50-saml-badcert.yaml` | a second SAML provider that pins a wrong certificate (negative control) |
+| `60-saml-slo.yaml` | a third realm served under the URL the upstream realm calls, with its SAML provider: the arm where SAML single logout works |
 
-Placeholders (`__NS__`, `__PUBLIC__`, `__INTERNAL__`, `__SAML_CERT__`) are replaced by `ci/run.sh`. Secrets, never in a CR: the
+Placeholders (`__NS__`, `__PUBLIC__`, `__INTERNAL__`, `__DSLO_URL__`, `__UPSTREAM_URL__`, `__SAML_CERT__`) are replaced by `ci/run.sh`. Secrets, never in a CR: the
 upstream OIDC client secret (`broker-client-secret`, key `password`, used by both the upstream client and the downstream provider)
 and the user passwords. The SAML provider needs the upstream realm's signing certificate, which exists only after the realm does:
 `ci/run.sh` reads it from the realm's public SAML descriptor and renders it into `40-downstream-saml.yaml`.
@@ -45,3 +47,39 @@ brokered sign-in with curl per protocol, then reads the admin API (read-only) fo
   user, and prints for each whether the downstream session count drops and whether a downstream refresh is refused (`VERDICT` lines).
 - Bound: the downstream realm's `ssoSessionIdleTimeout` is shortened on the `KeycloakRealm` CR and an idle downstream session's refresh
   is refused while one that keeps refreshing stays valid.
+
+## Does an upstream logout, disable or delete end the downstream session?
+
+Measured on Keycloak 26.6.3 (`MEASURED` / `VERDICT` / `PASS` lines in the run log, each with a control):
+
+| Upstream action | OIDC provider | SAML provider |
+| --- | --- | --- |
+| admin logout of the user's sessions | downstream session survives | survives, **unless** the logout URL is the downstream realm's own URL (below) |
+| user deleted through its CR | survives, no logout is sent | survives, no logout is sent |
+| user disabled | upstream session survives too, nothing is sent | same |
+
+- **OIDC back-channel logout cannot work.** Keycloak's OIDC broker has no receiver for a `logout_token`: its endpoint class only has
+  the `GET .../endpoint/logout_response` that completes a logout the downstream started, and every POST (`logout_response`,
+  `backchannel-logout`, the provider root) answers 405. Declaring `backchannel.logout.url` on the upstream client and
+  `backchannelSupported` on the provider is accepted and has no effect on the downstream session.
+- **SAML single logout works, with one condition, and it is a URL, not a binding.** The upstream tries a SOAP back-channel first
+  (`Can't do SOAP backchannel logout. No SingleLogoutService SOAP Binding registered for client ...; fallback on legacy backchannel
+  logout`) and falls back to a signed, form-posted `LogoutRequest` to `saml_single_logout_service_url_post` of the upstream client.
+  The downstream provider refuses a request whose `Destination` is not its own URL for the endpoint
+  (`SAMLEndpoint`, `DestinationValidator`); it logs the event `IDENTITY_PROVIDER_RESPONSE_ERROR ... error="invalid_saml_response",
+  reason="invalid_destination"` and nothing at the other levels, so the session survives silently. A realm whose URL is the public host
+  therefore cannot be reached on an in-cluster URL; in the working arm the downstream realm's `frontendUrl` is the very URL the upstream
+  client calls. Both client attributes (`saml_single_logout_service_url_post`, `saml.authnstatement` so that the assertion carries the
+  `SessionIndex` the provider uses to find the session) are declared on the `KeycloakClient` CR; the realm URL is `attributes.frontendUrl`
+  on the `KeycloakRealm` CR.
+- **A SOAP single logout service does not help.** Declaring `saml_single_logout_service_url_soap` on the client makes the upstream POST
+  a SOAP envelope; the downstream endpoint has no SOAP binding, answers an HTML error page, and the upstream logs
+  `SOAPExceptionImpl: Invalid Content-Type:text/html`. The session survives.
+- **Disable and delete send nothing.** Only an explicit logout of sessions makes the upstream attempt a logout (and `KeycloakUser.enabled`
+  is create-only, so disabling is a test-only admin call in the run).
+- **What always bounds a downstream session**: the downstream realm's `ssoSessionIdleTimeout` (an idle session's refresh is refused, one that
+  keeps refreshing is not; Keycloak adds a 120 s window) and `ssoSessionMaxLifespan` (the cap for an active one), both on the `KeycloakRealm`
+  CR. Outside the CRs, a downstream user can be disabled or its sessions logged out through the admin API.
+
+Debug logging of `org.keycloak.broker.saml` and `org.keycloak.protocol.saml` is switched on for the CI Keycloak only
+(`keycloak.additionalOptions` `log-level` of the chart, `KC_LOG_LEVEL` in `tests/lib/kind-stack.sh`).

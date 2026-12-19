@@ -567,3 +567,28 @@ spec:
       valueSecretRef:
         name: pw-saml-rev-cap
         key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-slo
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-slo
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-slo@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-slo
+        key: password
