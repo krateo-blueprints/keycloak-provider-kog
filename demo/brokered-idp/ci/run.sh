@@ -421,7 +421,7 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   s0=$(dn_sessions $id); T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   echo "MEASURED revoke: $p/$sc: before the action: downstream sessions $s0, upstream sessions $(up_sessions $uid)"
   case $sc in
-    out|soap|cap) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
+    out|soap|cap|slo) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
     dis) echo "  admin disable of the upstream user (test only; enabled is create-only on the CR): HTTP $(api_admin PUT /upstream/users/$uid -d "$(api_admin GET /upstream/users/$uid | jq -c '.enabled=false')" -o /dev/null -w '%{http_code}')";;
     del) kc -n $NS delete $UKR upstream-$u --timeout=180s >/dev/null 2>&1; echo "  upstream user deleted through its CR";;
   esac

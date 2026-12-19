@@ -15,6 +15,12 @@ spec:
     # and no delete verb, so the kind adopts the realm's profile and replaces it (PUT) whenever
     # the CR differs. Deleting the CR leaves the realm's profile as it is. Parent scope: {realm},
     # which is also the only key, so there are no identifiers.
+    # A declared policy that Keycloak's GET omits is drift: Keycloak returns `unmanagedAttributePolicy` only once a policy
+    # is set (measured on 26.6.3), and the default compare skips a spec key the observed object lacks (oasgen-provider
+    # `requirePresentFields`). Without this, adding the policy to a profile that otherwise matches read "up to date" and
+    # was never sent. A spec that leaves the policy out is not affected: only a path the CR declares is compared.
+    requirePresentFields:
+      - unmanagedAttributePolicy
     additionalStatusFields:
       - unmanagedAttributePolicy
     verbsDescription:

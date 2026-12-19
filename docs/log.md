@@ -22,6 +22,41 @@ Curated history; release notes live in GitHub Releases.
 - Disabling or deleting the upstream user sends no logout on either protocol.
 - Bound that always works: the downstream `ssoSessionIdleTimeout` / `ssoSessionMaxLifespan` on the `KeycloakRealm` CR.
 
+## 2026-12-17 — KeycloakRealm password policy and brute-force protection
+
+**Why.** A realm's password policy and brute-force detection could only be set by hand in the admin console, so they were not reproducible from Git.
+
+**What.** `KeycloakRealm` gains `passwordPolicy`, `bruteForceProtected`, `permanentLockout`, `maxTemporaryLockouts`, `failureFactor`,
+`waitIncrementSeconds`, `maxFailureWaitSeconds`, `minimumQuickLoginWaitSeconds`, `quickLoginCheckMilliSeconds` and `maxDeltaTimeSeconds`, with
+Keycloak 26's names and types. All are optional and an omitted field is not sent, so existing `KeycloakRealm` resources are unaffected.
+`tests/realm-password-policy/run.sh` (workflow `realm-password-policy`) proves that, with a hand-set policy and brute force surviving an update, and
+the declared path: read-back, weak password refused and strong accepted, lockout after 5 failures and recovery after the wait, expiry (a user re-imported with a past credential createdDate), and SSO session caps (max lifespan and idle timeout measured).
+
+## 2026-12-19 — unreleased: `KeycloakUserProfile` applies a policy added to an otherwise matching profile
+
+Keycloak returns `unmanagedAttributePolicy` from `GET /users/profile` only once a policy is set, and the default compare skips a spec key the
+observed object lacks. So adding the policy to a profile whose attributes already matched read "up to date" and was never sent (measured in the
+`user-attributes` run on oasgen-provider 1.15.0 and 1.16.0: one update at the first apply, then only "External resource is up to date" for 7
+minutes after the policy was added). The RestDefinition now lists `unmanagedAttributePolicy` in `requirePresentFields`; a spec that leaves the
+policy out is not compared. Proof: step F of `tests/user-attributes/run.sh`.
+
+## 2026-12-17 — unreleased: `KeycloakUser.attributes` (create-only)
+
+**Why.** A realm standing in for an external identity provider needs test users with attributes (for example `department=engineering`)
+that a client mapper puts into a claim or SAML attribute, which the broker then maps to a group. The user kind had no way to declare
+them.
+
+**Ownership, and why create-only.** identity-lifecycle writes user attributes: it stamps one on the users it creates, and the realm chart
+writes none. Keycloak's `PUT /users/{id}` replaces the whole attribute map when the body has an `attributes` field and leaves the
+attributes alone when it has none (measured in CI, `tests/user-attributes`), and rest-dynamic-controller's update body cannot express
+"only the declared keys". A reconciled map would erase the other writer's attributes, so `attributes` is on the create body only
+(`UserUpdateRepresentation` lacks it, `compareScope: updatable`), the mechanism `enabled` and `requiredActions` already use
+(#111). An attribute set outside the resource survives every update; editing the CR field after create changes nothing in Keycloak.
+
+**Realm prerequisite.** Keycloak 26 drops an attribute its user profile does not declare unless `unmanagedAttributePolicy` allows it
+(measured: dropped silently on create in `master`). Declare the attribute through `KeycloakUserProfile`, or set the policy.
+Gate: `hack/check-user-update-schema.py` now lists `attributes` as create-only. Proof: `tests/user-attributes/run.sh`.
+
 ## 2026-12-17 — 0.23.0: KeycloakUserGroupMembership
 
 **Why.** `KeycloakUser.groups` applies only when the user is created (Keycloak's user update ignores it), so a user created without a group, or whose

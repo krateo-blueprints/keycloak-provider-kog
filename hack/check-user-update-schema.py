@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KeycloakUser.enabled and requiredActions are create-only: the update body must be the create body minus them, with compareScope updatable.
+"""KeycloakUser.enabled, requiredActions and attributes are create-only: the update body must be the create body minus them, with compareScope updatable.
 
 WHY: `enabled` is sent on create and then left alone, so identity-lifecycle can deactivate a leaver without this
 chart's controller re-enabling the account (krateo-blueprints/keycloak-provider-kog#111). The mechanism is the
@@ -24,7 +24,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 ASSET = ROOT / "helm/keycloak-config-kog/assets/user.yaml"
 RD = ROOT / "helm/keycloak-config-kog/templates/rd-user.yaml"
-CREATE_ONLY = {"enabled", "requiredActions"}
+CREATE_ONLY = {"enabled", "requiredActions", "attributes"}
 
 
 def ref(op):
