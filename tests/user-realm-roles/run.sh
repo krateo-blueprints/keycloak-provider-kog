@@ -6,6 +6,7 @@
 #   KeycloakUser credentials[].applyOn: create   the password is sent on create only, never on update
 #
 #   OASGEN_VERSION=1.15.0 tests/user-realm-roles/run.sh
+#   OASGEN_VERSION=1.16.0 STAMP_EXPECT=fixed tests/user-realm-roles/run.sh   # the first release with the oasgen#1282 fix
 #
 # Every credential is generated inside this script, piped into a Secret and never printed. Acceptance, each a PASS/FAIL line:
 #   user         a master-realm user created with credentials applyOn=create, temporary=true, valueSecretRef and
@@ -443,12 +444,13 @@ for i in 1 2 3 4 5; do
 done
 [ "$SAME" = 1 ] && pass "STABILITY: status.reason was identical and non-empty on 5 consecutive reads 10 s apart" || fail "STABILITY: status.reason changed or was empty between reads"
 rs_summary stability
-[ "$RS_FAIL" = 0 ] && pass "READY: no Ready=True sample outside the known oasgen#1282 window ($RS_KNOWN known of $RS_TOTAL)" || fail "READY: $RS_FAIL sample(s) were Ready=True with a non-empty status.reason and no matching update in the controller log"
+[ "$RS_FAIL" = 0 ] && pass "READY: no Ready=True sample outside the known oasgen#1282 window ($RS_KNOWN known of $RS_TOTAL${STAMP_EXPECT:+, STAMP_EXPECT=$STAMP_EXPECT})" || fail "READY: $RS_FAIL sample(s) were Ready=True with a non-empty status.reason and no matching update in the controller log"
 # STAMP-CYCLES (oasgen#1282, deterministic): keep bad-roles in drift for several controller updates (~90 s apart), sampling the Ready
 # condition (status and lastTransitionTime) every 5 s, then judge each update cycle against the controller log (tests/lib/stamp_cycles.py).
 # The first update after the CR's creation is excluded and a cycle needs a Ready=False sample before its update, so the window must hold
 # at least 3 updates: STAMP_WINDOW seconds (300, five minutes) are added to the run. The check FAILS when nothing was judged, on an
-# unexplained stamp, and (STAMP_EXPECT unset) when no cycle shows the defect: the positive control. After an oasgen fix set STAMP_EXPECT=fixed.
+# unexplained stamp, and (STAMP_EXPECT unset) when no cycle shows the defect: the positive control. With STAMP_EXPECT=fixed (set by the workflow matrix for oasgen >= 1.16.0, the first release with the fix) the defect must be
+# absent instead, here and in the READY samples above.
 STAMP_WINDOW=300
 : > "$WK/stamp-samples.txt"
 SW0=$(date +%s)
@@ -459,7 +461,7 @@ done
 kc -n $NS logs deploy/keycloak-config-kog-userrealmrolemapping-controller --tail=-1 > "$OUT/stamp-controller.log" 2>&1
 cp "$WK/stamp-samples.txt" "$OUT/stamp-samples.txt"
 python3 "$HERE/../lib/stamp_cycles.py" bad-roles "$OUT/stamp-controller.log" "$OUT/stamp-samples.txt" | tee "$OUT/stamp-cycles.txt"
-[ "${PIPESTATUS[0]}" = 0 ] && pass "STAMP-CYCLES: judged cycles, none unexplained, and the oasgen#1282 positive control holds" || fail "STAMP-CYCLES failed (see the STAMP-CYCLES lines above)"
+[ "${PIPESTATUS[0]}" = 0 ] && pass "STAMP-CYCLES: judged cycles, none unexplained, and $([ "${STAMP_EXPECT:-}" = fixed ] && echo 'the oasgen#1282 window never opened (XPASS, STAMP_EXPECT=fixed)' || echo 'the oasgen#1282 positive control holds')" || fail "STAMP-CYCLES failed (see the STAMP-CYCLES lines above)"
 # POSITIVE control: create the missing role in Keycloak; the reason must go to "" and the CR must become Ready.
 echo "creating realm role admin-does-not-exist: HTTP $(api POST "/roles" -d '{"name":"admin-does-not-exist"}' -o /dev/null -w '%{http_code}')"
 T0=$(date +%s)
