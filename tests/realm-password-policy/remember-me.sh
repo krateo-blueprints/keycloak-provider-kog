@@ -364,10 +364,11 @@ arm() { # arm LABEL REALM USER JQ-FILTER: everything it measures goes to stdout,
   done
   echo "[$L] sessions listed by the admin API after the end: $(apir "$R" GET "/users/$id/sessions" | jq -c '[.[]|{rememberMe}]')"
 }
-arm A rm-a rmu-a '.rememberMe=false | .ssoSessionIdleTimeoutRememberMe=0 | .ssoSessionMaxLifespanRememberMe=0' > $WK/arm-A.out 2>&1 &
-arm B rm-b rmu-b '.rememberMe=false' > $WK/arm-B.out 2>&1 &
-arm C rm-c rmu-c '.' > $WK/arm-C.out 2>&1 &
-wait
+ARMPIDS=
+arm A rm-a rmu-a '.rememberMe=false | .ssoSessionIdleTimeoutRememberMe=0 | .ssoSessionMaxLifespanRememberMe=0' > $WK/arm-A.out 2>&1 & ARMPIDS="$ARMPIDS $!"
+arm B rm-b rmu-b '.rememberMe=false' > $WK/arm-B.out 2>&1 & ARMPIDS="$ARMPIDS $!"
+arm C rm-c rmu-c '.' > $WK/arm-C.out 2>&1 & ARMPIDS="$ARMPIDS $!"
+for p in $ARMPIDS; do wait $p; done   # not a bare wait: the port-forward is a background job too and never ends
 for x in A B C; do cat $WK/arm-$x.out; done | tee $OUT/remember-me-arms.log
 step "result"
 for x in A B C; do
