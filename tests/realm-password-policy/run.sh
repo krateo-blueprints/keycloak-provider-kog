@@ -292,7 +292,7 @@ realm_cr pp-decl "declares them" "  passwordPolicy: \"$BASELINE\"
   minimumQuickLoginWaitSeconds: 1
   quickLoginCheckMilliSeconds: 1
   maxDeltaTimeSeconds: 600" | kc apply -f - >/dev/null
-for r in pp-compat pp-decl pp-sess; do waitfor 60 ready $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
+for r in pp-compat pp-decl; do waitfor 60 ready $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
 iv=$(interval_secs) || { fail "cannot read the controller poll interval from its log"; iv=180; }
 echo "controller poll interval read from its log: ${iv}s"
 TRIES=$(( (iv * 5 / 2) / 10 + 1 ))

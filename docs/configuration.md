@@ -255,7 +255,11 @@ admission:
 An omitted field is not sent, so a `KeycloakRealm` that predates these fields leaves whatever the realm holds (a policy set in the admin console,
 Keycloak's defaults) untouched across an update; `tests/realm-password-policy/run.sh` measures it, with a control that a declared value is
 applied. Declaring `passwordPolicy: ""` clears the policy (measured: Keycloak then holds none). A declared value is applied on create and on update and drift-repaired. `forceExpiredPasswordChange(N)` counts days from the password
-credential's creation date, so it takes effect at the user's next browser sign-in after N days (measured: the page shown is update-password); the password grant (direct access) does not evaluate it. The e2e backdates the stored credential in the test database to prove Keycloak's own evaluation, since the creation date cannot be set through an API.
+credential's creation date, so it takes effect at the user's next browser sign-in after N days (the page shown is update-password); the password grant
+(direct access) does not evaluate it. The e2e plants the age with a test fixture: partialImport (`POST /admin/realms/{realm}/partialImport`, `users[].credentials[].createdDate` in epoch ms) re-imports a user declared through KOG with a credential 89 and 91 days old, reads the date back, and asserts the sign-in.
+
+`ssoSessionMaxLifespan` and `ssoSessionIdleTimeout` (seconds) are declarable on the same resource. Keycloak enforces the idle timeout with a 120 s window on top, so an idle session
+may be accepted up to idle + 120 s; the e2e prints the measured seconds for a continuously refreshed session (max lifespan) and for an unrefreshed one (idle).
 
 ## Group (`resourceGroup`)
 
