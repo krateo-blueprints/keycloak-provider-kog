@@ -532,11 +532,11 @@ waitfor 72 uready usess && pass "KeycloakUser usess Ready" || fail "KeycloakUser
 # Refresh tokens live in files, never in output.
 slogin() { # slogin FILE: password grant, the refresh token goes to FILE; prints the HTTP code
   curl -sS -o $WK/s.json -w '%{http_code}' "$LOCAL/realms/pp-sess/protocol/openid-connect/token" -d grant_type=password -d client_id=sesstest \
-    --data-urlencode "username=usess" --data-urlencode "password=$SESSPW" > $WK/s.code; jq -r .refresh_token $WK/s.json > "$1"; cat $WK/s.code
+    --data-urlencode "username=usess" --data-urlencode "password=$SESSPW" > $WK/s.code; jq -j .refresh_token $WK/s.json > "$1"; cat $WK/s.code
 }
 srefresh() { # srefresh FILE: refresh with the token in FILE; on 200 the new token replaces it; prints the HTTP code
   local c; c=$(curl -sS -o $WK/s.json -w '%{http_code}' "$LOCAL/realms/pp-sess/protocol/openid-connect/token" -d grant_type=refresh_token -d client_id=sesstest --data-urlencode "refresh_token@$1")
-  [ "$c" = 200 ] && jq -r .refresh_token $WK/s.json > "$1"; echo "$c"
+  [ "$c" = 200 ] && jq -j .refresh_token $WK/s.json > "$1"; echo "$c"
 }
 PROBES="30 70 100 130 160 190 215"   # seconds after login at which a session that is never refreshed otherwise is refreshed once
 for t in $PROBES; do [ "$(slogin $WK/idle-$t)" = 200 ] || fail "(e) login for idle probe $t"; done
