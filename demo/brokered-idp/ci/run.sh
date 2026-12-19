@@ -77,7 +77,7 @@ step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
 for p in oidc saml; do for t in a b none off leaver mover rev-out rev-del rev-dis; do secret pw-$p-$t "$(gen)"; done; done
-for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap saml-rev-slo; do secret pw-$u "$(gen)"; done
+for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap saml-rev-slo saml-rev-slo0; do secret pw-$u "$(gen)"; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
 step "second and third host name for the same Keycloak: Services upstream-idp and downstream-idp"
@@ -421,7 +421,7 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   s0=$(dn_sessions $id); T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   echo "MEASURED revoke: $p/$sc: before the action: downstream sessions $s0, upstream sessions $(up_sessions $uid)"
   case $sc in
-    out|soap|cap|slo) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
+    out|soap|cap|slo|slo0) echo "  admin logout of the upstream user (test only): HTTP $(api_admin POST /upstream/users/$uid/logout -d '{}' -o /dev/null -w '%{http_code}')";;
     dis) echo "  admin disable of the upstream user (test only; enabled is create-only on the CR): HTTP $(api_admin PUT /upstream/users/$uid -d "$(api_admin GET /upstream/users/$uid | jq -c '.enabled=false')" -o /dev/null -w '%{http_code}')";;
     del) kc -n $NS delete $UKR upstream-$u --timeout=180s >/dev/null 2>&1; echo "  upstream user deleted through its CR";;
   esac
@@ -432,7 +432,7 @@ rev_arm() { # rev_arm PROTO IDP SCENARIO(out|del|dis)
   RA_LOG=
   if [ "$p" = saml ]; then
     echo "  Keycloak log since $T0 on the SAML logout path (debug), text only:"
-    RA_LOG=$(kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'logout|SessionIndex|brokerSession|backchannel|SAMLEndpoint|SamlProtocol|signature|IDENTITY_PROVIDER|invalid_|destination|Invalid Content-Type' | grep -viE 'GET /admin|token' | sed -E 's/^[0-9: ,-]+//' | cut -c1-320 | sort | uniq -c | sort -rn | head -25)
+    RA_LOG=$(kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'logout|SessionIndex|brokerSession|backchannel|SAMLEndpoint|SamlProtocol|signature|IDENTITY_PROVIDER|invalid_|destination|Invalid Content-Type|Exception|ERROR' | grep -viE 'GET /admin|token' | sed -E 's/^[0-9: ,-]+//' | cut -c1-320 | sort | uniq -c | sort -rn | head -25)
     echo "$RA_LOG"
   fi
   if [ "$s1" = 0 ] && [ "$r" = 400 ]; then RA_VERDICT=works; echo "VERDICT revoke: $p/$sc: WORKS (downstream session ended, refresh refused)"; else RA_VERDICT=fails; echo "VERDICT revoke: $p/$sc: DOES NOT WORK (downstream sessions $s1, refresh $r)"; fi
@@ -546,9 +546,17 @@ apply_kinds $R/60-saml-slo.yaml KeycloakIdentityProviderMapper; all_ready $R/60-
 [ "$(api_admin GET /upstream/clients?clientId=$DSLO_URL/realms/downstream-slo | jq -r '.[0].attributes.saml_single_logout_service_url_post')" = "$DSLO_URL/realms/downstream-slo/broker/upstream-saml/endpoint" ] \
   && pass "slo: the single logout service URL of the upstream client is the downstream realm's own URL for the endpoint" || fail "slo: single logout URL not as declared"
 DSR=downstream-slo
+# Without a single logout service URL on the downstream provider the request is accepted and processed, but the provider cannot build
+# its LogoutResponse and the failure undoes the logout (negative control); with the URL declared on the provider CR it works.
+rev_arm saml upstream-saml slo0
+[ "$RA_VERDICT" = fails ] && pass "slo: control: with the right Destination but no singleLogoutServiceUrl on the downstream provider the downstream session survives" || fail "slo: control: verdict $RA_VERDICT without singleLogoutServiceUrl"
+echo "$RA_LOG" | grep -q 'invalid_destination' && fail "slo: the downstream refused the request with invalid_destination although the realm is served under the logout URL" || pass "slo: the request now passes the Destination check (no invalid_destination event)"
+echo "$RA_LOG" | grep -q 'logout request' && pass "slo: the downstream provider received and processed the LogoutRequest (debug line '** logout request')" || fail "slo: no '** logout request' debug line downstream"
+kc -n $NS patch keycloakidentityproviders.keycloak.ogen.krateo.io downstream-slo-upstream-saml --type merge -p "{\"spec\":{\"config\":{\"singleLogoutServiceUrl\":\"$UPSTREAM_URL/realms/upstream/protocol/saml\"}}}" >/dev/null
+until_ev 36 5 '[ -n "$(api_admin GET /downstream-slo/identity-provider/instances/upstream-saml | jq -r ".config.singleLogoutServiceUrl // empty")" ]' \
+  && pass "slo: singleLogoutServiceUrl declared on the downstream provider CR reached Keycloak" || fail "slo: singleLogoutServiceUrl not seen"
 rev_arm saml upstream-saml slo
 [ "$RA_VERDICT" = works ] && pass "slo: SAML single logout WORKS: the upstream admin logout ended the downstream session and its refresh token is refused" || fail "slo: the downstream session survived (see the measurements above)"
-echo "$RA_LOG" | grep -q 'invalid_destination' && fail "slo: the downstream still refused the request with invalid_destination" || pass "slo: control: no invalid_destination event this time (the negative arm 'saml/out' above, same signed request, is refused with it)"
 DSR=downstream
 
 # ---- group update and delete through the CR

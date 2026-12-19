@@ -69,7 +69,9 @@ Measured on Keycloak 26.6.3 (`MEASURED` / `VERDICT` / `PASS` lines in the run lo
   (`SAMLEndpoint`, `DestinationValidator`); it logs the event `IDENTITY_PROVIDER_RESPONSE_ERROR ... error="invalid_saml_response",
   reason="invalid_destination"` and nothing at the other levels, so the session survives silently. A realm whose URL is the public host
   therefore cannot be reached on an in-cluster URL; in the working arm the downstream realm's `frontendUrl` is the very URL the upstream
-  client calls. Both client attributes (`saml_single_logout_service_url_post`, `saml.authnstatement` so that the assertion carries the
+  client calls. Second condition: the downstream provider must declare `config.singleLogoutServiceUrl` (the upstream's logout endpoint) on its
+  `KeycloakIdentityProvider` CR; the request is then processed and its `LogoutResponse` can be built. Without it the run measures that the
+  session survives although the request was received (`** logout request` debug line). Both client attributes (`saml_single_logout_service_url_post`, `saml.authnstatement` so that the assertion carries the
   `SessionIndex` the provider uses to find the session) are declared on the `KeycloakClient` CR; the realm URL is `attributes.frontendUrl`
   on the `KeycloakRealm` CR.
 - **A SOAP single logout service does not help.** Declaring `saml_single_logout_service_url_soap` on the client makes the upstream POST
