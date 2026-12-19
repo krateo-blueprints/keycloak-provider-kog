@@ -11,43 +11,55 @@ spec:
   resourceGroup: {{ .Values.resourceGroup }}
   resource:
     kind: {{ $kogRD.group.kind }}
-    # Top-level realm group. `name` natural key; UUID {id} resolved via findby.
-    # `realmRoles`/`clientRoles` carry the role assignments that the Keystone
-    # mapping later turns into OpenStack project/role grants.
+    # A realm group, top-level or nested. Keycloak creates a child through POST .../groups/{parentId}/children and
+    # deletes a whole subtree with a single DELETE, and addresses every group only by its UUID, so all lifecycle verbs
+    # are DELEGATED to Snowplow RESTActions (templates/restactions-group.yaml) that resolve the group by its PATH
+    # (spec.parentPath + "/" + spec.name), create it under its parent, and refuse a delete while it has children.
+    # `identifiers` stays [name]: it is immutable on a RestDefinition, so it is the one thing an upgrade from 0.22.0 cannot
+    # change. It no longer decides anything: the observe is delegated, and the natural key (the path) is composed by the
+    # RESTActions from the spec they receive in full.
     identifiers:
       - name
     additionalStatusFields:
       - id
+      - found
+      - path
+      - inSync
+      - reason
     excludedSpecFields:
       - id
     verbsDescription:
-      - action: findby
-        method: GET
-        path: /admin/realms/{realm}/groups
+      # Shapes the CRD (the {realm} path parameter and the body); never executed, createApiRef takes its place.
       - action: create
         method: POST
         path: /admin/realms/{realm}/groups
-      - action: get
-        method: GET
-        path: /admin/realms/{realm}/groups/{id}
-        requestFieldMapping:
-          - inPath: id
-            inCustomResource: status.id
-      - action: update
-        method: PUT
-        path: /admin/realms/{realm}/groups/{id}
-        # Keycloak fills this map with server-side keys the CR does not declare; the PUT would send it
-        # whole and delete them. Merged with what Keycloak holds (oasgen-provider >= 0.76.0, #737).
-        partialFields:
-          - attributes
-          - clientRoles
-        requestFieldMapping:
-          - inPath: id
-            inCustomResource: status.id
-      - action: delete
-        method: DELETE
-        path: /admin/realms/{realm}/groups/{id}
-        requestFieldMapping:
-          - inPath: id
-            inCustomResource: status.id
+      # NO get / findby / update / delete verb: a group answers 200 or 404 by path only, and the delete is guarded by the
+      # delete RESTAction, which verifies its own outcome.
+    observeApiRef:
+      name: {{ .Release.Name }}-group-observe
+      namespace: {{ .Release.Namespace }}
+      # NEVER "absent": rest-dynamic-controller writes the status only for a resource it finds, and a child whose parent does
+      # not exist yet must still say so (status.reason). A group that does not exist is drift instead: the apply creates it.
+      notFoundExpr:
+        inline: 'false'
+      statusSchema:
+        name: string
+        id: string
+        found: boolean
+        path: string
+        inSync: boolean
+        reason: string
+      # Drift => update, which is the same idempotent create-or-converge as the create: the group does not exist yet, or a declared
+      # attribute differs from what Keycloak holds.
+      upToDateExpr:
+        inline: '(.status.found // false) and (.status.inSync // false)'
+    createApiRef:
+      name: {{ .Release.Name }}-group-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-group-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-group-delete
+      namespace: {{ .Release.Namespace }}
 {{- end }}

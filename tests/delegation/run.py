@@ -509,7 +509,7 @@ for desc, kw in (("client not created yet", dict(client=[], scope=OFX["scope"]))
 def raises(program, data):
     """True when the jq program raises: snowplow then fails the resolve, so the controller neither reads an unknown
     as absent (observe) nor releases the finalizer (delete)."""
-    return sh(["jq", "-c", program], input=json.dumps(data)).returncode != 0
+    return sh(["jq", "-c", SEGMENTS_DEF + program], input=json.dumps(data)).returncode != 0
 
 
 for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], scope=OFX["scope"])),
@@ -1179,6 +1179,210 @@ gasset = yaml.safe_load(open(os.path.join(CHART, "assets", "usergroupmembership.
 gprops = gasset["components"]["schemas"]["UserGroupMembershipInput"]["properties"]
 check("username and group are immutable at admission (CEL self == oldSelf), like the siblings' natural keys",
       all(p_["x-kubernetes-validations"][0]["rule"] == "self == oldSelf" for p_ in (gprops["username"], gprops["group"])))
+# KeycloakGroup (observe / apply / delete RESTActions, hierarchical, path is the natural key)
+# ===========================================================================
+print()
+print("KeycloakGroup")
+ggras = {d["metadata"]["name"].split("-group-")[-1]: d
+         for d in docs if d.get("kind") == "RESTAction" and d["metadata"]["name"].startswith("kog-group-")}
+check("rendered RESTActions observe/apply/delete", set(ggras) == {"observe", "apply", "delete"}, sorted(ggras))
+ggrd = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"] == "kog-group")
+ggres = ggrd["spec"]["resource"]
+check("identifiers stay [name]: they are immutable on a RestDefinition, so an upgrade from 0.22.0 cannot change them",
+      ggres["identifiers"] == ["name"], ggres["identifiers"])
+check("only the create verb is declared (it shapes the CRD); no get/findby/update/delete verb",
+      [v["action"] for v in ggres["verbsDescription"]] == ["create"])
+check("create and update delegate to the apply RESTAction, delete to the delete RESTAction",
+      ggres["createApiRef"]["name"] == ggres["updateApiRef"]["name"] == "kog-group-apply" and ggres["deleteApiRef"]["name"] == "kog-group-delete")
+check("additionalStatusFields keeps id first (append-only on an existing RestDefinition)", ggres["additionalStatusFields"][0] == "id", ggres["additionalStatusFields"])
+check("status is typed by statusSchema, covering exactly the composed fields",
+      sorted(ggres["identifiers"] + ggres["additionalStatusFields"]) == sorted(ggres["observeApiRef"]["statusSchema"]))
+GG_NOT_FOUND = ggres["observeApiRef"]["notFoundExpr"]["inline"]
+GG_UP = ggres["observeApiRef"]["upToDateExpr"]["inline"]
+GGF = json.load(open(os.path.join(FIXTURES, "group.json")))
+GGO = {s["name"]: s for s in ggras["observe"]["spec"]["api"]}
+GGA = {s["name"]: s for s in ggras["apply"]["spec"]["api"]}
+GGD = {s["name"]: s for s in ggras["delete"]["spec"]["api"]}
+check("observe chain order grp -> kids -> parent", [s["name"] for s in ggras["observe"]["spec"]["api"]] == ["grp", "kids", "parent"])
+check("apply chain order grp -> parent -> create_child -> create_top -> update", [s["name"] for s in ggras["apply"]["spec"]["api"]] == ["grp", "parent", "create_child", "create_top", "update"])
+check("delete chain order grp -> kids -> del -> verify", [s["name"] for s in ggras["delete"]["spec"]["api"]] == ["grp", "kids", "del", "verify"])
+for kind_, ras_ in (("observe", ggras["observe"]), ("apply", ggras["apply"]), ("delete", ggras["delete"])):
+    check(f"{kind_}: every stage calls Keycloak through the endpoint Secret (none reads the Kubernetes API)",
+          all("endpointRef" in st_ and "/apis/" not in st_["path"] for st_ in ras_["spec"]["api"]))
+check("every multi-segment group path is spliced with segments() (snowplow refuses a plain value that holds a slash: InvalidPath, measured in CI on /legacy-a/kid)",
+      all("segments(" in st_["path"] and 'join("/")' not in st_["path"]
+          for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+          for st_ in R_["spec"]["api"] if "/group-by-path/" in st_["path"]))
+check("segments() is spliced ONLY on GET group-by-path stages: every stage that writes (POST/PUT/DELETE) builds its path from the realm and a resolved id, never from the spec",
+      all(("segments(" not in st_["path"]) for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+          for st_ in R_["spec"]["api"] if st_.get("verb", "GET") != "GET")
+      and all(st_.get("verb", "GET") == "GET" and "/group-by-path/" in st_["path"]
+              for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+              for st_ in R_["spec"]["api"] if "segments(" in st_["path"])
+      and all(".spec." not in st_["path"] and "name" not in st_["path"] and "parentPath" not in st_["path"]
+              for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+              for st_ in R_["spec"]["api"] if st_.get("verb", "GET") != "GET"),
+      [(st_["name"], st_.get("verb", "GET")) for R_ in (ggras["observe"], ggras["apply"], ggras["delete"]) for st_ in R_["spec"]["api"]])
+check("negative control for the check above: a write stage that carried segments() would be caught",
+      not all(("segments(" not in st_["path"]) for st_ in [{"verb": "POST", "path": '${ "/x/" + segments(.p) }'}] if st_.get("verb", "GET") != "GET"))
+
+# The structural validation of the path-like fields (parentPath, name, path) in the OAS asset the CRD is generated from. The RESTActions splice
+# these into a GET path with segments(), so admission refuses what segments() would refuse anyway (belt and braces).
+ggoas = yaml.safe_load(next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"].endswith("-group"))["data"]["group.yaml"])
+ggprops = ggoas["components"]["schemas"]["GroupRepresentation"]["properties"]
+for fld, maxlen in (("parentPath", 1024), ("name", 255), ("path", 1280)):
+    check(f"OAS {fld}: pattern and maxLength {maxlen} declared", "pattern" in ggprops[fld] and ggprops[fld].get("maxLength") == maxlen, ggprops[fld].get("maxLength"))
+PP = re.compile(ggprops["parentPath"]["pattern"]); NM = re.compile(ggprops["name"]["pattern"]); PA = re.compile(ggprops["path"]["pattern"])
+for good in ("/a", "/org-a", "/org-a/team/sub", "/a.b", "/.hidden", "/...", "/a b/c d", "/a%2Fb"):
+    check(f"parentPath accepts {good!r} (control)", bool(PP.search(good)))
+for bad in ("", "/", "a/b", "/a//b", "/a/", "//a", "/a/../b", "/..", "/a/.", "/./a", "/a/./b", "a", "/a/..", "/../a"):
+    check(f"parentPath refuses {bad!r}", not PP.search(bad))
+    check(f"path refuses {bad!r}", not PA.search(bad))
+for good in ("dev", "a.b", ".hidden", "...", "a b", "team-1"):
+    check(f"name accepts {good!r} (control)", bool(NM.search(good)))
+for bad in ("", ".", "..", "a/b", "/a", "a/"):
+    check(f"name refuses {bad!r}", not NM.search(bad))
+check("parentPath maxLength: 1024 chars of '/a' accepted by the pattern, the length cap is what refuses 1025", len("/a" * 512) == 1024 <= ggprops["parentPath"]["maxLength"] < len("/a" * 513))
+check("the group is looked up by PATH (group-by-path), never by listing the realm's groups",
+      all("/group-by-path/" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GGO, GGA, GGD)))
+check("the apply's writes carry no continueOnError (a failed write fails the update)",
+      not any(GGA[n].get("continueOnError") for n in ("create_child", "create_top", "update")))
+
+
+def ggx(name="dev", pp=None, realm="master", attributes=None, **stages):
+    spec = {"realm": realm, "name": name}
+    if pp is not None:
+        spec["parentPath"] = pp
+    if attributes is not None:
+        spec["attributes"] = attributes
+    d = {"name": name, "namespace": "kogns", "spec": spec}
+    d.update(stages)
+    return d
+
+
+NF = [{"code": 404}]
+check("grp path: a top-level group is /<name>",
+      jq(unwrap(GGO["grp"]["path"]), ggx("dev")) == "/admin/realms/master/group-by-path/dev")
+check("grp path: a child is parentPath + / + name, so /org-a/dev is not /dev",
+      jq(unwrap(GGO["grp"]["path"]), ggx("dev", "/org-a")) == "/admin/realms/master/group-by-path/org-a/dev")
+check("grp path: nesting deeper than one level (/org-a/team -> /org-a/team/sub)",
+      jq(unwrap(GGO["grp"]["path"]), ggx("sub", "/org-a/team")) == "/admin/realms/master/group-by-path/org-a/team/sub")
+check("grp path: every segment is url-encoded, the separator kept",
+      jq(unwrap(GGO["grp"]["path"]), ggx("a b", "/x y")) == "/admin/realms/master/group-by-path/x%20y/a%20b")
+check("the apply and the delete resolve the SAME path as the observe",
+      all(jq(unwrap(S["grp"]["path"]), ggx("sub", "/org-a/team")) == "/admin/realms/master/group-by-path/org-a/team/sub" for S in (GGA, GGD)))
+check("the delete's verify re-reads the same path",
+      jq(unwrap(GGD["verify"]["path"]), jq(GGD["verify"]["dependsOn"]["iterator"], ggx("sub", "/org-a/team"))[0]) == "/admin/realms/master/group-by-path/org-a/team/sub")
+
+GOF = ggras["observe"]["spec"]["filter"]
+o_top = jq(GOF, ggx("dev", attributes={"a": ["1"]}, grp=GGF["top_dev"], kids=[]))
+check("observe: a top-level group that exists -> found, its id, path /dev, in sync, no reason",
+      o_top == {"name": "dev", "found": True, "id": "g-dev", "path": "/dev", "reason": "", "inSync": True}, o_top)
+o_child = jq(GOF, ggx("dev", "/org-a", grp=GGF["org_a_dev"], kids=[], parent=GGF["org_a"]))
+check("observe: /org-a/dev is a different group from /dev (its own id and path)",
+      o_child["id"] == "g-oad" and o_child["path"] == "/org-a/dev" and o_top["id"] != o_child["id"], o_child)
+o_absent = jq(GOF, ggx("dev", "/org-b", grpError=NF, parent=GGF["org_a"]))
+check("observe (NEGATIVE control): /org-b/dev does not exist although /org-a/dev and /dev do -> not found, no id",
+      o_absent["found"] is False and o_absent["id"] == "" and o_absent["path"] == "/org-b/dev", o_absent)
+o_noparent = jq(GOF, ggx("dev", "/org-c", grpError=NF, parentError=NF))
+check("observe: the parent does not exist -> not found, status.reason names it",
+      o_noparent["found"] is False and o_noparent["reason"] == "parent group not found in realm master: /org-c", o_noparent)
+check("observe: the parent exists, the child does not yet -> not found, no reason",
+      jq(GOF, ggx("dev", "/org-a", grpError=NF, parent=GGF["org_a"]))["reason"] == "")
+o_kids = jq(GOF, ggx("org-a", grp=GGF["org_a"], kids=GGF["kids_of_org_a"]))
+check("observe: a group with children names them in status.reason",
+      o_kids["reason"].endswith("/org-a/dev, /org-a/team") and "child group" in o_kids["reason"], o_kids)
+check("observe (NEGATIVE control): a group with no children has an empty reason", o_top["reason"] == "")
+more = [{"id": "k%d" % i, "name": "c%d" % i, "path": "/org-a/c%d" % i} for i in range(11)]
+check("observe: more than 10 children are truncated with an ellipsis",
+      jq(GOF, ggx("org-a", grp=GGF["org_a"], kids=more))["reason"].endswith("/org-a/c9, ..."))
+check("observe: attributes equal to what Keycloak holds -> in sync",
+      jq(GOF, ggx("org-a", attributes={"tier": ["gold"], "server": ["x"]}, grp=GGF["org_a"], kids=[]))["inSync"] is True)
+check("observe (NEGATIVE control): a key Keycloak holds that the spec no longer declares -> NOT in sync (attributes are authoritative)",
+      jq(GOF, ggx("org-a", attributes={"tier": ["gold"]}, grp=GGF["org_a"], kids=[]))["inSync"] is False)
+check("observe: no attributes declared and none held -> in sync (an existing group that never had any)",
+      jq(GOF, ggx("dev", grp={"id": "g", "name": "dev", "path": "/dev"}, kids=[]))["inSync"] is True
+      and jq(GOF, ggx("dev", attributes={}, grp={"id": "g", "name": "dev", "path": "/dev", "attributes": {}}, kids=[]))["inSync"] is True)
+d_attr = jq(GOF, ggx("org-a", attributes={"tier": ["silver"]}, grp=GGF["org_a"], kids=[]))
+check("observe (NEGATIVE control): a declared attribute that differs -> not in sync", d_attr["inSync"] is False and d_attr["found"] is True, d_attr)
+check("observe: a declared attribute Keycloak lacks -> not in sync",
+      jq(GOF, ggx("org-a", attributes={"new": ["1"]}, grp=GGF["org_a"], kids=[]))["inSync"] is False)
+for k_ in ("grpError", "kidsError", "parentError"):
+    check(f"observe: a non-404 {k_} raises (an unknown is never read as absent)",
+          raises(GOF, ggx("dev", "/org-a", grp=GGF["org_a_dev"], kids=[], parent=GGF["org_a"], **{k_: [{"code": 500}]})))
+check("observe: a 404 in grpError/parentError does not raise", not raises(GOF, ggx("dev", "/org-a", grpError=NF, parentError=NF)))
+check("notFoundExpr is never true: the status of a child whose parent is missing must still be written (status.reason)",
+      all(jq(GG_NOT_FOUND, {"status": st}) is False for st in ({"found": False}, {"found": True}, {})))
+check("upToDateExpr: found and in sync -> up to date; absent or out of sync -> drift (the apply creates / converges)",
+      jq(GG_UP, {"status": {"found": True, "inSync": True}}) is True
+      and jq(GG_UP, {"status": {"found": True, "inSync": False}}) is False
+      and jq(GG_UP, {"status": {"found": False, "inSync": False}}) is False
+      and jq(GG_UP, {"status": {}}) is False)
+
+it = lambda S, st, **kw: jq(S[st]["dependsOn"]["iterator"], ggx(**kw))
+check("apply: a top-level group that is absent -> exactly one create_top, no create_child",
+      [len(it(GGA, "create_top", name="dev", grpError=NF)), len(it(GGA, "create_child", name="dev", grpError=NF))] == [1, 0])
+check("apply: create_top posts name and attributes only where declared",
+      it(GGA, "create_top", name="dev", attributes={"a": ["1"]}, grpError=NF)[0]["body"] == {"name": "dev", "attributes": {"a": ["1"]}})
+ch = jq(GGA["create_child"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grpError=NF, parent=GGF["org_a"]))
+check("apply: a child whose parent exists -> one create_child under the parent's id, no create_top",
+      len(ch) == 1 and ch[0]["pid"] == "g-oa" and ch[0]["body"] == {"name": "dev"}
+      and jq(GGA["create_top"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grpError=NF, parent=GGF["org_a"])) == [], ch)
+check("apply: the child's create path is /groups/<parentId>/children",
+      jq(unwrap(GGA["create_child"]["path"]), ch[0]) == "/admin/realms/master/groups/g-oa/children"
+      and jq(unwrap(GGA["create_top"]["path"]), {"realm": "master"}) == "/admin/realms/master/groups")
+check("apply (NEGATIVE control): a child whose parent is missing creates nothing",
+      jq(GGA["create_child"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grpError=NF, parentError=NF)) == []
+      and jq(GGA["create_top"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grpError=NF, parentError=NF)) == [])
+check("apply: a group that exists is never created again, top-level or child (no duplicate create)",
+      all(jq(GGA[s]["dependsOn"]["iterator"], ggx(n, p, grp=g, parent=GGF["org_a"])) == []
+          for s in ("create_top", "create_child") for n, p, g in (("dev", None, GGF["top_dev"]), ("dev", "/org-a", GGF["org_a_dev"]))))
+check("apply: a failed lookup (non-404) is never read as absent: nothing is created",
+      all(jq(GGA[s]["dependsOn"]["iterator"], ggx("dev", None, grpError=[{"code": 500}])) == []
+          and jq(GGA[s]["dependsOn"]["iterator"], ggx("dev", "/org-a", grpError=[{"code": 500}], parent=GGF["org_a"])) == []
+          for s in ("create_top", "create_child", "update")))
+check("apply: the parent lookup runs only while a child is absent",
+      jq(GGA["parent"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grpError=NF)) == [{"realm": "master", "pp": "/org-a"}]
+      and jq(GGA["parent"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grp=GGF["org_a_dev"])) == []
+      and jq(GGA["parent"]["dependsOn"]["iterator"], ggx("dev", None, grpError=NF)) == [])
+up = jq(GGA["update"]["dependsOn"]["iterator"], ggx("org-a", attributes={"tier": ["silver"], "new": ["1"]}, grp=GGF["org_a"]))
+check("apply: an existing group is updated by id with EXACTLY the declared attributes (a key Keycloak holds and the spec dropped is not sent, so it is removed)",
+      len(up) == 1 and up[0]["id"] == "g-oa" and up[0]["body"] == {"name": "org-a", "attributes": {"tier": ["silver"], "new": ["1"]}}, up)
+up0 = jq(GGA["update"]["dependsOn"]["iterator"], ggx("org-a", grp=GGF["org_a"]))
+check("apply: a spec with no attributes sends an empty map (clears them)", up0[0]["body"]["attributes"] == {}, up0)
+check("apply: nothing to update for a group that does not exist (yet)", jq(GGA["update"]["dependsOn"]["iterator"], ggx("dev", grpError=NF)) == [])
+check("apply: the update path is /groups/<id> (PUT)", GGA["update"]["verb"] == "PUT" and jq(unwrap(GGA["update"]["path"]), up[0]) == "/admin/realms/master/groups/g-oa")
+
+GDF = ggras["delete"]["spec"]["filter"]
+check("delete: the children are read from the group's id",
+      jq(GGD["kids"]["dependsOn"]["iterator"], ggx("org-a", grp=GGF["org_a"])) == [{"realm": "master", "id": "g-oa"}]
+      and jq(unwrap(GGD["kids"]["path"]), {"realm": "master", "id": "g-oa"}).startswith("/admin/realms/master/groups/g-oa/children"))
+check("delete: a leaf group (no children) is deleted by id",
+      jq(GGD["del"]["dependsOn"]["iterator"], ggx("dev", "/org-a", grp=GGF["org_a_dev"], kids=[])) == [{"realm": "master", "id": "g-oad"}])
+check("delete (NEGATIVE control): a group with children is NOT deleted (the DELETE would remove the whole subtree)",
+      jq(GGD["del"]["dependsOn"]["iterator"], ggx("org-a", grp=GGF["org_a"], kids=GGF["kids_of_org_a"])) == [])
+check("delete: a group that is already gone -> nothing to delete", jq(GGD["del"]["dependsOn"]["iterator"], ggx("dev", grpError=NF)) == [])
+check("delete: a failed lookup of the children deletes nothing",
+      jq(GGD["del"]["dependsOn"]["iterator"], ggx("org-a", grp=GGF["org_a"], kidsError=[{"code": 500}])) == [])
+check("delete: gone and verified -> {} (the finalizer is released)", jq(GDF, ggx("dev", grp=GGF["top_dev"], kids=[], verifyError=NF)) == {})
+check("delete: already gone (404 on the lookup and on the re-read) -> {}", jq(GDF, ggx("dev", grpError=NF, verifyError=NF)) == {})
+check("delete (NEGATIVE control): children present raises, so the finalizer is held",
+      raises(GDF, ggx("org-a", grp=GGF["org_a"], kids=GGF["kids_of_org_a"], verify=GGF["org_a"])))
+check("delete (NEGATIVE control): the group still there after the delete raises",
+      raises(GDF, ggx("dev", grp=GGF["top_dev"], kids=[], verify=GGF["top_dev"])))
+for k_ in ("grpError", "kidsError", "deleteError", "verifyError"):
+    check(f"delete (NEGATIVE control): a non-404 {k_} raises", raises(GDF, ggx("dev", grp=GGF["top_dev"], kids=[], **{"verifyError": NF, k_: [{"code": 500}]})))
+ggasset = yaml.safe_load(open(os.path.join(CHART, "assets", "group.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
+ggs = ggasset["components"]["schemas"]["GroupRepresentation"]
+ggp = ggs["properties"]
+check("name and parentPath are immutable at admission (CEL self == oldSelf)",
+      all(ggp[n]["x-kubernetes-validations"][0]["rule"] == "self == oldSelf" for n in ("name", "parentPath")))
+check("parentPath can be neither added to nor removed from an existing group (object-level rule)",
+      ggs["x-kubernetes-validations"][0]["rule"] == "has(self.parentPath) == has(oldSelf.parentPath)")
+check("parentPath is a path (leading slash, no trailing one); name holds no slash",
+      all(re.match(ggp["parentPath"]["pattern"], v) for v in ("/org-a", "/org-a/team")) and not any(re.match(ggp["parentPath"]["pattern"], v) for v in ("org-a", "/org-a/", "/", "//a"))
+      and re.match(ggp["name"]["pattern"], "dev") and not re.match(ggp["name"]["pattern"], "a/b"))
+check("parentPath is optional (existing top-level groups declare none)", "parentPath" not in ggs["required"], ggs["required"])
 GPAT, GMAX, GMIN = gprops["group"]["pattern"], gprops["group"]["maxLength"], gprops["group"].get("minLength", 0)
 
 
@@ -1192,7 +1396,9 @@ for v_ in ("/org/team", "/team-a", "/a", "/team a/ops", "/org/.hidden", "/org/..
 for v_ in ("/a//b", "/a/../b", "/a/./b", "a/b", "", "/", "//", "/a/b/", "/..", "/.", "/a/..", "/a/.", "//a", "team-a", "/" + "a" * GMAX):
     check(f"spec.group schema: {v_[:40]!r} is refused", not group_ok(v_))
 check("spec.group has a sane maxLength", 0 < GMAX <= 4096, GMAX)
+check("group is a path: it must start with a slash", re.match(gprops["group"]["pattern"], "/team-a") and not re.match(gprops["group"]["pattern"], "team-a"))
 
+# ====================================================================
 # ---------------------------------------------------------------------------
 print()
 if FAILS:

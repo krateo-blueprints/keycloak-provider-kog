@@ -219,7 +219,7 @@
         "group": {
           "type": "object",
           "title": "Group",
-          "description": "KeycloakGroup RestDefinition.",
+          "description": "KeycloakGroup RestDefinition: a realm group, top-level or nested through spec.parentPath, keyed by its path. Lifecycle verbs are delegated to Snowplow RESTActions (a child is created through a different endpoint, and the delete is refused while the group has children), so it requires the snowplow endpoint Secret (snowplow.endpointSecretName) and snowplow + authn wired into the rdc deployment.",
           "properties": {
             "enabled": {
               "type": "boolean",

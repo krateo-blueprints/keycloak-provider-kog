@@ -19,14 +19,46 @@ components:
   schemas:
     GroupRepresentation:
       type: object
+      # parentPath may be neither added to nor removed from an existing group (a field-level rule cannot see that: a
+      # transition rule runs only where both objects hold the field).
+      x-kubernetes-validations:
+      - rule: has(self.parentPath) == has(oldSelf.parentPath)
+        message: parentPath cannot be added to or removed from an existing group, the group's path would move
       required:
       - name
       properties:
         name:
           type: string
-          description: Group name. Natural key (findby).
+          minLength: 1
+          maxLength: 255
+          # One path segment: no slash, and not "." or ".." (RE2 has no lookahead, so the three shapes of a segment that is not
+          # one of those are spelled out). The group name becomes the last segment of the path a RESTAction looks up.
+          pattern: '^(?:[^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)$'
+          description: Group name, without a slash (a group is addressed by its path, so a slash would split it), and not "." or "..". Unique
+            only among the groups of one parent; the natural key is the path, parentPath + "/" + name. Immutable
+            (a rename would create a second group and orphan the first).
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: name is immutable after create, a changed name would create a second group and leave the first in place
+        parentPath:
+          type: string
+          maxLength: 1024
+          # Every segment non-empty and not "." or "..": "/a//b", "/a/../b", "a/b", a trailing slash and "" are refused at admission.
+          # The RESTActions splice this value into a GET path with snowplow's segments(), which refuses the same shapes again at run time.
+          pattern: '^(/(?:[^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$'
+          description: Path of the parent group, with its leading slash and no trailing one, e.g. /org-a or /org-a/team; no empty, "." or ".." segment.
+            Absent means a top-level group. The group is created as a child of the group at that path, which must exist
+            (the CR stays unready and status.reason names it until it does). Immutable, and it cannot be added to or
+            removed from an existing group, so the path never moves.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: parentPath is immutable after create, a moved group would be created again and the first left in place
         path:
           type: string
+          maxLength: 1280
+          pattern: '^(/(?:[^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$'
+          description: Set by Keycloak (parentPath + "/" + name) and ignored when written; kept so existing resources
+            that declare it stay valid. Declare parentPath instead.
         # Keycloak's GroupRepresentation.attributes is Map<String, List<String>> (upstream OpenAPI and the
         # Admin API). It was typed as a map of strings, so the generated KeycloakGroup CRD rejected every
         # group attribute (measured 2026-11-16: "spec.attributes.pf in body must be of type string").

@@ -38,6 +38,7 @@ blueprint stands up. The full design is in [ARCHITECTURE.md](./ARCHITECTURE.md).
 | `restactions-authenticationexecution.yaml` | four Snowplow `RESTAction`s | the delegated observe/create/update/delete for `KeycloakAuthenticationExecution` |
 | `restactions-serviceaccountrolemapping.yaml` | three Snowplow `RESTAction`s | the delegated observe, apply (create and update) and delete for `KeycloakServiceAccountRoleMapping` |
 | `restactions-userrealmrolemapping.yaml` | three Snowplow `RESTAction`s | the delegated observe, apply (create and update) and delete for `KeycloakUserRealmRoleMapping` |
+| `restactions-group.yaml` | three Snowplow `RESTAction`s | the delegated observe, apply (create under a parent, and update) and delete (refused while the group has children) for `KeycloakGroup` |
 | `restactions-usergroupmembership.yaml` | three Snowplow `RESTAction`s | the delegated observe, apply (create and update) and delete for `KeycloakUserGroupMembership` |
 | `delegation-identity.yaml` | authn `ServiceAccount` CRs + Roles | each delegated kind's controller identity, `get` on only its RESTActions, snowplow `get` on only the Endpoint Secret |
 
@@ -58,7 +59,7 @@ resource kinds are served as `keycloak.ogen.krateo.io/v1` (the version is each O
 | `KeycloakClient` | client | `clientId` → UUID via `findby`; supports inline `protocolMappers` |
 | `KeycloakProtocolMapper` | protocol mapper on a client-scope / pre-existing client | `name` → UUID via `findby`; parent `clientUuid` |
 | `KeycloakClientScope` | client scope | `name` → UUID via `findby` |
-| `KeycloakGroup` | group | `name` → UUID via `findby` |
+| `KeycloakGroup` | group, top-level or nested (`parentPath`) | the path (`parentPath` + `/` + `name`), via delegated Snowplow `RESTAction`s |
 | `KeycloakUser` | realm user (credentials sourced from a Secret) | `username` → UUID via `findby` |
 | `KeycloakIdentityProvider` | IdP instance (e.g. GitHub broker) | natural key `alias` (direct) |
 | `KeycloakIdentityProviderMapper` | mapper on an IdP instance | `name` → UUID via `findby`; parent `alias` |

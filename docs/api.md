@@ -71,7 +71,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakClient` | findby `…/clients`; create `POST …/clients`; get/update/delete `…/clients/{id}` | `clientId` → `id` via findby; inline `protocolMappers` matched by mapper `name` (see below); confidential secret from a Secret (`clientSecretRef`) |
 | `KeycloakProtocolMapper` | findby + CRUD on `…/client-scopes` or client mappers | `name` → UUID via findby; parent `clientUuid` |
 | `KeycloakClientScope` | findby + CRUD on `…/client-scopes/{id}` | `name` → UUID via findby |
-| `KeycloakGroup` | findby + CRUD on `…/groups/{id}` | `name` → UUID via findby |
+| `KeycloakGroup` | delegated — see below (0.24.0; plain findby + CRUD before) | the path, `parentPath` + `/` + `name` |
 | `KeycloakUser` | findby + CRUD on `…/users/{id}`; credentials from a Secret | `username` → UUID via findby |
 | `KeycloakIdentityProvider` | CRUD on `…/identity-provider/instances/{alias}`; client secret from a Secret (`clientSecretRef`) | natural key `alias` |
 | `KeycloakIdentityProviderMapper` | findby + CRUD on IdP mappers | `name` → UUID via findby; needs both `alias` (path) **and** `identityProviderAlias` (body) |
@@ -286,6 +286,74 @@ spec:
 
 Same deployment requirements as `KeycloakServiceAccountRoleMapping` (Snowplow + authn wired into the rest-dynamic-controller
 deployment, the Endpoint Secret, and the controller identity the chart renders).
+
+## KeycloakGroup — the delegated contract (hierarchical groups, 0.24.0)
+
+> **UPGRADE WARNING (0.24.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
+> reconcile after the upgrade makes a group's attributes in Keycloak equal the CR's `spec.attributes`, so any key set by hand (or by another writer) and not
+> declared on the CR is deleted. **Before upgrading, declare the attributes you want to keep in `spec.attributes`.** To see exactly what would be removed, run
+> the read-only `hack/check-group-attributes.sh --kc-url <keycloak url>` first: it prints, per KeycloakGroup, only the group and the key NAMES (never values or
+> secrets) that Keycloak holds and the CR does not declare; exit 1 means something would be removed. Group ids and memberships are unaffected.
+
+A realm group, top-level or nested. Keycloak creates a child through `POST /groups/{parentId}/children` (not through `POST /groups`), addresses every
+group only by UUID, and deletes the **whole subtree** with a single `DELETE /groups/{id}`. A plain `RestDefinition` can express neither the conditional
+create path nor a guarded delete, so the verbs are delegated to Snowplow `RESTAction`s (`rd-group.yaml` + `restactions-group.yaml`), the shape of
+`KeycloakUserRealmRoleMapping`. Since 0.24.0 the kind therefore needs the same deployment as the other delegated kinds (Snowplow + authn wired into the
+rest-dynamic-controller deployment, the Endpoint Secret, the controller identity the chart renders); it did not before. A nested path is spliced with snowplow's `segments()`, so snowplow must be >= 1.12.66 (see docs/log.md, 0.24.0).
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakGroup
+metadata:
+  name: org-a-dev
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: master
+  name: dev
+  parentPath: /org-a        # absent = a top-level group; /org-a/team creates /org-a/team/dev
+  attributes:
+    tier:
+      - gold
+```
+
+- **The natural key is the PATH**, `parentPath` + `/` + `name` (`/org-a/dev`), resolved with one `GET /group-by-path/<path>` call, never by listing the realm.
+  A name is unique only among the groups of one parent, so `/org-a/dev`, `/org-b/dev` and a top-level `/dev` are three groups, three CRs, updated
+  and deleted independently. The old key, the name alone, matched the realm's **top-level** groups only: a child could never be found (a create on
+  every reconcile) and a child named like a top-level group would have been bound to it.
+- **`parentPath` is optional and immutable**, with a leading slash and no trailing one, every segment non-empty and not `.` or `..`, at most 1024 characters (`/a//b`, `/a/../b`, `a/b`, `/a/` and `""` are refused at admission; `name` is one such segment, at most 255 characters). Deeper nesting works (`parentPath: /org-a/team`).
+  It cannot be added to or removed from an existing group either (an object-level CEL rule, `has(self.parentPath) == has(oldSelf.parentPath)`), so a group's path
+  never moves. **`name` is immutable too**, and holds no slash. A rename used to work through the old `PUT` by `status.id`; the observe now finds the
+  group by path, so a renamed CR would create a second group and orphan the first. To rename, delete the CR and create another; moving a group is not supported.
+- **The parent must exist.** A child whose parent does not exist yet is waited for, not an error: nothing is created, the CR is not Ready,
+  `status.reason` says `parent group not found in realm <realm>: <parentPath>`, and it converges once the parent exists (a parent and its children
+  in one `kubectl apply` is enough).
+- **Delete never orphans.** The delete reads the group's children (`GET /groups/{id}/children`) and **refuses while there are any**: the finalizer is held and the
+  delete is retried, so the parent CR stays Terminating and Keycloak keeps the whole subtree. It completes once the children are gone, in either order of deletion
+  (parent first: it waits; child first: both go). A non-404 failure of any read also holds the finalizer. After the delete the group is re-read and the finalizer
+  is held until it is gone.
+- **`status.reason`** names the group's children (up to ten, then an ellipsis) while it has any: `has child group(s), deleting this group is refused until they are
+  gone: /org-a/dev, /org-a/team`. The observe cannot tell a group that is being deleted from a live one (rest-dynamic-controller passes it no deletion signal), so for a live
+  group the text is informational and does **not** make the CR not Ready; for a Terminating one it is the explanation of the wait. A raised delete error is not the channel
+  (snowplow withholds a raised jq message). For a child it reads the missing parent instead (above).
+- **Update.** The observe never reports a group "absent" (`notFoundExpr: 'false'`, as for `KeycloakUserGroupMembership`, so `status.reason` reaches the CR); a group that
+  does not exist is drift, and the apply (create **and** update) creates it, or `PUT`s its `name` and `attributes`. **`spec.attributes` is authoritative** (0.24.0): after the update
+  Keycloak's attributes equal the spec exactly, so a key removed from the CR is removed from Keycloak, and a CR with no `attributes` clears them. The drift test is "Keycloak's attributes equal the declared ones".
+  Before 0.24.0 the update merged (`partialFields`) and a removed key stayed. **Upgrade note:** an attribute that exists on a group in Keycloak but is not declared on its CR (set by hand or
+  by another writer; none is known in the realm chart, identity-lifecycle or selfservice) is removed by the first reconcile after the upgrade.
+  `realmRoles` and `clientRoles` stay in the schema
+  for the existing resources and are sent as before, but Keycloak's group endpoints ignore them and they take no part in the drift test.
+- **Identifiers: `name`, unchanged.** `identifiers` is immutable on a `RestDefinition`, so an upgrade cannot change it; it no longer decides anything (the observe is delegated and
+  reads the whole spec).
+- **Status fields:** `id` (as before), `found`, `path`, `inSync`, `reason`.
+- **Upgrade from 0.22.0 / 0.23.0.** The existing resources are top-level groups with no `parentPath`: they resolve to the same path, so the observe finds the group Keycloak
+  already holds and reports its id; while the declared attributes still hold they are up to date, so there is no create, no delete and no new id, and an attribute edit still updates in
+  place. CI installs the published 0.22.0 with three groups, upgrades, and compares the Keycloak ids and the admin events before and after (`tests/group-subgroups`). The first
+  reconcile after the upgrade rewrites `status` (the new fields). **Requirement that is new for this kind:** Snowplow and authn must be wired into the rdc deployment and
+  `snowplow.endpointSecretName` must exist; without them an upgraded `KeycloakGroup` can no longer be observed (it is reported as an error, never as absent, so nothing is created or
+  deleted), and `restDefinitions.group.enabled=false` is the way to opt out.
+- **Namespace allowlist.** The `admission` policy matches the whole `resourceGroup`, so the kind was already covered.
 
 ## `KeycloakUser` `credentials[].applyOn`
 
