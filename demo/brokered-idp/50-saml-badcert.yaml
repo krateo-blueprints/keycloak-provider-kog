@@ -1,0 +1,69 @@
+# Signature negative control: see ci/run.sh.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-saml-badcert
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: __PUBLIC__/realms/downstream-badcert
+  protocol: saml
+  enabled: true
+  frontchannelLogout: false
+  redirectUris:
+    - __PUBLIC__/realms/downstream/broker/upstream-saml-badcert/endpoint
+  attributes:
+    saml_assertion_consumer_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml-badcert/endpoint
+    saml_single_logout_service_url_post: __INTERNAL__/realms/downstream/broker/upstream-saml-badcert/endpoint
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    # the assertion carries an AuthnStatement with a SessionIndex, which the downstream provider needs to match a later logout request
+    saml.authnstatement: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: username
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: groups
+        attribute.nameformat: Basic
+        friendly.name: groups
+        full.path: "false"
+        single: "false"
+---
+# Same upstream realm and same URLs as upstream-saml, but the pinned signing certificate is a DIFFERENT valid certificate
+# (generated at run time), so the provider must refuse every assertion the upstream realm signs.
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-saml-badcert
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-badcert
+  providerId: saml
+  displayName: Upstream (SAML, wrong certificate)
+  enabled: true
+  trustEmail: true
+  config:
+    entityId: __PUBLIC__/realms/downstream-badcert
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
+    postBindingAuthnRequest: "true"
+    postBindingResponse: "true"
+    wantAuthnRequestsSigned: "false"
+    validateSignature: "true"
+    signingCertificate: __BAD_CERT__
+    nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
+    principalType: SUBJECT

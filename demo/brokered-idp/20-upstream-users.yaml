@@ -1,0 +1,619 @@
+# Upstream users per protocol: a, b, none (team membership), off (created disabled), leaver (removed later), mover (changes team) (a user brokered over both protocols would collide on username downstream). Their passwords come
+# from Secrets pw-<username>, key `password`, created at runtime. `a` is in team-a, `b` in team-b, `none` in no team.
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-a
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "A"
+  email: oidc-a@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-a
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-b
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "B"
+  email: oidc-b@example.invalid
+  groups:
+    - /team-b
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-b
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-none
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-none
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "None"
+  email: oidc-none@example.invalid
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-none
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-a
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "A"
+  email: saml-a@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-a
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-b
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "B"
+  email: saml-b@example.invalid
+  groups:
+    - /team-b
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-b
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-none
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-none
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "None"
+  email: saml-none@example.invalid
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-none
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-off
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-off
+  enabled: false
+  emailVerified: true
+  firstName: User
+  lastName: "Off"
+  email: oidc-off@example.invalid
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-off
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-leaver
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-leaver
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Leaver"
+  email: oidc-leaver@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-leaver
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-mover
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-mover
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Mover"
+  email: oidc-mover@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-mover
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-off
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-off
+  enabled: false
+  emailVerified: true
+  firstName: User
+  lastName: "Off"
+  email: saml-off@example.invalid
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-off
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-leaver
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-leaver
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Leaver"
+  email: saml-leaver@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-leaver
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-mover
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-mover
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Mover"
+  email: saml-mover@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-mover
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-rev-out
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-rev-out
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: oidc-rev-out@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-rev-out
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-rev-del
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-rev-del
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: oidc-rev-del@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-rev-del
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-rev-dis
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-rev-dis
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: oidc-rev-dis@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-rev-dis
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-out
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-out
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-out@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-out
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-del
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-del
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-del@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-del
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-dis
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-dis
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-dis@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-dis
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-bad
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-bad
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-bad@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-bad
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-idle
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-idle
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: oidc-idle@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-idle
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-oidc-keep
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: oidc-keep
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: oidc-keep@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-oidc-keep
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-soap
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-soap
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-soap@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-soap
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-cap
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-cap
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-cap@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-cap
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-slo
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-slo
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-slo@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-slo
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-rev-slo0
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-rev-slo0
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: "Rev"
+  email: saml-rev-slo0@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-rev-slo0
+        key: password

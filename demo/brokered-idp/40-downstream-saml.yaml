@@ -1,0 +1,129 @@
+# The SAML broker. `signingCertificate` is the upstream realm's active signing certificate, read from its public SAML metadata
+# descriptor by ci/run.sh once the upstream realm is Ready (a value that exists only after the realm does, so it cannot be
+# in the same manifest as the realm).
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-saml
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml
+  providerId: saml
+  displayName: Upstream (SAML)
+  enabled: true
+  trustEmail: true
+  firstBrokerLoginFlowAlias: first broker login
+  config:
+    entityId: __PUBLIC__/realms/downstream
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
+    postBindingAuthnRequest: "true"
+    postBindingResponse: "true"
+    wantAuthnRequestsSigned: "false"
+    validateSignature: "true"
+    signingCertificate: __SAML_CERT__
+    nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
+    principalType: SUBJECT
+    backchannelSupported: "true"
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-import-email
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml
+  name: import-email
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: email
+    user.attribute: email
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-import-firstname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml
+  name: import-firstName
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: firstName
+    user.attribute: firstName
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-import-lastname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml
+  name: import-lastName
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: lastName
+    user.attribute: lastName
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-team-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml
+  name: team-a-to-group
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-advanced-group-idp-mapper
+  config:
+    attributes: '[{"key":"groups","value":"team-a"}]'
+    are.attribute.values.regex: "false"
+    group: /downstream-a
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-team-b
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml
+  name: team-b-to-group
+  identityProviderAlias: upstream-saml
+  identityProviderMapper: saml-advanced-group-idp-mapper
+  config:
+    attributes: '[{"key":"groups","value":"team-b"}]'
+    are.attribute.values.regex: "false"
+    group: /downstream-b
+    syncMode: FORCE
