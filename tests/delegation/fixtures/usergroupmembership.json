@@ -33,34 +33,16 @@
       "path": "/team-b"
     }
   ],
-  "tree_nested": [
-    {
-      "id": "g-p",
-      "name": "org-a",
-      "path": "/org-a",
-      "subGroups": [
-        {
-          "id": "g-dev-a",
-          "name": "dev",
-          "path": "/org-a/dev",
-          "subGroups": []
-        }
-      ]
-    },
-    {
-      "id": "g-q",
-      "name": "org-b",
-      "path": "/org-b",
-      "subGroups": [
-        {
-          "id": "g-dev-b",
-          "name": "dev",
-          "path": "/org-b/dev",
-          "subGroups": []
-        }
-      ]
-    }
-  ],
+  "group_dev_a": {
+    "id": "g-dev-a",
+    "name": "dev",
+    "path": "/org-a/dev"
+  },
+  "group_dev_b": {
+    "id": "g-dev-b",
+    "name": "dev",
+    "path": "/org-b/dev"
+  },
   "member_of_dev_a": [
     {
       "id": "g-dev-a",

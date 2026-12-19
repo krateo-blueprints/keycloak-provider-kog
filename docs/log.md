@@ -19,7 +19,7 @@ membership has to change later, had no declarative way to join or leave one. The
 **What.** `KeycloakUserGroupMembership`, one user in one group, keyed `(realm, username, group)`; `restDefinitions.usergroupmembership.{enabled,kind}`, on by default.
 Delegated to three Snowplow RESTActions like `KeycloakClientOptionalClientScope` (the chain resolves the user by username, the group with one `group-by-path` call, and reads the user's groups).
 No get verb. Create and update are the same idempotent `PUT /users/{id}/groups/{groupId}`; delete is the `DELETE` plus a re-read that holds the finalizer until the user has left.
-The group is addressed by **path**, not name, because a name is unique only among the groups of one parent. It is resolved with `GET /groups?search=<leaf>&exact=true` and matched on `path` in the returned tree: `group-by-path` is unusable because snowplow refuses a slash (literal or `%2F`) in an interpolated request path (measured in CI, `InvalidPath`), which failed every nested path until the e2e's nested case caught it.
+The group is addressed by **path**, not name, because a name is unique only among the groups of one parent. It is resolved with `GET /group-by-path/<path>`, the path spliced with snowplow's `segments()` (see the 2026-12-19 entry below): a plain interpolated value holding a slash, literal or `%2F`, is refused by snowplow (`InvalidPath`, measured in CI), which failed every nested path until the e2e's nested case caught it.
 
 **Decisions.**
 - `username` and `group` are **immutable** (CEL `self == oldSelf`): with no get verb nothing could find and remove the old membership, so an edit would only add the new one.
@@ -31,6 +31,16 @@ The group is addressed by **path**, not name, because a name is unique only amon
 **Proof.** helm-unittest, `tests/delegation` (the exact jq programs on fixtures, with negative controls), and the `user-group-membership` workflow on kind with a real Keycloak at
 oasgen-provider 1.11.0 and 1.15.0: join, leave (the user and both groups survive), re-join, the measured drift, a missing group named then converging, immutability, admission.
 The nested path `/parent/child` is proven end to end (the subgroup fixture is made through the admin API, since `KeycloakGroup` creates top-level groups only), with a same-leaf-name negative control under another parent.
+
+## 2026-12-19 — nested group paths: snowplow's path guard and segments()
+
+**Why.** snowplow's path-injection guard (#1123) refuses an interpolated request-path value that contains `/` (literal or `%2F`): the stage is not sent and the reason is `InvalidPath`. `GET /group-by-path/{path}` therefore failed for every nested path (`/org-a/dev`), and with it the observe and the delete of `KeycloakUserGroupMembership`.
+
+**What.** The three RESTActions splice the path with snowplow's declared multi-segment value, `"/group-by-path/" + segments(.group | ltrimstr("/"))`, the same form `KeycloakGroup` uses. Contract (snowplow `howto/restactions.md`, "Edge cases of segments(E)"): `E` is split on `/`, each piece is escaped as one segment, `.`, `..` and empty pieces are refused, and `segments()` is refused in the query part. It is stable since snowplow 1.12.66, which is the minimum snowplow version for this kind (CI runs 1.12.90). `segments()` is on the `GET group-by-path` stages only; every mutating stage (`PUT`/`DELETE /users/{id}/groups/{groupId}`) uses the resolved ids, asserted offline. The earlier attempt to search `/groups?search=<leaf>` was dropped. The CRD also refuses a malformed `spec.group` at admission (`pattern`, `maxLength: 1024`; `/a//b`, `/a/../b`, `a/b`, a trailing slash and the empty string), so the guard is defence in depth.
+
+**Rule.** Never feed `segments()` caller-controlled input on a stage whose credential the caller does not hold. Here `spec.group` is trusted input: it is written by a party that RBAC authorised to create the CR, in a namespace the KOG's ValidatingAdmissionPolicy allowlists (`admission.*`), and it is read from the CR's own spec, never from `/call` extras. The stage runs with the KOG's Keycloak credential, not the author's, and the splice can only name a group path inside the declared realm: the guard still refuses `.`/`..`/empty pieces.
+
+**Proof.** `tests/delegation` (the exact jq programs with a model of `segments()` including its refusals; the schema pattern accepts `/org/team` and refuses the malformed paths; no mutating stage carries `segments()`) and the `user-group-membership` workflow: the nested join and leave, a same-leaf negative control (`/parent/child` against `/parent2/child`), a malformed `spec.group` refused by kubectl at admission with a control accepted, and Ready sampled through create, the nested join and the missing-group case. On oasgen-provider 1.16.0 (oasgen#1282 fixed) no sample may be Ready=True while `status.member` is false; on 1.11.0 and 1.15.0 that window is a labelled KNOWN-FAIL.
 
 ## 2026-12-16 — namespace allowlist admission policy (admission.*)
 
