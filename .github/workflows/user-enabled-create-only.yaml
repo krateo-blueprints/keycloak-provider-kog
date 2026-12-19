@@ -4,8 +4,8 @@ name: user-enabled-create-only
 # (krateo-blueprints/keycloak-provider-kog#111): see tests/user-enabled/run.sh for the acceptance lines.
 #   fresh   the chart of this commit, installed fresh
 #   upgrade published keycloak-config-kog 0.17.2, upgraded to the chart of this commit without --reuse-values
-# oasgen-provider / rest-dynamic-controller 0.98.0, 1.11.0 (the version demo runs) and 1.15.0 for the fresh install;
-# 1.11.0 and 1.15.0 for the upgrade. compareScope: updatable exists in every release since 0.22.0, below this chart's floor.
+# oasgen-provider / rest-dynamic-controller 0.98.0, 1.11.0 (the version demo runs) 1.15.0 and 1.16.0 for the fresh install;
+# 1.11.0, 1.15.0 and 1.16.0 for the upgrade. compareScope: updatable exists in every release since 0.22.0, below this chart's floor.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
 on:
   workflow_dispatch:
@@ -19,6 +19,13 @@ on:
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Every non-PR run (push to main, schedule, dispatch) gets its own group keyed on run_id, so it
+# never queues behind or cancels another run: a shared group would let a third quick push cancel the pending one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prove:
@@ -37,8 +44,12 @@ jobs:
             oasgen: "1.15.0"
           - mode: upgrade
             oasgen: "1.11.0"
+          - mode: fresh
+            oasgen: "1.16.0"
           - mode: upgrade
             oasgen: "1.15.0"
+          - mode: upgrade
+            oasgen: "1.16.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

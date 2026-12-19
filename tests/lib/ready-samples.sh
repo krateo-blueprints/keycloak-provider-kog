@@ -8,6 +8,7 @@
 #     no get/findby verb, "Successfully requested creation of external resource" (rest-dynamic-controller marks that CR Available right
 #     after the one delegated invocation: the same set-Available-before-observe), for that CR whose timestamp is within RS_WINDOW seconds
 #     of the Ready condition's lastTransitionTime (one reconcile).
+# With STAMP_EXPECT=fixed (a controller that carries the oasgen#1282 fix) that exception does not exist: the same sample is a FAIL.
 # Such a sample prints "KNOWN-FAIL (oasgen#1282): ..." with the matching log line, is counted in RS_KNOWN, and is not a failure. A match on a
 # A match on a CREATION line alone is NOT explained: rest-dynamic-controller does not write Available on create (handleCreate sets Creating), so
 # a Ready=True sample whose nearest write is a creation is a FAIL.
@@ -46,7 +47,12 @@ rs_sample() { # rs_sample CRNAME TAG N
       case $mtype in
         update)
           # oasgen#1282: the delegated UPDATE branch sets Available before the next observe.
-          cls=KNOWN; ctl="controller log: $mline (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1)) ;;
+          if [ "${STAMP_EXPECT:-}" = fixed ]; then
+            # STAMP_EXPECT=fixed: the controller is expected to carry the oasgen#1282 fix, so the window is a defect, not a known behaviour.
+            ctl="STAMP_EXPECT=fixed but the oasgen#1282 window opened: controller log: $mline (Ready lastTransitionTime $ltt)"
+          else
+            cls=KNOWN; ctl="controller log: $mline (Ready lastTransitionTime $ltt)"; RS_KNOWN=$((RS_KNOWN+1))
+          fi ;;
         create) ctl="unexplained: nearest write is a creation (rdc does not write Available on create): $mline" ;;
         *) ctl="no write line for $cr within ${RS_WINDOW:-15}s of $ltt ($writes write line(s) in the whole log of deploy/$RS_CTRL)" ;;
       esac
