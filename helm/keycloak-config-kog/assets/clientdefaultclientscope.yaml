@@ -31,7 +31,7 @@ components:
         that ONE assignment; the client's other default scopes are never touched. The natural key is (realm,
         clientId, clientScope); those fields are effectively CREATE-ONLY - changing them re-targets the
         reconcile and leaves the old assignment in place. A scope the client holds as an OPTIONAL scope is
-        NOT moved by Keycloak's PUT (measured): the CR stays unready until the optional assignment is removed. Until the client and the scope both
+        NOT moved by Keycloak's PUT (measured), so the CR stays unready until the optional assignment is removed. Until the client and the scope both
         exist the CR stays unready and retries.
       required:
       - clientId
