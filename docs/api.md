@@ -269,7 +269,7 @@ spec:
 
 - **Identifiers:** `realm`, `username`, `group`. The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
 - **`group` is a path, not a name.** A group name is unique only among the groups of one parent, so a realm may hold several groups with the same
-  name; the path (`/platform`, `/platform/admins`) is unique and is what Keycloak's `group-by-path` resolves in one call. It must start with a slash.
+  name; the path (`/platform`, `/platform/admins`) is unique. It must be a full path: a leading slash, non-empty segments separated by single slashes, no trailing slash, no `.` or `..` segment, at most 1024 characters (enforced at admission by the CRD schema: `^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$`). The RESTActions resolve it with one `GET /group-by-path/<path>`, spliced with snowplow's `segments()` (each `/`-separated piece escaped as one segment; snowplow refuses a plain value holding a slash, literal or `%2F`, as `InvalidPath`). `segments()` appears only on that GET; the `PUT` and `DELETE` of the membership use the resolved ids. Needs snowplow 1.12.66 or later.
 - **Create joins, delete leaves.** `PUT` and `DELETE /users/{id}/groups/{groupId}` are both idempotent. Deleting the CR removes only this membership
   (honouring `krateo.io/deletion-policy`: `orphan` leaves it), then re-reads the user's groups and holds the finalizer until the group is gone from
   them. The user and the group are never touched, and the user's other memberships are never read for convergence nor changed.
@@ -385,6 +385,30 @@ stock). Proof on kind with a real Keycloak: `tests/realm-email-theme/run.sh` (wo
 - **ACR → LoA** is the standard `acr.loa.map` client attribute on
   `KeycloakClient.attributes` (set `default.acr.values` for the default level), so
   issued tokens carry the `acr` claim per level. See `samples/20-authentication-mfa.yaml`.
+
+## `KeycloakUser.attributes` is create-only
+
+`spec.attributes` (a map of attribute name to a list of strings, for example `department: [engineering]`) is sent when the user is
+created and never again. It exists so a realm that stands in for an external identity provider can give its test users attributes that
+a client mapper (`oidc-usermodel-attribute-mapper`) puts into a token claim or SAML attribute.
+
+Why create-only and not reconciled: another owner writes user attributes (identity-lifecycle stamps one on the users it creates), and
+Keycloak's `PUT /users/{id}` **replaces the whole attribute map** when the body carries an `attributes` field, while a PUT without the
+field leaves every attribute alone (both measured in `tests/user-attributes`). A reconciled map would therefore erase the other
+writer's attributes at every poll, and the update request cannot send only the declared keys. Rather than a merge that the update
+cannot express, the field is simply not part of the update (the same mechanism as `enabled`, below). Consequences:
+
+- an attribute set or changed outside this resource (the admin API) is never compared and never reverted, and survives every update of
+  the `KeycloakUser` (asserted in CI);
+- editing `spec.attributes` after create changes nothing in Keycloak; oasgen-provider 1.8.1 and later says so with `Ready=False`,
+  reason `SpecChangeOutsideCompareScope`, until the edit is reverted. Change attributes of an existing user outside this resource.
+
+**The realm must let the attribute exist.** Keycloak 26 keeps only the attributes its declarative user profile knows. Measured on a
+realm with `unmanagedAttributePolicy` unset (the default, including `master`): an attribute that the profile does not declare is
+silently dropped on create (the user is created, `attributes` stays empty, no error). Either declare the attribute in the realm's
+profile (a `KeycloakUserProfile` entry in `attributes`, with `permissions` for the roles that may edit it, e.g. `edit: [admin]`), or
+set `unmanagedAttributePolicy` to `ENABLED` (or `ADMIN_EDIT` / `ADMIN_VIEW`) to accept any attribute. A declared attribute is the
+precise option; both stored the value in the measurement.
 
 ## `KeycloakUser.enabled` and `requiredActions` are create-only
 

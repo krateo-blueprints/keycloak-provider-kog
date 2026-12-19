@@ -48,11 +48,15 @@ components:
             message: username is immutable after create, changing it would join the new user and leave the old membership in place
         group:
           type: string
-          minLength: 1
-          pattern: '^/.+'
+          minLength: 2
+          maxLength: 1024
+          pattern: '^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$'
           description: Path (not the UUID) of the group, with its leading slash, e.g. /platform or /platform/admins
             for the subgroup admins of platform. The path, not the name, because a group name is unique only
-            among the groups of one parent, so the same name may name several groups of a realm.
+            among the groups of one parent, so the same name may name several groups of a realm. A full path
+            only - a leading slash, non-empty segments separated by single slashes, no trailing slash, and no
+            segment that is "." or "..". The RESTActions splice it into a request path with snowplow's segments(),
+            which refuses those pieces too (InvalidPath); this pattern refuses them at admission instead.
           x-kubernetes-validations:
           - rule: self == oldSelf
             message: group is immutable after create, changing it would join the new group and leave the old membership in place

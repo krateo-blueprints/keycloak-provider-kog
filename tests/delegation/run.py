@@ -44,8 +44,10 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
-# snowplow's declared multi-segment path value, segments(E) (>= 1.12.66): E split on "/", each piece escaped as one segment.
-SEGMENTS_DEF = 'def segments(e): e | split("/") | map(@uri) | join("/"); '
+# snowplow's declared multi-segment path value, segments(E) (>= 1.12.66): E is split on "/", each piece is escaped as ONE segment, and
+# ".", ".." and empty pieces are refused (snowplow answers InvalidPath and does not send the stage). Modelled here, refusals included.
+SEGMENTS_DEF = ('def segments(e): e | split("/") | map(if . == "" or . == "." or . == ".." then error("InvalidPath: refused segment") else @uri end) '
+                '| join("/"); ')
 
 
 def jq(program, data):
@@ -1048,8 +1050,18 @@ check("the apply's resolution stages carry no continueOnError (a hard failure tr
 for kind_, ras_ in (("observe", gras["observe"]), ("apply", gras["apply"]), ("delete", gras["delete"])):
     check(f"{kind_}: every stage calls Keycloak through the endpoint Secret (none reads the Kubernetes API)",
           all("endpointRef" in st_ and "/apis/" not in st_["path"] for st_ in ras_["spec"]["api"]))
-check("the group is looked up by PATH (one GET group-by-path), never by listing the realm's groups",
-      all("/group-by-path/" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GO, GA, GD)))
+check("the group is looked up by PATH (one GET group-by-path, spliced with segments()), never by listing the realm's groups",
+      all("/group-by-path/" in GS["grp"]["path"] and "segments(" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GO, GA, GD)))
+check("segments() is used ONLY on the GET group-by-path stage: no other stage of any of the three RESTActions carries it, so every mutating stage "
+      "(PUT join, DELETE leave) addresses the RESOLVED ids",
+      all(("segments(" in st_["path"]) == (st_["name"] == "grp") for ras_ in gras.values() for st_ in ras_["spec"]["api"])
+      and all(st_.get("verb", "GET") == "GET" for ras_ in gras.values() for st_ in ras_["spec"]["api"] if "segments(" in st_["path"])
+      and all("segments(" not in st_["path"] and ".group" not in st_["path"] and ".spec" not in st_["path"]
+              for ras_ in gras.values() for st_ in ras_["spec"]["api"] if st_.get("verb") in ("PUT", "DELETE")))
+check("segments() is never in the query part of a path (snowplow refuses it there): nothing before it carries a '?'",
+      all("?" not in st_["path"].split("segments(")[0] for ras_ in gras.values() for st_ in ras_["spec"]["api"] if "segments(" in st_["path"]))
+check("the expression is the one KeycloakGroup uses: segments(.group | ltrimstr(\"/\"))",
+      all(GS["grp"]["path"] == '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }' for GS in (GO, GA, GD)))
 GIDS = {"realm": "master", "username": "Member-E2E", "group": "/team-a"}
 
 
@@ -1060,13 +1072,18 @@ def gx(group="/team-a", username="Member-E2E", **stages):
     return d
 
 
-check("grp path: leading slash dropped, the whole path ONE url-encoded segment (a nested separator is %2F, never a literal slash: snowplow refuses a literal one)",
-      jq(unwrap(GO["grp"]["path"]), gx(group="/team a/ops")) == "/admin/realms/master/group-by-path/team%20a%2Fops"
-      and jq(unwrap(GO["grp"]["path"]), gx(group="/org-a/dev")) == "/admin/realms/master/group-by-path/org-a%2Fdev"
-      and jq(unwrap(GO["grp"]["path"]), gx(group="/team-a")) == "/admin/realms/master/group-by-path/team-a")
-check("grp path: after the prefix, the interpolated part holds no literal slash, for every stage and every nesting depth",
-      all("/" not in jq(unwrap(GS["grp"]["path"]), gx(group=g_))[len("/admin/realms/master/group-by-path/"):]
-          for GS in (GO, GA, GD) for g_ in ("/a", "/a/b", "/a/b/c d")))
+check("grp path: leading slash dropped, every segment url-encoded as ONE segment, the separator kept (nested paths too)",
+      jq(unwrap(GO["grp"]["path"]), gx(group="/team a/ops")) == "/admin/realms/master/group-by-path/team%20a/ops"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/team-a")) == "/admin/realms/master/group-by-path/team-a"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/org-a/dev")) == "/admin/realms/master/group-by-path/org-a/dev"
+      and jq(unwrap(GO["grp"]["path"]), gx(group="/a%2Fb")) == "/admin/realms/master/group-by-path/a%252Fb")
+for g_ in ("/a//b", "/a/../b", "/a/./b", "/a/b/", "//a"):
+    for nm_, GS in (("observe", GO), ("apply", GA), ("delete", GD)):
+        try:
+            jq(unwrap(GS["grp"]["path"]), gx(group=g_))
+            check(f"{nm_}: segments() refuses {g_!r} (empty, '.' or '..' piece) so the stage is not sent", False)
+        except RuntimeError:
+            check(f"{nm_}: segments() refuses {g_!r} (empty, '.' or '..' piece) so the stage is not sent", True)
 check("the user is matched case-insensitively (Keycloak stores lower case)",
       jq(GO["memberof"]["dependsOn"]["iterator"], gx(user=GF["user"])) == [{"realm": "master", "uid": "u-x"}])
 check("an unknown user resolves memberof to nothing",
@@ -1132,13 +1149,36 @@ for k_ in ("userError", "grpError", "verifyError"):
         check(f"delete (NEGATIVE control): a non-404 {k_} still raises", False)
     except RuntimeError:
         check(f"delete (NEGATIVE control): a non-404 {k_} still raises", True)
+def raised(fn):
+    try:
+        fn()
+        return False
+    except RuntimeError:
+        return True
+
+
+GDA, GDB = GF["group_dev_a"], GF["group_dev_b"]
+o_a = jq(OF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, memberof=GF["member_of_dev_a"]))
+check("NESTED observe: /org-a/dev resolves to ITS dev (g-dev-a) and the user who holds it is a member",
+      o_a == dict(GIDS, group="/org-a/dev", member=True, userId="u-x", groupId="g-dev-a", reason=""), o_a)
+o_b = jq(OF, gx(group="/org-b/dev", user=GF["user"], grp=GDB, memberof=GF["member_of_dev_a"]))
+check("NESTED observe (NEGATIVE control): the same user, holding /org-a/dev only, is NOT a member of /org-b/dev (same leaf name, other parent)",
+      o_b["member"] is False and o_b["groupId"] == "g-dev-b", o_b)
+o_c = jq(OF, gx(group="/dev", user=GF["user"], grpError=[{"code": 404}], memberof=GF["member_of_dev_a"]))
+check("NESTED observe: /dev (top-level, 404 from group-by-path) is neither nested dev: group not found",
+      o_c["member"] is False and o_c["reason"] == "group not found in realm master: /dev", o_c)
+check("NESTED apply: join iterates the nested group's id",
+      jq(GA["join"]["dependsOn"]["iterator"], gx(group="/org-b/dev", user=GF["user"], grp=GDB)) == [{"realm": "master", "uid": "u-x", "gid": "g-dev-b"}])
+check("NESTED delete: leave iterates the nested group's id",
+      jq(GD["leave"]["dependsOn"]["iterator"], gx(group="/org-a/dev", user=GF["user"], grp=GDA)) == [{"realm": "master", "uid": "u-x", "gid": "g-dev-a"}])
+check("NESTED delete (NEGATIVE control): still a member of /org-a/dev after the leave raises",
+      raised(lambda: jq(DF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, verify=GF["member_of_dev_a"]))))
+check("NESTED delete: a member of the OTHER dev only is verified gone from /org-a/dev -> {}",
+      jq(DF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, verify=GF["member_of_dev_b"])) == {})
 gasset = yaml.safe_load(open(os.path.join(CHART, "assets", "usergroupmembership.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
 gprops = gasset["components"]["schemas"]["UserGroupMembershipInput"]["properties"]
 check("username and group are immutable at admission (CEL self == oldSelf), like the siblings' natural keys",
       all(p_["x-kubernetes-validations"][0]["rule"] == "self == oldSelf" for p_ in (gprops["username"], gprops["group"])))
-check("group is a path: it must start with a slash", re.match(gprops["group"]["pattern"], "/team-a") and not re.match(gprops["group"]["pattern"], "team-a"))
-
-# ===========================================================================
 # KeycloakGroup (observe / apply / delete RESTActions, hierarchical, path is the natural key)
 # ===========================================================================
 print()
@@ -1343,7 +1383,22 @@ check("parentPath is a path (leading slash, no trailing one); name holds no slas
       all(re.match(ggp["parentPath"]["pattern"], v) for v in ("/org-a", "/org-a/team")) and not any(re.match(ggp["parentPath"]["pattern"], v) for v in ("org-a", "/org-a/", "/", "//a"))
       and re.match(ggp["name"]["pattern"], "dev") and not re.match(ggp["name"]["pattern"], "a/b"))
 check("parentPath is optional (existing top-level groups declare none)", "parentPath" not in ggs["required"], ggs["required"])
+GPAT, GMAX, GMIN = gprops["group"]["pattern"], gprops["group"]["maxLength"], gprops["group"].get("minLength", 0)
 
+
+def group_ok(v):
+    """What the CRD schema (pattern, minLength, maxLength) admits; the pattern is unanchored in Kubernetes, and anchored here as authored."""
+    return GMIN <= len(v) <= GMAX and re.search(GPAT, v) is not None
+
+
+for v_ in ("/org/team", "/team-a", "/a", "/team a/ops", "/org/.hidden", "/org/..x", "/org/...", "/a.b/c", "/org-a/dev", "/ü/ß"):
+    check(f"spec.group schema (control): {v_!r} is accepted", group_ok(v_))
+for v_ in ("/a//b", "/a/../b", "/a/./b", "a/b", "", "/", "//", "/a/b/", "/..", "/.", "/a/..", "/a/.", "//a", "team-a", "/" + "a" * GMAX):
+    check(f"spec.group schema: {v_[:40]!r} is refused", not group_ok(v_))
+check("spec.group has a sane maxLength", 0 < GMAX <= 4096, GMAX)
+check("group is a path: it must start with a slash", re.match(gprops["group"]["pattern"], "/team-a") and not re.match(gprops["group"]["pattern"], "team-a"))
+
+# ====================================================================
 # ---------------------------------------------------------------------------
 print()
 if FAILS:

@@ -11,6 +11,30 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — unreleased: `KeycloakUserProfile` applies a policy added to an otherwise matching profile
+
+Keycloak returns `unmanagedAttributePolicy` from `GET /users/profile` only once a policy is set, and the default compare skips a spec key the
+observed object lacks. So adding the policy to a profile whose attributes already matched read "up to date" and was never sent (measured in the
+`user-attributes` run on oasgen-provider 1.15.0 and 1.16.0: one update at the first apply, then only "External resource is up to date" for 7
+minutes after the policy was added). The RestDefinition now lists `unmanagedAttributePolicy` in `requirePresentFields`; a spec that leaves the
+policy out is not compared. Proof: step F of `tests/user-attributes/run.sh`.
+
+## 2026-12-17 — unreleased: `KeycloakUser.attributes` (create-only)
+
+**Why.** A realm standing in for an external identity provider needs test users with attributes (for example `department=engineering`)
+that a client mapper puts into a claim or SAML attribute, which the broker then maps to a group. The user kind had no way to declare
+them.
+
+**Ownership, and why create-only.** identity-lifecycle writes user attributes: it stamps one on the users it creates, and the realm chart
+writes none. Keycloak's `PUT /users/{id}` replaces the whole attribute map when the body has an `attributes` field and leaves the
+attributes alone when it has none (measured in CI, `tests/user-attributes`), and rest-dynamic-controller's update body cannot express
+"only the declared keys". A reconciled map would erase the other writer's attributes, so `attributes` is on the create body only
+(`UserUpdateRepresentation` lacks it, `compareScope: updatable`), the mechanism `enabled` and `requiredActions` already use
+(#111). An attribute set outside the resource survives every update; editing the CR field after create changes nothing in Keycloak.
+
+**Realm prerequisite.** Keycloak 26 drops an attribute its user profile does not declare unless `unmanagedAttributePolicy` allows it
+(measured: dropped silently on create in `master`). Declare the attribute through `KeycloakUserProfile`, or set the policy.
+Gate: `hack/check-user-update-schema.py` now lists `attributes` as create-only. Proof: `tests/user-attributes/run.sh`.
 ## 2026-12-17 — 0.24.0: hierarchical KeycloakGroup
 
 > **UPGRADE WARNING (0.24.0): an upgrade REMOVES undeclared, hand-set group attributes.** `KeycloakGroup.spec.attributes` is now authoritative: the first
@@ -47,7 +71,7 @@ membership has to change later, had no declarative way to join or leave one. The
 **What.** `KeycloakUserGroupMembership`, one user in one group, keyed `(realm, username, group)`; `restDefinitions.usergroupmembership.{enabled,kind}`, on by default.
 Delegated to three Snowplow RESTActions like `KeycloakClientOptionalClientScope` (the chain resolves the user by username, the group with one `group-by-path` call, and reads the user's groups).
 No get verb. Create and update are the same idempotent `PUT /users/{id}/groups/{groupId}`; delete is the `DELETE` plus a re-read that holds the finalizer until the user has left.
-The group is addressed by **path**, not name, because a name is unique only among the groups of one parent.
+The group is addressed by **path**, not name, because a name is unique only among the groups of one parent. It is resolved with `GET /group-by-path/<path>`, the path spliced with snowplow's `segments()` (see the 2026-12-19 entry below): a plain interpolated value holding a slash, literal or `%2F`, is refused by snowplow (`InvalidPath`, measured in CI), which failed every nested path until the e2e's nested case caught it.
 
 **Decisions.**
 - `username` and `group` are **immutable** (CEL `self == oldSelf`): with no get verb nothing could find and remove the old membership, so an edit would only add the new one.
@@ -58,7 +82,17 @@ The group is addressed by **path**, not name, because a name is unique only amon
 
 **Proof.** helm-unittest, `tests/delegation` (the exact jq programs on fixtures, with negative controls), and the `user-group-membership` workflow on kind with a real Keycloak at
 oasgen-provider 1.11.0 and 1.15.0: join, leave (the user and both groups survive), re-join, the measured drift, a missing group named then converging, immutability, admission.
-Not covered: a subgroup path (the chart's `KeycloakGroup` creates top-level groups only); the path encoding of a subgroup is proven offline.
+The nested path `/parent/child` is proven end to end (the subgroup fixture is made through the admin API, since `KeycloakGroup` creates top-level groups only), with a same-leaf-name negative control under another parent.
+
+## 2026-12-19 — nested group paths: snowplow's path guard and segments()
+
+**Why.** snowplow's path-injection guard (#1123) refuses an interpolated request-path value that contains `/` (literal or `%2F`): the stage is not sent and the reason is `InvalidPath`. `GET /group-by-path/{path}` therefore failed for every nested path (`/org-a/dev`), and with it the observe and the delete of `KeycloakUserGroupMembership`.
+
+**What.** The three RESTActions splice the path with snowplow's declared multi-segment value, `"/group-by-path/" + segments(.group | ltrimstr("/"))`, the same form `KeycloakGroup` uses. Contract (snowplow `howto/restactions.md`, "Edge cases of segments(E)"): `E` is split on `/`, each piece is escaped as one segment, `.`, `..` and empty pieces are refused, and `segments()` is refused in the query part. It is stable since snowplow 1.12.66, which is the minimum snowplow version for this kind (CI runs 1.12.90). `segments()` is on the `GET group-by-path` stages only; every mutating stage (`PUT`/`DELETE /users/{id}/groups/{groupId}`) uses the resolved ids, asserted offline. The earlier attempt to search `/groups?search=<leaf>` was dropped. The CRD also refuses a malformed `spec.group` at admission (`pattern`, `maxLength: 1024`; `/a//b`, `/a/../b`, `a/b`, a trailing slash and the empty string), so the guard is defence in depth.
+
+**Rule.** Never feed `segments()` caller-controlled input on a stage whose credential the caller does not hold. Here `spec.group` is trusted input: it is written by a party that RBAC authorised to create the CR, in a namespace the KOG's ValidatingAdmissionPolicy allowlists (`admission.*`), and it is read from the CR's own spec, never from `/call` extras. The stage runs with the KOG's Keycloak credential, not the author's, and the splice can only name a group path inside the declared realm: the guard still refuses `.`/`..`/empty pieces.
+
+**Proof.** `tests/delegation` (the exact jq programs with a model of `segments()` including its refusals; the schema pattern accepts `/org/team` and refuses the malformed paths; no mutating stage carries `segments()`) and the `user-group-membership` workflow: the nested join and leave, a same-leaf negative control (`/parent/child` against `/parent2/child`), a malformed `spec.group` refused by kubectl at admission with a control accepted, and Ready sampled through create, the nested join and the missing-group case. On oasgen-provider 1.16.0 (oasgen#1282 fixed) no sample may be Ready=True while `status.member` is false; on 1.11.0 and 1.15.0 that window is a labelled KNOWN-FAIL.
 
 ## 2026-12-16 — namespace allowlist admission policy (admission.*)
 

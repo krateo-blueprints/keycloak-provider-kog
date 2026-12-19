@@ -3,6 +3,7 @@
 # (snowplow + authn wired into the rest-dynamic-controller, as the delegated kinds need):
 #
 #   OASGEN_VERSION=1.15.0 tests/user-group-membership/run.sh
+#   OASGEN_VERSION=1.16.0 STAMP_EXPECT=fixed tests/user-group-membership/run.sh   # the first release with the oasgen#1282 fix
 #
 # The users and the groups are created through the chart's own KeycloakUser and KeycloakGroup kinds; the Keycloak admin API is used here
 # to READ state (and, once, in the drift section, to remove a membership by hand as the injected drift). Acceptance, each a PASS/FAIL line,
@@ -15,6 +16,11 @@
 #   f. waiting     a membership for a group that does not exist is not Ready, names the group in status.reason, joins nothing; once the group exists it converges
 #   g. immutable   changing spec.group or spec.username is refused at admission (positive control: changing nothing else is accepted)
 #   h. admission   the namespace allowlist policy of this chart refuses the new kind in an unlisted namespace (the kind is covered with no further wiring)
+#   i. referent    deleting the CR after its user, or its group, is already gone releases the finalizer
+#   j. nested      a nested group path (/parent/child): join, leave (the finalizer is released), a same-leaf-name negative control under another parent
+#   k. schema      a malformed spec.group (empty piece, "..", no leading slash, empty) is refused by the CRD at admission, with accepted controls
+#   Strict Ready   Ready is sampled through the create, the nested join and the missing-group case. With STAMP_EXPECT=fixed (oasgen >= 1.16.0, oasgen#1282 fixed)
+#                  NO sample may be Ready=True while status.member is not true; otherwise such a sample is a labelled KNOWN-FAIL (oasgen#1282), not a failure.
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
 OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
@@ -298,7 +304,7 @@ spec:
     namespace: $NS
   realm: $REALM
   username: $2
-  group: $3
+  group: "$3"
 YAML
 }
 cr_json() { kc -n $NS get $KM "$1" -o json; }
@@ -306,6 +312,41 @@ reason_of() { cr_json "$1" | jq -r '.status.reason // ""'; }
 # in_group USER GROUPPATH: the detector every membership assertion uses (admin API, read only)
 in_group() { held "$1" | jq -e --arg p "$2" 'index($p) != null' >/dev/null; }
 cr_gone() { [ -z "$(kc -n $NS get $KM "$1" -o name 2>/dev/null)" ]; }
+# Strict Ready. One read of the CR gives the Ready condition and status.member together, so a pair is never torn.
+# A VIOLATION is Ready=True while status.member is not true (a membership that does not hold must not report Ready). That is the defect oasgen#1282
+# opens right after a delegated write (the update/create branch sets Available before the next observe). With STAMP_EXPECT=fixed it is a FAIL;
+# otherwise it is printed as KNOWN-FAIL (oasgen#1282) and does not fail the run (the relaxed assertion of the pre-1.16.0 legs).
+SS_TOTAL=0; SS_BAD=0
+ready_member() { cr_json "$1" 2>/dev/null | jq -r '[([.status.conditions[]? | select(.type == "Ready")][0].status // "none"), ((.status.member // "unset") | tostring)] | join(" ")'; }
+ss_sample() { # ss_sample TAG CR
+  local pair rd mb; pair=$(ready_member "$2"); rd=${pair% *}; mb=${pair#* }
+  SS_TOTAL=$((SS_TOTAL+1))
+  if [ "$rd" = True ] && [ "$mb" != true ]; then
+    SS_BAD=$((SS_BAD+1))
+    if [ "${STAMP_EXPECT:-}" = fixed ]; then echo "READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd member=$mb VIOLATION (STAMP_EXPECT=fixed)"
+    else echo "KNOWN-FAIL (oasgen#1282): READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd member=$mb"; fi
+  else echo "READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd member=$mb"; fi
+}
+ss_run() { # ss_run TAG CR SECONDS INTERVAL [STOPCMD...]: sample until SECONDS elapsed; with a STOPCMD, until it succeeds and then 20 s more
+  local tag=$1 cr=$2 secs=$3 iv=$4 t0 stop_at=; shift 4; t0=$(date +%s)
+  while :; do
+    ss_sample "$tag" "$cr"
+    if [ $# -gt 0 ] && [ -z "$stop_at" ] && "$@" >/dev/null 2>&1; then stop_at=$(( $(date +%s) + 20 )); fi
+    [ -n "$stop_at" ] && [ "$(date +%s)" -ge "$stop_at" ] && break
+    [ $(( $(date +%s) - t0 )) -ge "$secs" ] && break
+    sleep "$iv"
+  done
+}
+ss_assert() { # ss_assert TAG: the verdict of the samples taken since ss_reset
+  echo "READY-SAMPLES $1 total=$SS_TOTAL violations=$SS_BAD STAMP_EXPECT=${STAMP_EXPECT:-unset}"
+  [ "$SS_TOTAL" -gt 0 ] || { fail "STRICT-READY $1: no sample was taken (the instrument saw nothing)"; return; }
+  if [ "${STAMP_EXPECT:-}" = fixed ]; then
+    [ "$SS_BAD" = 0 ] && pass "STRICT-READY $1: none of $SS_TOTAL samples had Ready=True while status.member was not true (STAMP_EXPECT=fixed)" || fail "STRICT-READY $1: $SS_BAD of $SS_TOTAL samples had Ready=True while status.member was not true (STAMP_EXPECT=fixed, so oasgen#1282 must not open)"
+  else
+    pass "READY $1 (relaxed, oasgen < 1.16.0): $SS_BAD of $SS_TOTAL samples had Ready=True while status.member was not true (KNOWN-FAIL oasgen#1282 when > 0)"
+  fi
+}
+ss_reset() { SS_TOTAL=0; SS_BAD=0; }
 
 step "a. a user with no group, and two groups, all through the chart's own kinds"
 user_cr ugm-user | kc apply -f - >/dev/null
@@ -323,6 +364,7 @@ step "b. membership CR for (ugm-user, /ugm-team-a): joins A, not B"
 T0=$(date +%s)
 member_cr ugm-in-a ugm-user /ugm-team-a | kc apply -f - >/dev/null
 joined() { in_group ugm-user /ugm-team-a; }
+ss_reset; ss_run create ugm-in-a 360 2 joined; ss_assert create
 until_cmd 72 5 joined && pass "JOIN: ugm-user is in /ugm-team-a ($(( $(date +%s) - T0 )) s after the CR was applied): $(held ugm-user)" || fail "JOIN: ugm-user is not in /ugm-team-a within 6 min: $(held ugm-user)"
 in_group ugm-user /ugm-team-b && fail "JOIN (negative control): ugm-user is in /ugm-team-b although only A was declared" || pass "JOIN (negative control): ugm-user is NOT in /ugm-team-b: $(held ugm-user)"
 [ "$(held ugm-user)" = '["/ugm-team-a"]' ] && pass "the user holds exactly [/ugm-team-a]" || fail "the user holds $(held ugm-user)"
@@ -371,6 +413,7 @@ late_named() { [ "$(reason_of ugm-late)" = "group not found in realm $REALM: /ug
 until_cmd 60 5 late_named && pass "the missing group is named in status.reason: $(reason_of ugm-late)" || { fail "status.reason does not name the missing group: '$(reason_of ugm-late)'"; cr_json ugm-late | jq -c .status; }
 # Ready is read as a sample, not once: after each delegated update rest-dynamic-controller sets Available before the next observe sets it back
 # (oasgen#1282), so one read can be True for a moment while status.member is false. status.reason is the reliable signal (asserted above).
+ss_reset; ss_run missing-group ugm-late 60 5; ss_assert missing-group
 late_ready_samples=""; for i in 1 2 3 4 5 6; do late_ready_samples="$late_ready_samples $(kc -n $NS get $KM ugm-late -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"; sleep 10; done
 echo "ugm-late Ready samples:$late_ready_samples; status.member=$(cr_json ugm-late | jq -r '.status.member')"
 echo "$late_ready_samples" | grep -q False && pass "the membership for a missing group is not Ready in at least one of 6 samples" || fail "ugm-late was never seen not Ready:$late_ready_samples"
@@ -446,13 +489,36 @@ user_cr ugm-nested-user | kc apply -f - >/dev/null
 until_cmd 72 5 ready $KU ugm-nested-user && pass "nested-path user Ready" || fail "nested-path user not Ready"
 member_cr ugm-nested ugm-nested-user /ugm-parent/ugm-child | kc apply -f - >/dev/null
 nested_in() { in_group ugm-nested-user /ugm-parent/ugm-child; }
+ss_reset; ss_run nested-join ugm-nested 360 2 nested_in; ss_assert nested-join
 until_cmd 72 5 nested_in && pass "NESTED: the user is in /ugm-parent/ugm-child: $(held ugm-nested-user)" || { fail "NESTED: not in /ugm-parent/ugm-child"; cr_json ugm-nested | jq -c .status; kc -n $NS logs deploy/keycloak-config-kog-usergroupmembership-controller --tail=6 2>&1; }
 nested_ready() { ready $KM ugm-nested && [ "$(cr_json ugm-nested | jq -r '.status.member')" = true ]; }
 until_cmd 72 5 nested_ready && pass "NESTED: Ready=True together with status.member=true, reason '$(reason_of ugm-nested)'" || fail "NESTED: not Ready with member=true: $(cr_json ugm-nested | jq -c .status)"
 in_group ugm-nested-user /ugm-parent2/ugm-child && fail "NESTED (negative control): the user is in the same-named subgroup of ANOTHER parent" || pass "NESTED (negative control): the user is not in /ugm-parent2/ugm-child (same leaf name, other parent): $(held ugm-nested-user)"
 in_group ugm-nested-user /ugm-parent && fail "NESTED (negative control): the user is also in the parent" || pass "NESTED (negative control): the user is not in the parent /ugm-parent"
-kc -n $NS delete $KM ugm-nested --wait=false >/dev/null; until_cmd 60 5 cr_gone ugm-nested; nested_in && fail "NESTED: still in the subgroup after delete" || pass "NESTED: left the subgroup"
+kc -n $NS delete $KM ugm-nested --wait=false >/dev/null
+until_cmd 60 5 cr_gone ugm-nested && pass "NESTED: deleting the nested membership released its finalizer (the CR is gone)" || { fail "NESTED: the nested membership CR is still Terminating after 5 min"; kc -n $NS get $KM ugm-nested -o yaml | tail -30; }
+nested_in && fail "NESTED: still in the subgroup after delete" || pass "NESTED: left the subgroup"
 kc -n $NS delete $KU ugm-nested-user --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-parent ugm-parent2 --wait=false >/dev/null 2>&1
+
+step "k. spec.group is validated structurally by the CRD at admission: a malformed path is refused by kubectl, with accepted controls"
+# The negative is APPLIED (kubectl apply, a real create): if admission did not refuse it, the CR would exist and be reported below.
+bad_apply() { # bad_apply LABEL GROUP: expect a refusal naming spec.group
+  local out rc; out=$(member_cr "ugm-bad-$1" ugm-user "$2" | kc apply -f - 2>&1); rc=$?
+  [ $rc != 0 ] && echo "$out" | grep -q 'spec.group' && pass "SCHEMA: spec.group=$(printf %s "$2" | jq -R .) is refused at admission: $(echo "$out" | tr '\n' ' ' | cut -c1-300)" || fail "SCHEMA: spec.group=$(printf %s "$2" | jq -R .) was not refused (rc=$rc): $out"
+}
+bad_apply empty-piece "/a//b"
+bad_apply dotdot "/a/../b"
+bad_apply dot "/a/./b"
+bad_apply noslash "a/b"
+bad_apply empty ""
+bad_apply trailing "/a/b/"
+[ -z "$(kc -n $NS get $KM -o name 2>/dev/null | grep ugm-bad-)" ] && pass "SCHEMA: none of the malformed memberships exists in the cluster" || fail "SCHEMA: a malformed membership was created: $(kc -n $NS get $KM -o name | grep ugm-bad-)"
+long=/$(head -c 1100 /dev/zero | tr '\0' a)
+out=$(member_cr ugm-bad-long ugm-user "$long" | kc apply -f - 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q 'spec.group' && pass "SCHEMA: a 1101-character spec.group is refused (maxLength)" || fail "SCHEMA: an over-long spec.group was not refused (rc=$rc)"
+for ok in /org/team /ugm-team-b /org/.hidden /a.b/...; do
+  member_cr ugm-ok-schema ugm-user "$ok" | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): spec.group=$ok is accepted (server dry run)" || fail "SCHEMA (positive control): spec.group=$ok was refused"
+done
 
 step "cleanup"
 kc -n $NS delete $KM ugm-in-a ugm-late --wait=false >/dev/null 2>&1

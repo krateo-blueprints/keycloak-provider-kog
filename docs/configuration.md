@@ -94,6 +94,8 @@ avoid crdgen collisions with same-named lowercase body properties (the Nova KOG'
 | `userrealmrolemapping` | `KeycloakUserRealmRoleMapping` | `true` |
 | `usergroupmembership` | `KeycloakUserGroupMembership` | `true` |
 
+`KeycloakUser.spec.attributes` is create-only and needs the realm's user profile to declare each attribute (or `unmanagedAttributePolicy` set); see [api.md](api.md#keycloakuserattributes-is-create-only).
+
 `KeycloakUser` requires oasgen-provider **>= 0.56.0** (the release ships
 rest-dynamic-controller at the same version). 0.56.0 is the first release that both
 provisions the per-namespace Role granting the controller read access to each user's
