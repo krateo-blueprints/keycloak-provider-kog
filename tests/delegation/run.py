@@ -44,7 +44,7 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
-# snowplow's declared multi-segment path value, segments(E) (>= 1.12.87): E split on "/", each piece escaped as one segment.
+# snowplow's declared multi-segment path value, segments(E) (>= 1.12.66): E split on "/", each piece escaped as one segment.
 SEGMENTS_DEF = 'def segments(e): e | split("/") | map(@uri) | join("/"); '
 
 
@@ -1173,6 +1173,36 @@ check("every multi-segment group path is spliced with segments() (snowplow refus
       all("segments(" in st_["path"] and 'join("/")' not in st_["path"]
           for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
           for st_ in R_["spec"]["api"] if "/group-by-path/" in st_["path"]))
+check("segments() is spliced ONLY on GET group-by-path stages: every stage that writes (POST/PUT/DELETE) builds its path from the realm and a resolved id, never from the spec",
+      all(("segments(" not in st_["path"]) for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+          for st_ in R_["spec"]["api"] if st_.get("verb", "GET") != "GET")
+      and all(st_.get("verb", "GET") == "GET" and "/group-by-path/" in st_["path"]
+              for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+              for st_ in R_["spec"]["api"] if "segments(" in st_["path"])
+      and all(".spec." not in st_["path"] and "name" not in st_["path"] and "parentPath" not in st_["path"]
+              for R_ in (ggras["observe"], ggras["apply"], ggras["delete"])
+              for st_ in R_["spec"]["api"] if st_.get("verb", "GET") != "GET"),
+      [(st_["name"], st_.get("verb", "GET")) for R_ in (ggras["observe"], ggras["apply"], ggras["delete"]) for st_ in R_["spec"]["api"]])
+check("negative control for the check above: a write stage that carried segments() would be caught",
+      not all(("segments(" not in st_["path"]) for st_ in [{"verb": "POST", "path": '${ "/x/" + segments(.p) }'}] if st_.get("verb", "GET") != "GET"))
+
+# The structural validation of the path-like fields (parentPath, name, path) in the OAS asset the CRD is generated from. The RESTActions splice
+# these into a GET path with segments(), so admission refuses what segments() would refuse anyway (belt and braces).
+ggoas = yaml.safe_load(next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"].endswith("-group"))["data"]["group.yaml"])
+ggprops = ggoas["components"]["schemas"]["GroupRepresentation"]["properties"]
+for fld, maxlen in (("parentPath", 1024), ("name", 255), ("path", 1280)):
+    check(f"OAS {fld}: pattern and maxLength {maxlen} declared", "pattern" in ggprops[fld] and ggprops[fld].get("maxLength") == maxlen, ggprops[fld].get("maxLength"))
+PP = re.compile(ggprops["parentPath"]["pattern"]); NM = re.compile(ggprops["name"]["pattern"]); PA = re.compile(ggprops["path"]["pattern"])
+for good in ("/a", "/org-a", "/org-a/team/sub", "/a.b", "/.hidden", "/...", "/a b/c d", "/a%2Fb"):
+    check(f"parentPath accepts {good!r} (control)", bool(PP.search(good)))
+for bad in ("", "/", "a/b", "/a//b", "/a/", "//a", "/a/../b", "/..", "/a/.", "/./a", "/a/./b", "a", "/a/..", "/../a"):
+    check(f"parentPath refuses {bad!r}", not PP.search(bad))
+    check(f"path refuses {bad!r}", not PA.search(bad))
+for good in ("dev", "a.b", ".hidden", "...", "a b", "team-1"):
+    check(f"name accepts {good!r} (control)", bool(NM.search(good)))
+for bad in ("", ".", "..", "a/b", "/a", "a/"):
+    check(f"name refuses {bad!r}", not NM.search(bad))
+check("parentPath maxLength: 1024 chars of '/a' accepted by the pattern, the length cap is what refuses 1025", len("/a" * 512) == 1024 <= ggprops["parentPath"]["maxLength"] < len("/a" * 513))
 check("the group is looked up by PATH (group-by-path), never by listing the realm's groups",
       all("/group-by-path/" in GS["grp"]["path"] and "/groups?" not in GS["grp"]["path"] for GS in (GGO, GGA, GGD)))
 check("the apply's writes carry no continueOnError (a failed write fails the update)",

@@ -299,7 +299,7 @@ A realm group, top-level or nested. Keycloak creates a child through `POST /grou
 group only by UUID, and deletes the **whole subtree** with a single `DELETE /groups/{id}`. A plain `RestDefinition` can express neither the conditional
 create path nor a guarded delete, so the verbs are delegated to Snowplow `RESTAction`s (`rd-group.yaml` + `restactions-group.yaml`), the shape of
 `KeycloakUserRealmRoleMapping`. Since 0.24.0 the kind therefore needs the same deployment as the other delegated kinds (Snowplow + authn wired into the
-rest-dynamic-controller deployment, the Endpoint Secret, the controller identity the chart renders); it did not before. A nested path is spliced with snowplow's `segments()`, so snowplow must be >= 1.12.87.
+rest-dynamic-controller deployment, the Endpoint Secret, the controller identity the chart renders); it did not before. A nested path is spliced with snowplow's `segments()`, so snowplow must be >= 1.12.66 (see docs/log.md, 0.24.0).
 
 ```yaml
 apiVersion: keycloak.ogen.krateo.io/v1
@@ -322,7 +322,7 @@ spec:
   A name is unique only among the groups of one parent, so `/org-a/dev`, `/org-b/dev` and a top-level `/dev` are three groups, three CRs, updated
   and deleted independently. The old key, the name alone, matched the realm's **top-level** groups only: a child could never be found (a create on
   every reconcile) and a child named like a top-level group would have been bound to it.
-- **`parentPath` is optional and immutable**, with a leading slash and no trailing one (`^(/[^/]+)+$`). Deeper nesting works (`parentPath: /org-a/team`).
+- **`parentPath` is optional and immutable**, with a leading slash and no trailing one, every segment non-empty and not `.` or `..`, at most 1024 characters (`/a//b`, `/a/../b`, `a/b`, `/a/` and `""` are refused at admission; `name` is one such segment, at most 255 characters). Deeper nesting works (`parentPath: /org-a/team`).
   It cannot be added to or removed from an existing group either (an object-level CEL rule, `has(self.parentPath) == has(oldSelf.parentPath)`), so a group's path
   never moves. **`name` is immutable too**, and holds no slash. A rename used to work through the old `PUT` by `status.id`; the observe now finds the
   group by path, so a renamed CR would create a second group and orphan the first. To rename, delete the CR and create another; moving a group is not supported.

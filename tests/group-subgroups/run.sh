@@ -518,11 +518,27 @@ out=$(kc -n $NS patch $KG org-a-dev --type json -p '[{"op":"remove","path":"/spe
 [ $rc != 0 ] && pass "IMMUTABLE: removing parentPath from a child is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-240)" || fail "IMMUTABLE: parentPath was REMOVED from org-a-dev (rc=$rc): $out"
 kc -n $NS patch $KG org-a-dev --type merge -p '{"spec":{"parentPath":"/org-a","name":"dev"}}' >/dev/null 2>&1 && pass "IMMUTABLE (positive control): patching the same values is accepted" || fail "IMMUTABLE: same values refused"
 kc -n $NS label $KG org-a-dev e2e=1 --overwrite >/dev/null 2>&1 && pass "IMMUTABLE (positive control): a metadata change is accepted" || fail "a label change was refused"
-out=$(group_cr bad-pp x "org-a/" | kc apply --dry-run=server -f - 2>&1); rc=$?
-[ $rc != 0 ] && pass "SCHEMA: a parentPath without a leading slash / with a trailing one is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "SCHEMA: a malformed parentPath was accepted"
-out=$(group_cr bad-name "a/b" | kc apply --dry-run=server -f - 2>&1); rc=$?
-[ $rc != 0 ] && pass "SCHEMA: a name containing a slash is refused" || fail "SCHEMA: a name with a slash was accepted"
-group_cr ok-pp x /org-a | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): a well-formed parentPath is accepted" || fail "SCHEMA: a well-formed parentPath was refused"
+# Structural validation of the path-like fields at ADMISSION (server-side dry-run against the generated CRD): the RESTActions splice parentPath into
+# a GET path with segments(), which refuses the same shapes at run time, so a malformed value is refused here instead of reaching a stage.
+# One accepted CONTROL first, so a refusal below is the pattern and not an unusable dry-run.
+group_cr ok-pp x /org-a | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): a well-formed parentPath /org-a is accepted" || fail "SCHEMA: a well-formed parentPath was refused"
+group_cr ok-deep x /org-a/team/sub | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): a three-segment parentPath is accepted" || fail "SCHEMA: /org-a/team/sub was refused"
+for bad in "org-a/" "/a//b" "/a/../b" "a/b" "/a/" "/.."; do
+  out=$(group_cr bad-pp x "$bad" | kc apply --dry-run=server -f - 2>&1); rc=$?
+  [ $rc != 0 ] && echo "$out" | grep -q "parentPath" && pass "SCHEMA: parentPath '$bad' is refused at admission: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "SCHEMA: parentPath '$bad' was not refused by the schema (rc=$rc): $out"
+done
+# the same CR with parentPath: "" (an empty path is not "absent")
+out=$(group_cr bad-pp-empty x | sed 's#^  name: x$#  name: x\n  parentPath: ""#' | kc apply --dry-run=server -f - 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "parentPath" && pass "SCHEMA: an empty parentPath is refused at admission" || fail "SCHEMA: parentPath \"\" was not refused (rc=$rc): $out"
+for bad in "a/b" "." ".."; do
+  out=$(group_cr bad-name "$bad" | kc apply --dry-run=server -f - 2>&1); rc=$?
+  [ $rc != 0 ] && echo "$out" | grep -q "spec.name" && pass "SCHEMA: name '$bad' is refused at admission" || fail "SCHEMA: name '$bad' was not refused (rc=$rc): $out"
+done
+long=$(printf 'a%.0s' $(seq 1 256))
+out=$(group_cr bad-name-long "$long" | kc apply --dry-run=server -f - 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "spec.name" && pass "SCHEMA: a 256-character name is refused (maxLength 255)" || fail "SCHEMA: a 256-character name was not refused (rc=$rc)"
+long=$(printf 'a%.0s' $(seq 1 255))
+group_cr ok-name-255 "$long" | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): a 255-character name is accepted" || fail "SCHEMA: a 255-character name was refused"
 
 step "F. delete guard, order 1: the PARENT is deleted first and must wait for its child"
 BOUND=900
