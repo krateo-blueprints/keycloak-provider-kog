@@ -1,0 +1,62 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.clientdefaultclientscope.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-clientdefaultclientscope
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientdefaultclientscope/clientdefaultclientscope.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.clientdefaultclientscope.kind }}
+    identifiers:
+      - realm
+      - clientId
+      - clientScope
+    additionalStatusFields:
+      - found
+      - clientUuid
+      - clientScopeId
+    # Server-generated path params, resolved by the RESTActions: never part of the spec.
+    excludedSpecFields:
+      - clientUuid
+      - clientScopeId
+    verbsDescription:
+      - action: create
+        method: PUT
+        path: /admin/realms/{realm}/clients/{clientUuid}/default-client-scopes/{clientScopeId}
+      # NO get verb: Keycloak has no per-assignment GET (404 whether assigned or not, measured on 26.6.3), and a
+      # get on the client's default list always answers 200, which the controller's delete verification would
+      # read as "still present" and hold the finalizer forever. Existence is the observe's membership test below,
+      # and the delete RESTAction verifies its own outcome (see restactions-clientdefaultclientscope.yaml).
+    observeApiRef:
+      name: {{ .Release.Name }}-clientdefaultclientscope-observe
+      namespace: {{ .Release.Namespace }}
+      notFoundExpr:
+        inline: '(.status.found // false) | not'
+      # Without a get/findby the generator types every additionalStatusFields entry as string and the status
+      # write is refused (oasgen-provider #889); the observe's own shape is declared here.
+      # Typed from this map alone, so it names the identifiers as well (see rd-clientflowbinding.yaml); the observe
+      # RESTAction composes each of them.
+      statusSchema:
+        realm: string
+        clientId: string
+        clientScope: string
+        found: boolean
+        clientUuid: string
+        clientScopeId: string
+      # An assignment is binary: once found it cannot drift.
+      upToDateExpr:
+        inline: 'true'
+    createApiRef:
+      name: {{ .Release.Name }}-clientdefaultclientscope-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-clientdefaultclientscope-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-clientdefaultclientscope-delete
+      namespace: {{ .Release.Namespace }}
+{{- end }}
