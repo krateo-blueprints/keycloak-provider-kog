@@ -66,6 +66,33 @@ spec:
         friendly.name: groups
         full.path: "false"
         single: "false"
+    - name: email
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: email
+        attribute.name: email
+        attribute.nameformat: Basic
+        friendly.name: email
+    - name: firstName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: firstName
+        attribute.name: firstName
+        attribute.nameformat: Basic
+        friendly.name: firstName
+    - name: lastName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: lastName
+        attribute.name: lastName
+        attribute.nameformat: Basic
+        friendly.name: lastName
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakIdentityProvider
@@ -116,6 +143,63 @@ spec:
     are.attribute.values.regex: "false"
     group: /downstream-a
     syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-desc-import-email
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-desc
+  name: import-email
+  identityProviderAlias: upstream-saml-desc
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: email
+    user.attribute: email
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-desc-import-firstname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-desc
+  name: import-firstName
+  identityProviderAlias: upstream-saml-desc
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: firstName
+    user.attribute: firstName
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-desc-import-lastname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-desc
+  name: import-lastName
+  identityProviderAlias: upstream-saml-desc
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: lastName
+    user.attribute: lastName
+    syncMode: INHERIT
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakUser
@@ -180,6 +264,33 @@ spec:
         friendly.name: groups
         full.path: "false"
         single: "false"
+    - name: email
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: email
+        attribute.name: email
+        attribute.nameformat: Basic
+        friendly.name: email
+    - name: firstName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: firstName
+        attribute.name: firstName
+        attribute.nameformat: Basic
+        friendly.name: firstName
+    - name: lastName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: lastName
+        attribute.name: lastName
+        attribute.nameformat: Basic
+        friendly.name: lastName
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakIdentityProvider
@@ -230,6 +341,63 @@ spec:
     are.attribute.values.regex: "false"
     group: /downstream-a
     syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descwrong-import-email
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descwrong
+  name: import-email
+  identityProviderAlias: upstream-saml-descwrong
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: email
+    user.attribute: email
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descwrong-import-firstname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descwrong
+  name: import-firstName
+  identityProviderAlias: upstream-saml-descwrong
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: firstName
+    user.attribute: firstName
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descwrong-import-lastname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descwrong
+  name: import-lastName
+  identityProviderAlias: upstream-saml-descwrong
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: lastName
+    user.attribute: lastName
+    syncMode: INHERIT
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakUser
@@ -294,6 +462,33 @@ spec:
         friendly.name: groups
         full.path: "false"
         single: "false"
+    - name: email
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: email
+        attribute.name: email
+        attribute.nameformat: Basic
+        friendly.name: email
+    - name: firstName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: firstName
+        attribute.name: firstName
+        attribute.nameformat: Basic
+        friendly.name: firstName
+    - name: lastName
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: lastName
+        attribute.name: lastName
+        attribute.nameformat: Basic
+        friendly.name: lastName
 ---
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakIdentityProvider
@@ -344,3 +539,60 @@ spec:
     are.attribute.values.regex: "false"
     group: /downstream-a
     syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descoff-import-email
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descoff
+  name: import-email
+  identityProviderAlias: upstream-saml-descoff
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: email
+    user.attribute: email
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descoff-import-firstname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descoff
+  name: import-firstName
+  identityProviderAlias: upstream-saml-descoff
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: firstName
+    user.attribute: firstName
+    syncMode: INHERIT
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descoff-import-lastname
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descoff
+  name: import-lastName
+  identityProviderAlias: upstream-saml-descoff
+  identityProviderMapper: saml-user-attribute-idp-mapper
+  config:
+    attribute.name: lastName
+    user.attribute: lastName
+    syncMode: INHERIT
