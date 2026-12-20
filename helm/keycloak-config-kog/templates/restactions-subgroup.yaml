@@ -18,8 +18,8 @@ Resolution chain (linear, each stage dependsOn the previous one):
                                                     segments(...), snowplow's declared multi-segment value (>= 1.12.66): each
                                                     "/"-separated piece is one escaped segment, "." / ".." / empty pieces are refused.
                                                     spec.parent and spec.name are admission-validated (CRD pattern), trusted input.
-ADOPT. An existing subgroup at that path (created by hand) is the one the CR manages: the apply POSTs only when the child lookup
-answered 404, and Keycloak answers 409 to a duplicate sibling name anyway. Nothing is written to an adopted group unless
+ADOPT. An existing subgroup at that path (created by hand) is the one the CR manages: the apply POSTs only when the parent's children list
+holds no group of that name, and Keycloak answers 409 to a duplicate sibling name anyway. Nothing is written to an adopted group unless
 spec.attributes declares a key that differs, and then ONLY the declared keys change (the update merges them into the attributes the
 group holds, because Keycloak's group PUT replaces the whole attribute map).
 FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
@@ -88,33 +88,47 @@ spec:
   api:
     # Create and update are the same idempotent apply. The parent stage carries NO continueOnError, so a parent that does not exist
     # yet (404) or a hard failure truncates the chain before any mutation (retried on the next reconcile); the observe keeps
-    # reporting found false, with the reason. The child lookup tolerates the 404 that means "to create"; a hard failure of that
-    # lookup (not a 404) blocks the create so a lookup error never turns into a duplicate attempt.
+    # reporting found false, with the reason. The existing children are LISTED (always 200), not read by path: a 404 from a stage,
+    # even a tolerated one, does not let the stages that depend on it run (measured in CI), and "the child does not exist" is exactly
+    # the case that must reach the create. The listing is not paged (max=1000 children of one parent).
     - name: parentg
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.parent | ltrimstr("/")) }'
-    - name: child
+    - name: siblings
       dependsOn:
         name: parentg
-        iterator: '[{realm: .realm, parent: .parent, name: .name}]'
+        iterator: >-
+          if (.parentg | type) == "object" and ((.parentg.id // "") != "")
+          then [{realm: .realm, pid: .parentg.id}] else [] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
-      continueOnError: true
-      errorKey: childError
+      path: '${ "/admin/realms/" + .realm + "/groups/" + .pid + "/children?max=1000" }'
+    # The full representation of the existing child (the children listing may be brief), for the attribute merge.
+    - name: full
+      dependsOn:
+        name: siblings
+        iterator: >-
+          .name as $n
+          | ((([.siblings // [] | arrays | .[] | select(.name == $n)])[0]) // null) as $g
+          | if $g == null then [] else [{realm: .realm, id: $g.id}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/groups/" + .id }'
     - name: create
       dependsOn:
-        name: child
+        name: full
         iterator: >-
-          def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
-          (if (.parentg | type) == "object" and ((.parentg.id // "") != "") then .parentg else null end) as $p
-          | (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
-          | if ($p == null) or ($g != null) or hard(.childError) then []
+          .name as $n
+          | (if (.parentg | type) == "object" and ((.parentg.id // "") != "") then .parentg else null end) as $p
+          | (.siblings | type) as $t
+          | ((([.siblings // [] | arrays | .[] | select(.name == $n)])[0]) // null) as $g
+          | if ($p == null) or ($t != "array") or ($g != null) then []
             else [{realm: .realm, pid: $p.id,
-                   body: ({name: .name}
+                   body: ({name: $n}
                           + (if ((.spec.attributes // {}) | length) > 0 then {attributes: .spec.attributes} else {} end))}]
             end
       endpointRef:
@@ -130,7 +144,7 @@ spec:
       dependsOn:
         name: create
         iterator: >-
-          (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
+          (if (.full | type) == "object" and ((.full.id // "") != "") then .full else null end) as $g
           | ((.spec.attributes // {}) | to_entries) as $want
           | (($g.attributes // {}) as $have
              | [$want[] | ((($have[.key] // []) | sort) == ((.value // []) | sort))] | all) as $sync
