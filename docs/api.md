@@ -335,7 +335,7 @@ spec:
   `parent group not found in realm <realm>: <parent>`, and it converges once the parent exists.
 - **Drift** (deleted by hand, a declared attribute changed) is repaired by the next reconcile with no change to the CR.
 - **Status fields:** `found`, `id`, `parentId`, `attributesInSync`, `reason`.
-- **Bounds.** The apply decides create versus adopt from the parent's children listing (`GET /groups/{parentId}/children?max=1000`, not paged), so a parent with more than 1000 children is not supported. The listing is used instead of a read by path because a stage that answers 404 does not let the stages that depend on it run (measured in CI), and "the subgroup does not exist" is the case that must reach the create.
+- **No sibling limit.** The apply decides create versus adopt by searching the parent's children by exact name (`GET /groups/{parentId}/children?exact=true&search=<name>`, which Keycloak 26.6.3 and 26.8.3 both take: `GroupResource.getSubGroups`), so it does not depend on how many siblings there are. A read by path is not used there because a stage that answers 404 does not let the stages that depend on it run (measured in CI).
 - **Namespace allowlist.** The `admission` ValidatingAdmissionPolicy matches the whole `resourceGroup`, so this kind is covered with no further wiring.
 
 Same deployment requirements as `KeycloakUserGroupMembership` (Snowplow + authn wired into the rest-dynamic-controller deployment, the Endpoint Secret,

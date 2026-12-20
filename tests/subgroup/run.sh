@@ -260,7 +260,7 @@ kcurl POST "" -d "{\"realm\":\"$REALM\",\"enabled\":true}" -o /dev/null
 gp() { api GET "/group-by-path/$1"; }
 gid() { gp "$1" | jq -r '.id // empty'; }
 gattrs() { gp "$1" | jq -cS '.attributes // {}'; }
-kids() { local i; i=$(gid "$1"); [ -n "$i" ] && api GET "/groups/$i/children?max=500" | jq -c '[.[].name] | sort' || echo null; }
+kids() { local i; i=$(gid "$1"); [ -n "$i" ] && api GET "/groups/$i/children?max=1000" | jq -c '[.[].name] | sort' || echo null; }
 nkids() { kids "$1" | jq --arg n "$2" '[.[] | select(. == $n)] | length'; }
 mkgroup() { # mkgroup PARENTPATH-or-"" NAME [ATTRS-JSON]
   local a="${3:-}"; [ -n "$a" ] || a='{}'
@@ -422,6 +422,31 @@ K_ID=$(gid tenants/team-keep); [ -n "$K_ID" ] && pass "team-keep created" || fai
 kc -n $NS delete $KD sg-keep --timeout=300s >/dev/null && pass "sg-keep deleted" || fail "sg-keep delete hung"
 [ "$(gid tenants/team-keep)" = "$K_ID" ] && pass "control: krateo.io/deletion-policy orphan kept the group" || fail "orphan annotation not honoured"
 kc -n $NS delete $KD sg-orphan --timeout=300s >/dev/null && [ "$(gid nope/child)" = "" ] && pass "sg-orphan deleted its child, the parent /nope stays: $( [ -n "$(gid nope)" ] && echo yes || echo no )" || fail "sg-orphan delete"
+
+step "i. no sibling limit: a child that sorts LAST among 120 siblings, past the first page"
+mkgroup "" bulk
+BULK=$(gid bulk)
+for n in $(seq -w 1 120); do jq -nc --arg n "sib-$n" '{name:$n}' | api POST "/groups/$BULK/children" -d @- -o /dev/null; done
+NB=$(api GET "/groups/$BULK/children?max=1000" | jq length)
+[ "$NB" = 120 ] && pass "setup: /bulk holds 120 siblings" || fail "bulk holds $NB"
+mkgroup bulk zzz-adopt '{"owner":["hand"]}'
+Z_ID=$(gid bulk/zzz-adopt)
+api GET "/groups/$BULK/children?first=0&max=10" | jq -e 'map(.name) | index("zzz-adopt") == null' >/dev/null \
+  && pass "control: zzz-adopt is NOT on the first page (10) of the parent's children" || fail "zzz-adopt is on the first page"
+api GET "/groups/$BULK/children?first=100&max=10" | jq -e 'map(.name) | index("zzz-adopt") == null' >/dev/null \
+  && pass "control: nor on the page at offset 100 (it sorts after all the sib-* names)" || fail "zzz-adopt is on page 100"
+sg sg-last-adopt /bulk zzz-adopt | kc apply -f - >/dev/null
+sg sg-last-new /bulk zzz-new '{"tier":["gold"]}' | kc apply -f - >/dev/null
+until_cmd 90 5 ready $KD sg-last-adopt && pass "adopt of the last-sorting child: Ready" || fail "sg-last-adopt not Ready"
+until_cmd 90 5 ready $KD sg-last-new && pass "create of a new last-sorting child: Ready" || fail "sg-last-new not Ready"
+sleep 20
+[ "$(nkids bulk zzz-adopt)" = 1 ] && [ "$(gid bulk/zzz-adopt)" = "$Z_ID" ] && pass "adopted past the first page: one group, SAME id, no duplicate" || fail "zzz-adopt: $(nkids bulk zzz-adopt) group(s)"
+[ "$(gattrs bulk/zzz-adopt)" = '{"owner":["hand"]}' ] && pass "adopted group unchanged" || fail "adopted group changed: $(gattrs bulk/zzz-adopt)"
+[ "$(nkids bulk zzz-new)" = 1 ] && [ "$(gattrs bulk/zzz-new)" = '{"tier":["gold"]}' ] && pass "created past the first page: exactly one, attributes set" || fail "zzz-new: $(nkids bulk zzz-new)"
+[ "$(api GET "/groups/$BULK/children?max=1000" | jq length)" = 122 ] && pass "control: the parent holds exactly 122 children (120 + 2), no duplicate of any" || fail "children: $(api GET "/groups/$BULK/children?max=1000" | jq length)"
+api DELETE "/groups/$(gid bulk/zzz-new)" -o /dev/null
+until_cmd 120 5 has_group bulk/zzz-new && pass "drift past the first page: the deleted last child is re-created" || fail "zzz-new not re-created"
+[ "$(nkids bulk zzz-new)" = 1 ] && pass "still exactly one zzz-new" || fail "zzz-new count $(nkids bulk zzz-new)"
 
 step "h. the top-level KeycloakGroup is unaffected"
 ready $KG g-tenants && pass "KeycloakGroup g-tenants still Ready" || fail "g-tenants not Ready"

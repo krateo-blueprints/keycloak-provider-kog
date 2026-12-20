@@ -19,7 +19,7 @@ Resolution chain (linear, each stage dependsOn the previous one):
                                                     "/"-separated piece is one escaped segment, "." / ".." / empty pieces are refused.
                                                     spec.parent and spec.name are admission-validated (CRD pattern), trusted input.
 ADOPT. An existing subgroup at that path (created by hand) is the one the CR manages: the apply POSTs only when the parent's children list
-holds no group of that name, and Keycloak answers 409 to a duplicate sibling name anyway. Nothing is written to an adopted group unless
+holds no group of that exact name, and Keycloak answers 409 to a duplicate sibling name anyway. Nothing is written to an adopted group unless
 spec.attributes declares a key that differs, and then ONLY the declared keys change (the update merges them into the attributes the
 group holds, because Keycloak's group PUT replaces the whole attribute map).
 FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
@@ -88,9 +88,10 @@ spec:
   api:
     # Create and update are the same idempotent apply. The parent stage carries NO continueOnError, so a parent that does not exist
     # yet (404) or a hard failure truncates the chain before any mutation (retried on the next reconcile); the observe keeps
-    # reporting found false, with the reason. The existing children are LISTED (always 200), not read by path: a 404 from a stage,
-    # even a tolerated one, does not let the stages that depend on it run (measured in CI), and "the child does not exist" is exactly
-    # the case that must reach the create. The listing is not paged (max=1000 children of one parent).
+    # reporting found false, with the reason. The child is SEARCHED by exact name among the parent's children (always 200, zero or
+    # one group; GroupResource.getSubGroups takes search + exact on Keycloak 26.6.3 and 26.8.3), not read by path: a 404 from a
+    # stage, even a tolerated one, does not let the stages that depend on it run (measured in CI), and "the child does not exist"
+    # is exactly the case that must reach the create. The search is by name, so it does not depend on how many siblings there are.
     - name: parentg
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -101,11 +102,11 @@ spec:
         name: parentg
         iterator: >-
           if (.parentg | type) == "object" and ((.parentg.id // "") != "")
-          then [{realm: .realm, pid: .parentg.id}] else [] end
+          then [{realm: .realm, pid: .parentg.id, name: .name}] else [] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/groups/" + .pid + "/children?max=1000" }'
+      path: '${ "/admin/realms/" + .realm + "/groups/" + .pid + "/children?exact=true&max=100&search=" + (.name|@uri) }'
     # The full representation of the existing child (the children listing may be brief), for the attribute merge.
     - name: full
       dependsOn:
