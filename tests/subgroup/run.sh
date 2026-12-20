@@ -16,6 +16,9 @@
 #   nested       depth 2 and depth 3 (/tenants/team-a/proj/env); control: nothing lands at the wrong depth
 #   delete       deleting a CR removes exactly that subgroup (parent and siblings intact, members stay as users); the subtree goes with it
 #                (MEASURED); control: krateo.io/deletion-policy: orphan keeps the group
+#   order        a child applied BEFORE its parent exists (what one helm release does): never Ready while status.found is not true when
+#                oasgen >= 1.16.0 (STAMP_EXPECT=fixed; on 1.15.0 such a sample is a labelled KNOWN-FAIL, oasgen#1282); it converges once the
+#                parent exists, with status.id and status.parentId equal to the ids Keycloak holds; control: an orphan child never becomes Ready
 #   immutable    renaming or moving a CR is refused at admission; control: an attribute edit is accepted
 #   toplevel     an existing top-level KeycloakGroup CR and a hand-made top-level group are byte-for-byte unaffected (same id, same representation)
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
@@ -447,6 +450,61 @@ sleep 20
 api DELETE "/groups/$(gid bulk/zzz-new)" -o /dev/null
 until_cmd 120 5 has_group bulk/zzz-new && pass "drift past the first page: the deleted last child is re-created" || fail "zzz-new not re-created"
 [ "$(nkids bulk zzz-new)" = 1 ] && pass "still exactly one zzz-new" || fail "zzz-new count $(nkids bulk zzz-new)"
+
+step "j. a child applied BEFORE its parent exists converges, and is never Ready while it is absent (oasgen#1282)"
+# One read of the CR gives the Ready condition and status.found together, so a pair is never torn. A VIOLATION is Ready=True while
+# status.found is not true: a group that does not exist must not report Ready. oasgen 1.15.0 opens that window right after a delegated write
+# (the update branch sets Available before the next observe, oasgen#1282; fixed in 1.16.0). With STAMP_EXPECT=fixed it is a FAIL, otherwise a
+# labelled KNOWN-FAIL that does not fail the run.
+SS_TOTAL=0; SS_BAD=0; SS_ABSENT=0
+ready_found() { kc -n $NS get $KD "$1" -o json 2>/dev/null | jq -r '[([.status.conditions[]? | select(.type == "Ready")][0].status // "none"), ((.status.found // "unset") | tostring)] | join(" ")'; }
+ss_sample() { # ss_sample TAG CR
+  local pair rd fd; pair=$(ready_found "$2"); rd=${pair% *}; fd=${pair#* }
+  SS_TOTAL=$((SS_TOTAL+1)); [ "$fd" != true ] && SS_ABSENT=$((SS_ABSENT+1))
+  if [ "$rd" = True ] && [ "$fd" != true ]; then
+    SS_BAD=$((SS_BAD+1))
+    if [ "${STAMP_EXPECT:-}" = fixed ]; then echo "READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd found=$fd VIOLATION (STAMP_EXPECT=fixed)"
+    else echo "KNOWN-FAIL (oasgen#1282): READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd found=$fd"; fi
+  else echo "READY-SAMPLE $1 $2 ($(date -u +%H:%M:%SZ)): ready=$rd found=$fd"; fi
+}
+ss_run() { # ss_run TAG CR SECONDS INTERVAL [STOPCMD...]: sample until SECONDS elapsed; with a STOPCMD, until it succeeds and then 20 s more
+  local tag=$1 cr=$2 secs=$3 iv=$4 t0 stop_at=; shift 4; t0=$(date +%s)
+  while :; do
+    ss_sample "$tag" "$cr"
+    if [ $# -gt 0 ] && [ -z "$stop_at" ] && "$@" >/dev/null 2>&1; then stop_at=$(( $(date +%s) + 20 )); fi
+    [ -n "$stop_at" ] && [ "$(date +%s)" -ge "$stop_at" ] && break
+    [ $(( $(date +%s) - t0 )) -ge "$secs" ] && break
+    sleep "$iv"
+  done
+}
+ss_assert() { # ss_assert TAG
+  echo "READY-SAMPLES $1 total=$SS_TOTAL absent=$SS_ABSENT violations=$SS_BAD STAMP_EXPECT=${STAMP_EXPECT:-unset}"
+  [ "$SS_TOTAL" -gt 0 ] && [ "$SS_ABSENT" -gt 0 ] || { fail "STRICT-READY $1: the instrument saw no absent sample (total=$SS_TOTAL absent=$SS_ABSENT)"; return; }
+  if [ "${STAMP_EXPECT:-}" = fixed ]; then
+    [ "$SS_BAD" = 0 ] && pass "STRICT-READY $1: none of $SS_TOTAL samples ($SS_ABSENT with the group absent) had Ready=True while status.found was not true (STAMP_EXPECT=fixed)" || fail "STRICT-READY $1: $SS_BAD of $SS_TOTAL samples had Ready=True while status.found was not true (STAMP_EXPECT=fixed, so oasgen#1282 must not open)"
+  else
+    pass "READY $1 (relaxed, oasgen < 1.16.0): $SS_BAD of $SS_TOTAL samples had Ready=True while status.found was not true (KNOWN-FAIL oasgen#1282 when > 0)"
+  fi
+}
+sg sg-late-kid /late kid '{"k":["v"]}' | kc apply -f - >/dev/null
+sg sg-never-kid /never kid | kc apply -f - >/dev/null
+ss_run order-before-parent sg-late-kid 40 2
+[ -z "$(gid late)" ] && pass "the child's parent does not exist yet, and the child created nothing (no /late, no /late/kid)" || fail "/late exists before it was created"
+T0=$(date +%s)
+mkgroup "" late
+LATE_ID=$(gid late)
+conv() { [ "$(gid late/kid)" != "" ] && ready $KD sg-late-kid; }
+ss_run order-after-parent sg-late-kid 330 3 conv
+until_cmd 2 1 conv && pass "the child converged $(( $(date +%s) - T0 )) s after its parent appeared (the out-of-order child waits for the resync)" || fail "the child did not converge within 330 s of its parent"
+ss_assert order
+KID_ID=$(gid late/kid)
+[ "$(nkids late kid)" = 1 ] && pass "exactly one /late/kid" || fail "/late/kid count $(nkids late kid)"
+[ "$(kc -n $NS get $KD sg-late-kid -o jsonpath='{.status.id}')" = "$KID_ID" ] && [ "$(kc -n $NS get $KD sg-late-kid -o jsonpath='{.status.parentId}')" = "$LATE_ID" ] && pass "Ready only with the right ids: status.id = the group's id and status.parentId = the parent's id" || fail "status ids do not match Keycloak: $(kc -n $NS get $KD sg-late-kid -o jsonpath='{.status.id} {.status.parentId}') vs $KID_ID $LATE_ID"
+[ "$(gattrs late/kid)" = '{"k":["v"]}' ] && pass "attributes set" || fail "attributes $(gattrs late/kid)"
+SS_TOTAL=0; SS_BAD=0; SS_ABSENT=0
+ss_run orphan-control sg-never-kid 40 5
+ss_assert orphan-control
+[ "$(kc -n $NS get $KD sg-never-kid -o jsonpath='{.status.found}')" != true ] && ! ready $KD sg-never-kid && [ -z "$(gid never)" ] && pass "control: a child whose parent never exists is not Ready, found is not true and nothing was created" || fail "orphan control: ready=$(ready $KD sg-never-kid && echo True) found=$(kc -n $NS get $KD sg-never-kid -o jsonpath='{.status.found}')"
 
 step "h. the top-level KeycloakGroup is unaffected"
 ready $KG g-tenants && pass "KeycloakGroup g-tenants still Ready" || fail "g-tenants not Ready"
