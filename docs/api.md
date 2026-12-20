@@ -91,6 +91,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 | `KeycloakUserRealmRoleMapping` | delegated — see below | `(realm, username)` |
 | `KeycloakUserGroupMembership` | delegated — see below (0.23.0) | `(realm, username, group)` |
+| `KeycloakSubGroup` | delegated — see below | `(realm, parent path, name)` |
 
 `KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` in any namespace declares
 `authenticationFlowBindingOverrides.<type>` for the same realm and `clientId`, the binding is not bound, writes nothing and its
@@ -287,6 +288,58 @@ spec:
 
 Same deployment requirements as `KeycloakServiceAccountRoleMapping` (Snowplow + authn wired into the rest-dynamic-controller
 deployment, the Endpoint Secret, and the controller identity the chart renders).
+
+## KeycloakSubGroup — the delegated contract
+
+One **subgroup** of a realm group, at any depth, identified by `realm` + the full path of its **parent** + its `name` (its own path is
+`parent + "/" + name`). `KeycloakGroup` stays as it is and only creates **top-level** groups; Keycloak creates a child with
+`POST /groups/{parentId}/children`, addressed by the parent's UUID, so the verbs are delegated to Snowplow `RESTAction`s
+(`rd-subgroup.yaml` + `restactions-subgroup.yaml`) that resolve the parent and the child by path with `GET /group-by-path/<path>`
+(spliced with snowplow's `segments()`, so snowplow 1.12.66 or later). Same shape as `KeycloakUserGroupMembership`: no `get` verb.
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakSubGroup
+metadata:
+  name: tenants-team-a
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: master
+  parent: /tenants
+  name: team-a
+  attributes:
+    tier:
+    - gold
+```
+
+- **Design choice.** A new kind, not a `parent` field on `KeycloakGroup`: `KeycloakGroup` keeps its CRD, its verbs and its CRs byte for
+  byte (no schema change that could alter an existing object), and the delegated shape is the one this repo already uses for resources
+  Keycloak addresses by UUID. The only chart addition is the `restDefinitions.subgroup` key.
+- **Identifiers:** `realm`, `parent`, `name`. `parent` is a full path (`/tenants`, `/tenants/team-a` for a depth-3 subgroup): a leading slash, non-empty
+  segments, no trailing slash, no `.` or `..` segment (CRD pattern `^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$`). `name` is one segment.
+- **Create** under an existing parent (`POST /groups/{parentId}/children` with the name and `spec.attributes`). The parent may be a `KeycloakGroup`, another
+  `KeycloakSubGroup` or a group made by hand.
+- **Adopt.** A subgroup that already exists at that path (made by hand) is the one the CR manages: it becomes Ready with the same id, nothing is
+  duplicated and nothing is written unless `spec.attributes` declares a key that differs.
+- **Update** owns only the attribute KEYS listed in `spec.attributes`: a key changed by hand is written back, the group's other attributes are kept (the
+  update merges the declared keys into what the group holds, because Keycloak's group `PUT` replaces the whole attribute map), and its role mappings,
+  members and children are never read nor changed. `parent` and `name` are **immutable** (CEL `self == oldSelf`, refused at admission): a rename or a move
+  would create a second group and leave the first in place, so delete the CR and create another. `realm` is create-only like the other delegated kinds.
+- **Delete** removes exactly that subgroup (`DELETE /groups/{id}`, then it re-reads the path and holds the finalizer until it is gone). Keycloak deletes a
+  group together with its subtree: the subgroup's own children disappear with it, its members stay users and only lose the membership, its role mappings
+  go with it. The parent and the siblings are untouched. `krateo.io/deletion-policy: orphan` (handled by the controller, as for every kind) leaves the
+  group in Keycloak.
+- **A missing parent** is waited for: the CR is not Ready, nothing is created, the controller does not restart, `status.reason` says
+  `parent group not found in realm <realm>: <parent>`, and it converges once the parent exists.
+- **Drift** (deleted by hand, a declared attribute changed) is repaired by the next reconcile with no change to the CR.
+- **Status fields:** `found`, `id`, `parentId`, `attributesInSync`, `reason`.
+- **No sibling limit.** The apply decides create versus adopt by searching the parent's children by exact name (`GET /groups/{parentId}/children?exact=true&search=<name>`, which Keycloak 26.6.3 and 26.8.3 both take: `GroupResource.getSubGroups`), so it does not depend on how many siblings there are. A read by path is not used there because a stage that answers 404 does not let the stages that depend on it run (measured in CI).
+- **Namespace allowlist.** The `admission` ValidatingAdmissionPolicy matches the whole `resourceGroup`, so this kind is covered with no further wiring.
+
+Same deployment requirements as `KeycloakUserGroupMembership` (Snowplow + authn wired into the rest-dynamic-controller deployment, the Endpoint Secret,
+and the controller identity the chart renders).
 
 ## `KeycloakUser` `credentials[].applyOn`
 

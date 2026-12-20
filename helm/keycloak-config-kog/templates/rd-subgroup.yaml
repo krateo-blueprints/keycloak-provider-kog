@@ -1,0 +1,67 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.subgroup.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-subgroup
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-subgroup/subgroup.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.subgroup.kind }}
+    # ONE subgroup of a realm group, at any depth. KeycloakGroup only creates top-level groups (POST /groups); a child is
+    # created under its parent by UUID (POST /groups/{parentId}/children), so all lifecycle verbs are DELEGATED to Snowplow
+    # RESTActions (templates/restactions-subgroup.yaml) that resolve the parent and the child by PATH (GET /group-by-path).
+    # Same shape as KeycloakUserGroupMembership: no get verb.
+    identifiers:
+      - realm
+      - parent
+      - name
+    additionalStatusFields:
+      - found
+      - id
+      - parentId
+      - attributesInSync
+      - reason
+    # Server-generated path param, resolved by the RESTActions: never part of the spec.
+    excludedSpecFields:
+      - parentId
+    verbsDescription:
+      - action: create
+        method: POST
+        path: /admin/realms/{realm}/groups/{parentId}/children
+      # NO get verb: the group is addressed by path, which Keycloak resolves only through group-by-path, and the
+      # delete RESTAction verifies its own outcome (the finalizer waits for it).
+    observeApiRef:
+      name: {{ .Release.Name }}-subgroup-observe
+      namespace: {{ .Release.Namespace }}
+      # NEVER "absent": rest-dynamic-controller writes the status only for a resource it finds, and a subgroup whose
+      # parent does not exist yet must still say so (status.reason). A missing subgroup is drift instead: upToDateExpr below.
+      notFoundExpr:
+        inline: 'false'
+      # Typed from this map alone, so it names the identifiers as well (see rd-usergroupmembership.yaml).
+      statusSchema:
+        realm: string
+        parent: string
+        name: string
+        found: boolean
+        id: string
+        parentId: string
+        attributesInSync: boolean
+        reason: string
+      # Drift (absent, or a declared attribute key differs) => update, which is the same idempotent apply as the create
+      # (a no-op while the parent does not exist; status.reason says so).
+      upToDateExpr:
+        inline: '(.status.found // false) and (.status.attributesInSync // false)'
+    createApiRef:
+      name: {{ .Release.Name }}-subgroup-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-subgroup-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-subgroup-delete
+      namespace: {{ .Release.Namespace }}
+{{- end }}
