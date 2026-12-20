@@ -1,0 +1,150 @@
+suite: KeycloakSubGroup
+templates:
+  - templates/rd-subgroup.yaml
+  - templates/restactions-subgroup.yaml
+  - templates/configmaps.yaml
+  - templates/delegation-identity.yaml
+  - templates/admission-policy.yaml
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: renders the RestDefinition with the sibling shape (identifiers, no get verb, delegated lifecycle)
+    template: templates/rd-subgroup.yaml
+    asserts:
+      - containsDocument:
+          kind: RestDefinition
+          apiVersion: ogen.krateo.io/v1alpha1
+          name: kog-subgroup
+      - equal:
+          path: spec.resource.kind
+          value: KeycloakSubGroup
+      - equal:
+          path: spec.resource.identifiers
+          value:
+            - realm
+            - parent
+            - name
+      - equal:
+          path: spec.resource.excludedSpecFields
+          value:
+            - parentId
+      - equal:
+          path: spec.resource.verbsDescription
+          value:
+            - action: create
+              method: POST
+              path: /admin/realms/{realm}/groups/{parentId}/children
+      - equal:
+          path: spec.resource.createApiRef.name
+          value: kog-subgroup-apply
+      - equal:
+          path: spec.resource.updateApiRef.name
+          value: kog-subgroup-apply
+      - equal:
+          path: spec.resource.deleteApiRef.name
+          value: kog-subgroup-delete
+      - equal:
+          path: spec.resource.observeApiRef.name
+          value: kog-subgroup-observe
+
+  - it: renders the observe, apply and delete RESTActions
+    template: templates/restactions-subgroup.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: kog-subgroup-observe
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: kog-subgroup-apply
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: kog-subgroup-delete
+        documentIndex: 2
+
+  - it: ships the OAS asset, closed on the immutable natural keys
+    template: templates/configmaps.yaml
+    documentSelector:
+      path: metadata.name
+      value: kog-subgroup
+    asserts:
+      - matchRegex:
+          path: data["subgroup.yaml"]
+          pattern: "rule: self == oldSelf"
+      - matchRegex:
+          path: data["subgroup.yaml"]
+          pattern: "parent is immutable after create"
+      - matchRegex:
+          path: data["subgroup.yaml"]
+          pattern: "name is immutable after create"
+
+  - it: gets the delegated controller identity (authn ServiceAccount) in the same group as its siblings
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: spec.displayName
+      value: KeycloakSubGroup controller
+    asserts:
+      - equal:
+          path: metadata.name
+          value: keycloaksubgroups-keycloak.ogen.krateo.io-v1alpha1
+      - equal:
+          path: spec.groups
+          value:
+            - krateo:rdc
+
+  - it: grants that group get on the three RESTActions of the kind and no other
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: rules[0].resourceNames[0]
+      value: kog-subgroup-observe
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kog-subgroup-restactions
+      - equal:
+          path: rules[0].resourceNames
+          value:
+            - kog-subgroup-observe
+            - kog-subgroup-apply
+            - kog-subgroup-delete
+
+  - it: is disabled by restDefinitions.subgroup.enabled=false
+    set:
+      restDefinitions.subgroup.enabled: false
+    template: templates/rd-subgroup.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: honours a renamed kind
+    set:
+      restDefinitions.subgroup.kind: KeycloakChildGroup
+    template: templates/rd-subgroup.yaml
+    asserts:
+      - equal:
+          path: spec.resource.kind
+          value: KeycloakChildGroup
+
+  - it: is covered by the namespace allowlist policy, which matches the whole resourceGroup and not a list of kinds
+    template: templates/admission-policy.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].apiGroups
+          value:
+            - keycloak.ogen.krateo.io
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value:
+            - "*"
+
+  - it: the RestDefinition generates its kind in the very group the policy matches
+    template: templates/rd-subgroup.yaml
+    asserts:
+      - equal:
+          path: spec.resourceGroup
+          value: keycloak.ogen.krateo.io

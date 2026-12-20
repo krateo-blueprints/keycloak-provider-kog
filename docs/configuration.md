@@ -94,6 +94,7 @@ avoid crdgen collisions with same-named lowercase body properties (the Nova KOG'
 | `serviceaccountrolemapping` | `KeycloakServiceAccountRoleMapping` | `true` |
 | `userrealmrolemapping` | `KeycloakUserRealmRoleMapping` | `true` |
 | `usergroupmembership` | `KeycloakUserGroupMembership` | `true` |
+| `subgroup` | `KeycloakSubGroup` | `true` |
 
 `KeycloakUser.spec.attributes` is create-only and needs the realm's user profile to declare each attribute (or `unmanagedAttributePolicy` set); see [api.md](api.md#keycloakuserattributes-is-create-only).
 

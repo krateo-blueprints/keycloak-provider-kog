@@ -1,0 +1,116 @@
+openapi: 3.0.3
+info:
+  title: Keycloak Admin API - Subgroup (KOG subset)
+  version: v1
+  description: Hand-curated OpenAPI 3.0 subset of the Keycloak Admin REST API for ONE SUBGROUP of a realm group
+    (a group with a parent, at any depth). KeycloakGroup only creates TOP-LEVEL groups (POST /groups), and a child
+    is created under its parent by UUID (POST /groups/{parentId}/children), so the RestDefinition delegates its
+    lifecycle to Snowplow RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that resolve the
+    parent and the child by PATH (GET /group-by-path/{path}). There is no get verb; the observe RESTAction is
+    the existence test and the delete RESTAction verifies its own outcome. This OAS exists to generate the CRD
+    spec shape from the create request body. The status fields are typed by the RestDefinition's
+    observeApiRef.statusSchema. Declares the http/bearer security scheme that the upstream Keycloak OAS omits.
+    NOTE - this asset is hand-maintained (not emitted by hack/gen_oas_assets.py).
+servers:
+- url: '{{ .Values.keycloak.baseUrl }}'
+  description: Keycloak base URL (no trailing slash).
+security:
+- bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Keycloak admin access token (OAuth2 Bearer).
+  schemas:
+    SubGroupInput:
+      type: object
+      description: ONE subgroup, identified by realm + the full path of its parent + its name (so its own path is
+        parent + "/" + name). The parent must already exist (create it with KeycloakGroup or another KeycloakSubGroup);
+        until it does the CR stays unready and retries. A subgroup that already exists at that path (for example
+        created by hand) is ADOPTED, never duplicated and never changed unless spec.attributes says so. parent and
+        name are immutable (a change is refused at admission - renaming or moving would create a second group and
+        leave the first one in place; delete the CR and create another). The CR owns only the attribute KEYS it lists;
+        the group's other attributes, its role mappings, its members and its own children are never read for
+        convergence nor touched.
+      required:
+      - parent
+      - name
+      properties:
+        parent:
+          type: string
+          minLength: 2
+          maxLength: 1024
+          pattern: '^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$'
+          description: Full path of the parent group, with its leading slash, e.g. /tenants or /tenants/team-a (so a
+            depth-3 subgroup names a depth-2 parent). A path, not a UUID. A leading slash, non-empty segments
+            separated by single slashes, no trailing slash, no segment that is "." or "..".
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: parent is immutable after create, changing it would create a second group and leave the first in place
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)$'
+          description: Name of the subgroup (one path segment, no slash, not "." or ".."). Unique among the children of
+            one parent.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: name is immutable after create, renaming would create a second group and leave the first in place
+        attributes:
+          type: object
+          description: Attributes the CR owns (Keycloak's Map<String, List<String>>). Only the keys listed here are
+            written and kept converged; any other attribute the group holds is left as it is. Omit it to own none.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+paths:
+  /admin/realms/{realm}/groups/{parentId}/children:
+    post:
+      operationId: createSubgroup
+      summary: Create the subgroup under its parent (the RESTActions send the name and attributes; this body only shapes the CRD)
+      tags:
+      - subgroup
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: parentId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Parent group id (resolved by the RESTActions from spec.parent, never part of the spec).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubGroupInput'
+      responses:
+        '201':
+          description: Created. 409 when a sibling of that name exists.
+  /admin/realms/{realm}/groups/{id}:
+    delete:
+      operationId: deleteSubgroup
+      summary: Delete the subgroup and everything below it
+      tags:
+      - subgroup
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Deleted.

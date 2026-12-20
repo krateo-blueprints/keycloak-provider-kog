@@ -539,6 +539,25 @@
             }
           }
         },
+        "subgroup": {
+          "type": "object",
+          "title": "Subgroup",
+          "description": "KeycloakSubGroup RestDefinition: one subgroup of a realm group (any depth), addressed by realm, the full path of its parent and its name. KeycloakGroup only creates top-level groups; a child is created under its parent by UUID, so the lifecycle verbs are delegated to Snowplow RESTActions that resolve the parent and the child by path. Requires the snowplow endpoint Secret (snowplow.endpointSecretName) and snowplow + authn wired into the rdc deployment.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enabled",
+              "description": "Emit the KeycloakSubGroup RestDefinition plus its backing RESTActions.",
+              "default": true
+            },
+            "kind": {
+              "type": "string",
+              "title": "Kind",
+              "description": "Kubernetes kind for the generated CRD.",
+              "default": "KeycloakSubGroup"
+            }
+          }
+        },
         "clientflowbinding": {
           "type": "object",
           "title": "Client flow binding",

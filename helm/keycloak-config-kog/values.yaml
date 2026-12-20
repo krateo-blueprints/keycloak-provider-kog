@@ -176,6 +176,11 @@ restDefinitions:
   usergroupmembership:
     enabled: true
     kind: KeycloakUserGroupMembership
+  # ONE subgroup of a realm group, by (realm, parent full path, name), at any depth: created under its parent, an existing one is
+  # adopted, deleted with the CR. KeycloakGroup stays top-level only. Delegated to Snowplow RESTActions like usergroupmembership.
+  subgroup:
+    enabled: true
+    kind: KeycloakSubGroup
 
 # ---------------------------------------------------------------------------
 # Snowplow delegation (used by restDefinitions.authenticationexecution and serviceaccountrolemapping)

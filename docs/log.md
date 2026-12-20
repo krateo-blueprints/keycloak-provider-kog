@@ -11,6 +11,16 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-20 — KeycloakSubGroup
+
+**Why.** Nothing declared a subgroup: `KeycloakGroup` posts to `/groups`, which only creates top-level groups, so subgroups such as `/tenants/team-a`
+were made by hand.
+
+**What.** A new kind `KeycloakSubGroup` (not a field on `KeycloakGroup`, so existing `KeycloakGroup` CRs and their CRD are untouched), delegated to
+three RESTActions like `KeycloakUserGroupMembership`: identified by `realm` + parent path + name, created with `POST /groups/{parentId}/children`,
+resolved with `GET /group-by-path`, any depth, an existing subgroup adopted, `spec.attributes` merged by key, `parent` and `name` immutable, a missing parent
+waited for. The only new values key is `restDefinitions.subgroup.{enabled,kind}`. Proven by the `subgroup` workflow on Keycloak 26.6.3 and 26.8.3.
+
 ## 2026-12-19 — KeycloakClientDefaultClientScope
 
 **Why.** Keycloak 26.8.2 enforces an audience and scope check on the Admin REST API (CVE-2026-19688): a token needs the built-in

@@ -1,0 +1,199 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.subgroup.enabled }}
+{{- /*
+Snowplow RESTActions backing the KeycloakSubGroup RestDefinition (observeApiRef / createApiRef + updateApiRef /
+deleteApiRef - see rd-subgroup.yaml).
+
+ONE subgroup, identified by realm + the full PATH of its parent + its name (its own path is parent + "/" + name). KeycloakGroup only
+creates top-level groups; a child is created with POST /groups/{parentId}/children, and a group is read through
+GET /group-by-path/<path> - both resolved here, so nothing in the spec is a UUID. The CR owns the group's existence and the attribute
+KEYS it lists in spec.attributes; the group's other attributes, role mappings, members and children are never read for convergence
+nor changed by an apply.
+
+Request context (extras): the identifiers realm, parent, name, and the whole `spec`.
+
+Resolution chain (linear, each stage dependsOn the previous one):
+  parentg GET /group-by-path/<parent>            -> the parent (404 when it does not exist)
+  child   GET /group-by-path/<parent>/<name>     -> the subgroup (404 when it does not exist). The paths are spliced with
+                                                    segments(...), snowplow's declared multi-segment value (>= 1.12.66): each
+                                                    "/"-separated piece is one escaped segment, "." / ".." / empty pieces are refused.
+                                                    spec.parent and spec.name are admission-validated (CRD pattern), trusted input.
+ADOPT. An existing subgroup at that path (created by hand) is the one the CR manages: the apply POSTs only when the child lookup
+answered 404, and Keycloak answers 409 to a duplicate sibling name anyway. Nothing is written to an adopted group unless
+spec.attributes declares a key that differs, and then ONLY the declared keys change (the update merges them into the attributes the
+group holds, because Keycloak's group PUT replaces the whole attribute map).
+FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
+failure alone never fails an observe or a delete. A FILTER that raises does: the controller then reports the observe as failed (never as
+"absent") and holds the finalizer on a delete. So the observe and delete stages record their failures (continueOnError + errorKey) and
+the filters raise on any failure that is not a 404; only a 404 means "absent".
+DELETE removes exactly that subgroup. Keycloak deletes a group together with ITS subtree: the subgroup's own children disappear with it,
+its members only lose the membership (the users stay), its role mappings go with it. The parent and the siblings are untouched. The
+delete re-reads the path and raises while the group still exists; krateo.io/deletion-policy: orphan (handled by the controller) skips it.
+status.found is true when the subgroup exists, status.attributesInSync when every key of spec.attributes holds the declared values, status.reason
+is "parent group not found in realm <realm>: <parent>" or "".
+*/}}
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-subgroup-observe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # Every observe stage tolerates failure: a parent or child that does not exist yet must compose {found:false}, not fail the observe.
+    - name: parentg
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.parent | ltrimstr("/")) }'
+      continueOnError: true
+      errorKey: parentError
+    - name: child
+      dependsOn:
+        name: parentg
+        iterator: '[{realm: .realm, parent: .parent, name: .name}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
+      continueOnError: true
+      errorKey: childError
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    if hard(.parentError) or hard(.childError)
+    then error("Keycloak lookup failed: the subgroup's existence is unknown") else . end
+    | {realm: .realm, parent: .parent, name: .name} as $ids
+    | (if (.parentg | type) == "object" and ((.parentg.id // "") != "") then .parentg else null end) as $p
+    | (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
+    | ((.spec.attributes // {}) | to_entries) as $want
+    | (($g.attributes // {}) as $have
+       | [$want[] | ((($have[.key] // []) | sort) == ((.value // []) | sort))] | all) as $sync
+    | (if $p == null then "parent group not found in realm \(.realm): \(.parent)" else "" end) as $reason
+    | if $g == null
+      then {found: false, attributesInSync: false, reason: $reason}
+           + (if $p == null then {} else {parentId: $p.id} end)
+      else {found: true, id: $g.id, parentId: ($p.id // null), attributesInSync: $sync, reason: ""}
+      end
+    | . + $ids
+---
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-subgroup-apply
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # Create and update are the same idempotent apply. The parent stage carries NO continueOnError, so a parent that does not exist
+    # yet (404) or a hard failure truncates the chain before any mutation (retried on the next reconcile); the observe keeps
+    # reporting found false, with the reason. The child lookup tolerates the 404 that means "to create"; a hard failure of that
+    # lookup (not a 404) blocks the create so a lookup error never turns into a duplicate attempt.
+    - name: parentg
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.parent | ltrimstr("/")) }'
+    - name: child
+      dependsOn:
+        name: parentg
+        iterator: '[{realm: .realm, parent: .parent, name: .name}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
+      continueOnError: true
+      errorKey: childError
+    - name: create
+      dependsOn:
+        name: child
+        iterator: >-
+          def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+          (if (.parentg | type) == "object" and ((.parentg.id // "") != "") then .parentg else null end) as $p
+          | (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
+          | if ($p == null) or ($g != null) or hard(.childError) then []
+            else [{realm: .realm, pid: $p.id,
+                   body: ({name: .name}
+                          + (if ((.spec.attributes // {}) | length) > 0 then {attributes: .spec.attributes} else {} end))}]
+            end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: POST
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm + "/groups/" + .pid + "/children" }'
+      payload: '${ .body }'
+    # Only an EXISTING subgroup whose declared attribute keys differ is written, with the declared keys merged into what it holds.
+    - name: update
+      dependsOn:
+        name: create
+        iterator: >-
+          (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
+          | ((.spec.attributes // {}) | to_entries) as $want
+          | (($g.attributes // {}) as $have
+             | [$want[] | ((($have[.key] // []) | sort) == ((.value // []) | sort))] | all) as $sync
+          | if ($g == null) or $sync then []
+            else [{realm: .realm, id: $g.id,
+                   body: {name: $g.name, attributes: (($g.attributes // {}) + (.spec.attributes // {}))}}]
+            end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm + "/groups/" + .id }'
+      payload: '${ .body }'
+  filter: '{}'
+---
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-subgroup-delete
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # Delete exactly that subgroup, by the id its path resolves to. A subgroup that is already gone (or whose parent is) resolves
+    # to nothing and the delete is a no-op. The RE-READ below is the verification the finalizer waits for.
+    - name: child
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
+      continueOnError: true
+      errorKey: childError
+    - name: remove
+      dependsOn:
+        name: child
+        iterator: >-
+          (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
+          | if $g == null then [] else [{realm: .realm, id: $g.id}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: DELETE
+      path: '${ "/admin/realms/" + .realm + "/groups/" + .id }'
+      continueOnError: true
+      errorKey: removeError
+    - name: verify
+      dependsOn:
+        name: remove
+        iterator: '[{realm: .realm, parent: .parent, name: .name}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
+      continueOnError: true
+      errorKey: verifyError
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    if hard(.childError) or hard(.removeError) or hard(.verifyError)
+    then error("Keycloak call failed: the removal of the subgroup is not confirmed")
+    elif (.verify | type) == "object" and ((.verify.id // "") != "")
+    then error("the subgroup still exists")
+    else {} end
+{{- end }}

@@ -512,6 +512,29 @@ spec:
   clientScope: kc-admin-api
 ```
 
+## Subgroups (`/tenants/team-a`)
+
+`KeycloakGroup` creates top-level groups only. `KeycloakSubGroup` declares **one subgroup** by the full path of its parent and its name, at any
+depth. The parent must exist (a `KeycloakGroup`, another `KeycloakSubGroup`, or a group made by hand); until it does the CR is not Ready and retries.
+A subgroup that already exists at that path is **adopted**: Ready with the same id, no duplicate, nothing changed. `spec.attributes` (optional) owns
+only the keys it lists. `parent` and `name` cannot be changed after create (delete the CR and create another). Deleting the CR removes that subgroup and,
+with it, its own children (Keycloak deletes the subtree); its members stay users, and the parent and siblings are untouched. Contract:
+[api.md](api.md#keycloaksubgroup--the-delegated-contract). Sample: `samples/33-subgroup.yaml`. Proven by the `subgroup` workflow on Keycloak 26.6.3 and 26.8.3.
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakSubGroup
+metadata:
+  name: tenants-team-a-proj
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: my-realm
+  parent: /tenants/team-a     # depth 3: /tenants/team-a/proj
+  name: proj
+```
+
 ## Approve a client that registered itself disabled (0.17.0)
 
 A realm that lets agents register themselves (dynamic client registration with the `client-disabled` anonymous policy)

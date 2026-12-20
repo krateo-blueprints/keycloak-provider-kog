@@ -74,3 +74,6 @@ userrealmrolemapping:
 usergroupmembership:
   enabled: true
   kind: KeycloakUserGroupMembership
+subgroup:
+  enabled: true
+  kind: KeycloakSubGroup
