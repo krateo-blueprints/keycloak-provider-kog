@@ -43,6 +43,9 @@ jobs:
           - oasgen: "1.16.0"
             kc_chart: "0.10.0"
             stamp_expect: fixed
+          - oasgen: "1.17.0"
+            kc_chart: "0.10.0"
+            stamp_expect: fixed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
