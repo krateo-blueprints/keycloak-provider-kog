@@ -546,10 +546,25 @@ apply_kinds $R/60-saml-slo.yaml KeycloakIdentityProviderMapper; all_ready $R/60-
 [ "$(api_admin GET /upstream/clients?clientId=$DSLO_URL/realms/downstream-slo | jq -r '.[0].attributes.saml_single_logout_service_url_post')" = "$DSLO_URL/realms/downstream-slo/broker/upstream-saml/endpoint" ] \
   && pass "slo: the single logout service URL of the upstream client is the downstream realm's own URL for the endpoint" || fail "slo: single logout URL not as declared"
 DSR=downstream-slo
-# Without a single logout service URL on the downstream provider the request is accepted and processed, but the provider cannot build
-# its LogoutResponse and the failure undoes the logout (negative control); with the URL declared on the provider CR it works.
+# Without a single logout service URL on the downstream provider the request is accepted and processed. Up to Keycloak 26.7 the provider
+# cannot build its LogoutResponse and the failure undoes the logout (negative control: the session survives). From 26.8.0 (keycloak/keycloak
+# 715cb9c3ed "Handle missing Single Logout Service URL during SAML IdP logout", #53242, first in 26.8.0, absent in 26.7.5 and 26.6.10) the
+# provider skips the LogoutResponse instead and the logout completes: the control then discriminates on the skip line, which only the
+# provider without the URL logs. With the URL declared on the provider CR it works and sends the LogoutResponse on every version.
+KCSRV=$(curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/serverinfo" | jq -r '.systemInfo.version // empty')
+echo "MEASURED slo: Keycloak server version (serverinfo): ${KCSRV:-unreadable}"
+if [[ "$KCSRV" =~ ^([0-9]+)\.([0-9]+)(\.|$|-) ]]; then KMAJ=${BASH_REMATCH[1]} KMIN=${BASH_REMATCH[2]}; pass "slo: the server version is readable ($KCSRV)"
+else fail "slo: cannot parse the Keycloak version '$KCSRV': the slo0 expectation depends on it"; exit 1; fi
+if [ "$KMAJ" -gt 26 ] || { [ "$KMAJ" = 26 ] && [ "$KMIN" -ge 8 ]; }; then SLO_SKIPS=1; else SLO_SKIPS=0; fi
+SKIPLINE="has no Single Logout Service URL; skipping LogoutResponse"
 rev_arm saml upstream-saml slo0
-[ "$RA_VERDICT" = fails ] && pass "slo: control: with the right Destination but no singleLogoutServiceUrl on the downstream provider the downstream session survives" || fail "slo: control: verdict $RA_VERDICT without singleLogoutServiceUrl"
+if [ $SLO_SKIPS = 1 ]; then
+  [ "$RA_VERDICT" = works ] && echo "$RA_LOG" | grep -q "$SKIPLINE" \
+    && pass "slo: control (>= 26.8.0): with the right Destination but no singleLogoutServiceUrl the logout completes and the provider logs that it skips the LogoutResponse" \
+    || fail "slo: control (>= 26.8.0): verdict $RA_VERDICT without singleLogoutServiceUrl, skip line present: $(echo "$RA_LOG" | grep -c "$SKIPLINE")"
+else
+  [ "$RA_VERDICT" = fails ] && pass "slo: control (< 26.8.0): with the right Destination but no singleLogoutServiceUrl on the downstream provider the downstream session survives" || fail "slo: control (< 26.8.0): verdict $RA_VERDICT without singleLogoutServiceUrl"
+fi
 echo "$RA_LOG" | grep -q 'invalid_destination' && fail "slo: the downstream refused the request with invalid_destination although the realm is served under the logout URL" || pass "slo: the request now passes the Destination check (no invalid_destination event)"
 echo "$RA_LOG" | grep -q 'logout request' && pass "slo: the downstream provider received and processed the LogoutRequest (debug line '** logout request')" || fail "slo: no '** logout request' debug line downstream"
 kc -n $NS patch keycloakidentityproviders.keycloak.ogen.krateo.io downstream-slo-upstream-saml --type merge -p "{\"spec\":{\"config\":{\"singleLogoutServiceUrl\":\"$UPSTREAM_URL/realms/upstream/protocol/saml\"}}}" >/dev/null
@@ -557,6 +572,7 @@ until_ev 36 5 '[ -n "$(api_admin GET /downstream-slo/identity-provider/instances
   && pass "slo: singleLogoutServiceUrl declared on the downstream provider CR reached Keycloak" || fail "slo: singleLogoutServiceUrl not seen"
 rev_arm saml upstream-saml slo
 [ "$RA_VERDICT" = works ] && pass "slo: SAML single logout WORKS: the upstream admin logout ended the downstream session and its refresh token is refused" || fail "slo: the downstream session survived (see the measurements above)"
+[ $SLO_SKIPS = 1 ] && { echo "$RA_LOG" | grep -q "$SKIPLINE" && fail "slo: with singleLogoutServiceUrl declared the provider still skipped the LogoutResponse" || pass "slo: with singleLogoutServiceUrl declared the provider does not skip the LogoutResponse (control for the skip line)"; }
 DSR=downstream
 
 # ---- group update and delete through the CR

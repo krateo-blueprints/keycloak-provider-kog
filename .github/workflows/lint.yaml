@@ -79,7 +79,12 @@ jobs:
   # This asks a real Keycloak (the version the chart targets) for every non-delegated kind's declared
   # additionalStatusFields; a Keycloak bump that drops one fails here instead of going quiet.
   status-fields:
+    name: status-fields${{ matrix.keycloak != '26.6.3' && format(' (Keycloak {0})', matrix.keycloak) || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        keycloak: ["26.6.3", "26.8.3"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -87,12 +92,12 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v5
 
-      - name: Start Keycloak 26.6.3 (start-dev, throwaway)
+      - name: Start Keycloak ${{ matrix.keycloak }} (start-dev, throwaway)
         run: |
           set -euo pipefail
           docker run -d --name kc -p 8081:8080 \
             -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=ci-only-admin \
-            quay.io/keycloak/keycloak:26.6.3 start-dev
+            quay.io/keycloak/keycloak:${{ matrix.keycloak }} start-dev
           for i in $(seq 1 60); do curl -sf http://localhost:8081/realms/master >/dev/null && exit 0; sleep 3; done
           docker logs kc | tail -30; exit 1
 

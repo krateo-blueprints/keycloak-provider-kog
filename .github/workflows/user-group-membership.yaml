@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   prove:
-    name: oasgen ${{ matrix.oasgen }}
+    name: oasgen ${{ matrix.oasgen }}${{ matrix.keycloak && format(', Keycloak {0}', matrix.keycloak) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -41,6 +41,10 @@ jobs:
             stamp_expect: ""
           - oasgen: "1.16.0"
             stamp_expect: fixed
+          - oasgen: "1.16.0"
+            stamp_expect: fixed
+            keycloak: "26.8.3"
+            chart_version: "0.10.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -57,6 +61,8 @@ jobs:
       - name: Prove
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
+          # Empty = the script default (the published blueprint chart 0.4.2, Keycloak 26.6.3); 0.10.0 carries operator and server 26.8.3.
+          KC_CHART_VERSION: ${{ matrix.chart_version }}
           STAMP_EXPECT: ${{ matrix.stamp_expect }}
           OUT: ${{ runner.temp }}/out
         run: tests/user-group-membership/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
@@ -74,6 +80,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: user-group-membership-oasgen-${{ matrix.oasgen }}
+          name: user-group-membership-oasgen-${{ matrix.oasgen }}${{ matrix.keycloak && format('-kc{0}', matrix.keycloak) || '' }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn
