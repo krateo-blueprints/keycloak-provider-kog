@@ -81,7 +81,12 @@ group mapper as `upstream-saml`:
 | `upstream-saml-descwrong` | another realm's (different keys) | `"true"` | refused, no downstream user (control) |
 | `upstream-saml-descoff` | the upstream realm's | `"false"` | refused, no downstream user (control) |
 
-The `MEASURED desc:` lines of each leg in the run log carry the observed result; they are recorded in the pull request that added this arm.
+Measured on Keycloak 26.6.3 and 26.8.3 (both oasgen legs): the first provider signs in (`RESULT=callback`, one federated identity
+`upstream-saml-desc`, group `/downstream-a`); both controls are refused at the broker endpoint with HTTP 400 and create no downstream
+user. So `useMetadataDescriptorUrl: "true"`, `metadataDescriptorUrl` and an explicit `singleSignOnServiceUrl` are enough: no
+`signingCertificate` is needed, and the keys follow the descriptor. The descriptor URL alone, without the flag, is not enough (second
+control). The email, first name and last name are imported by `saml-user-attribute-idp-mapper` mappers as for `upstream-saml`; without
+them the first broker login stops at a profile page.
 
 ## Does an upstream logout, disable or delete end the downstream session?
 
