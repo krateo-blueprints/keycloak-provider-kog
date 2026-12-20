@@ -77,7 +77,7 @@ step "configurations, runtime Secrets (generated here, never printed)"
 kc apply -f $R/00-configurations.yaml >/dev/null && pass "configurations applied"
 secret broker-client-secret "$(gen)"
 for p in oidc saml; do for t in a b none off leaver mover rev-out rev-del rev-dis; do secret pw-$p-$t "$(gen)"; done; done
-for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap saml-rev-slo saml-rev-slo0; do secret pw-$u "$(gen)"; done
+for u in saml-bad oidc-idle oidc-keep saml-rev-soap saml-rev-cap saml-rev-slo saml-rev-slo0 saml-desc saml-descwrong saml-descoff; do secret pw-$u "$(gen)"; done
 waitfor 60 kc get crd $(echo $CRDS) && pass "the six KOG CRDs are served" || { fail "CRDs missing"; kc get crd | grep -i keycloak; exit 1; }
 
 step "second and third host name for the same Keycloak: Services upstream-idp and downstream-idp"
@@ -394,6 +394,53 @@ echo "badcert: Keycloak log lines since $T0 about the refusal (message text only
 kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'signature|SAML|IDENTITY_PROVIDER_LOGIN_ERROR' | sed -E 's/^[0-9: ,-]+//' | cut -c1-260 | sort | uniq -c | head -8
 drive upstream-saml saml-a "$(up_pw saml-a)"
 [ "$RESULT" = callback ] && pass "badcert: control: in the same run the provider with the correct certificate accepts saml-a" || fail "badcert: control: the correct provider refused saml-a (RESULT=$RESULT)"
+
+# ---- keys from a descriptor URL: a SAML provider with NO signingCertificate, useMetadataDescriptorUrl "true" and metadataDescriptorUrl
+step "saml: no pinned certificate, the signing keys come from a metadata descriptor URL"
+DOWNCERT=$(curl -fsS "$LOCAL/realms/downstream/protocol/saml/descriptor" | python3 -c "
+import re, sys
+m = re.search(r'<(?:\\w+:)?X509Certificate>\\s*([^<\\s]+)\\s*</', sys.stdin.read())
+print(m.group(1) if m else '')")
+[ -n "$DOWNCERT" ] && [ "$DOWNCERT" != "$CERT" ] && pass "desc: the other realm's descriptor (the downstream realm) carries a different signing certificate than the upstream realm's" || fail "desc: control precondition: other realm's certificate missing or equal"
+D=$R/70-saml-descriptor.yaml
+apply_kinds $D KeycloakUser; all_ready $D KeycloakUser || exit 1
+apply_kinds $D KeycloakClient; all_ready $D KeycloakClient || exit 1
+apply_kinds $D KeycloakIdentityProvider; all_ready $D KeycloakIdentityProvider || exit 1
+apply_kinds $D KeycloakIdentityProviderMapper; all_ready $D KeycloakIdentityProviderMapper || exit 1
+for k in desc descwrong descoff; do
+  echo "MEASURED desc: provider $k: config keys $(api_admin GET /downstream/identity-provider/instances/upstream-saml-$k | jq -c '.config | {signingCertificate: (.signingCertificate != null), useMetadataDescriptorUrl, metadataDescriptorUrl, validateSignature}' | sed -E "s#$UPSTREAM_URL#<upstream-host>#")"
+done
+api_admin GET /downstream/identity-provider/instances/upstream-saml-desc | jq -e '.config.signingCertificate == null' >/dev/null \
+  && pass "desc: the provider holds no signingCertificate" || fail "desc: the provider unexpectedly holds a signingCertificate"
+KCV=$(curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/serverinfo" | jq -r '.systemInfo.version // empty')
+T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+drive upstream-saml-desc saml-desc "$(up_pw saml-desc)"
+echo "MEASURED desc: Keycloak $KCV, keys from the upstream descriptor, no certificate: sign-in RESULT=$RESULT ${LAST_PAGE_ERR:+(page: '$LAST_PAGE_ERR')}"
+[ "$RESULT" = callback ] && pass "desc: saml-desc signed in with the keys fetched from the descriptor URL and no pinned certificate" || fail "desc: saml-desc sign-in ended RESULT=$RESULT ($LAST_PAGE_ERR)"
+id=$(dn_id saml-desc)
+[ -n "$id" ] && pass "desc: the downstream user saml-desc exists" || fail "desc: no downstream user saml-desc"
+echo "MEASURED desc: saml-desc federated identities $(dn_idps "$id"), groups $(dn_groups "$id")"
+[ "$(dn_idps "$id")" = '["upstream-saml-desc"]' ] && pass "desc: saml-desc is linked to upstream-saml-desc only" || fail "desc: saml-desc links $(dn_idps "$id")"
+[ "$(dn_groups "$id")" = '["/downstream-a"]' ] && pass "desc: saml-desc is in downstream-a (advanced group mapper)" || fail "desc: saml-desc groups $(dn_groups "$id")"
+echo "desc: Keycloak log lines since $T0 mentioning the descriptor (message text only):"
+kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'metadata endpoint|validation failed|INVALID_SIGNATURE' | sed -E 's/^[0-9: ,-]+//' | cut -c1-200 | sort | uniq -c | head -5
+
+# control 1: the same provider, but the descriptor URL is another realm's (other keys): the upstream's assertion must be refused
+T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+drive upstream-saml-descwrong saml-descwrong "$(up_pw saml-descwrong)"
+echo "MEASURED desc: control, descriptor URL of another realm: sign-in RESULT=$RESULT ${LAST_PAGE_ERR:+(page: '$LAST_PAGE_ERR')}"
+[ "$RESULT" != callback ] && pass "desc: control: with another realm's descriptor the upstream assertion is refused (RESULT=$RESULT)" || fail "desc: control: the assertion was accepted with another realm's keys"
+[ -z "$(dn_id saml-descwrong)" ] && pass "desc: control: no downstream user saml-descwrong was created" || fail "desc: control: downstream user saml-descwrong exists"
+echo "MEASURED desc: control, another realm's descriptor: Keycloak log lines since $T0:"
+kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'metadata endpoint|validation failed|INVALID_SIGNATURE' | sed -E 's/^[0-9: ,-]+//' | cut -c1-200 | sort | uniq -c | head -5
+
+# control 2: useMetadataDescriptorUrl "false" and no certificate: the descriptor URL is ignored for signatures and there is no key
+T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+drive upstream-saml-descoff saml-descoff "$(up_pw saml-descoff)"
+echo "MEASURED desc: control, useMetadataDescriptorUrl false and no certificate: sign-in RESULT=$RESULT ${LAST_PAGE_ERR:+(page: '$LAST_PAGE_ERR')}; downstream user exists: $([ -n "$(dn_id saml-descoff)" ] && echo yes || echo no)"
+[ "$RESULT" != callback ] && [ -z "$(dn_id saml-descoff)" ] && pass "desc: control: useMetadataDescriptorUrl false without a certificate refuses the assertion, no downstream user" || fail "desc: control: useMetadataDescriptorUrl false was not refused (RESULT=$RESULT)"
+echo "MEASURED desc: control, flag false: Keycloak log lines since $T0:"
+kc -n keycloak-system logs statefulset/keycloak --since-time="$T0" 2>/dev/null | grep -iE 'metadata endpoint|validation failed|INVALID_SIGNATURE|Ignoring invalid' | sed -E 's/^[0-9: ,-]+//' | cut -c1-200 | sort | uniq -c | head -5
 
 # ---- revocation: does anything upstream end a downstream session? (measured; the downstream session is the user's token set)
 dn_sessions() { api_admin GET /$DSR/users/$1/sessions | jq 'if type=="array" then length else "n/a" end'; }

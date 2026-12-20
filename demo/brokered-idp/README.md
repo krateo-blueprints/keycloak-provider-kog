@@ -12,6 +12,7 @@ it is declared with the keycloak-config-kog custom resources; nothing is created
 | `30-downstream-oidc.yaml` | realm `downstream`, groups `downstream-a` / `downstream-b`, the application client, the `upstream-oidc` identity provider and its `oidc-advanced-group-idp-mapper` mappers |
 | `40-downstream-saml.yaml` | the `upstream-saml` identity provider, `saml-user-attribute-idp-mapper` mappers for email and names, and the `saml-advanced-group-idp-mapper` mappers |
 | `50-saml-badcert.yaml` | a second SAML provider that pins a wrong certificate (negative control) |
+| `70-saml-descriptor.yaml` | three SAML providers with no pinned certificate: signing keys from a metadata descriptor URL (right realm, another realm, flag off) |
 | `60-saml-slo.yaml` | a third realm served under the URL the upstream realm calls, with its SAML provider: the arm where SAML single logout works |
 
 Placeholders (`__NS__`, `__PUBLIC__`, `__INTERNAL__`, `__DSLO_URL__`, `__UPSTREAM_URL__`, `__SAML_CERT__`) are replaced by `ci/run.sh`. Secrets, never in a CR: the
@@ -47,6 +48,45 @@ brokered sign-in with curl per protocol, then reads the admin API (read-only) fo
   user, and prints for each whether the downstream session count drops and whether a downstream refresh is refused (`VERDICT` lines).
 - Bound: the downstream realm's `ssoSessionIdleTimeout` is shortened on the `KeycloakRealm` CR and an idle downstream session's refresh
   is refused while one that keeps refreshing stays valid.
+
+## SAML without a pinned certificate: keys from a descriptor URL
+
+Keycloak (read in 26.6.3 and 26.8.3; the three classes below are identical in both) can take the IdP's signing keys from its SAML
+descriptor at sign-in time instead of from `signingCertificate`:
+
+```yaml
+config:
+  singleSignOnServiceUrl: <upstream>/realms/<realm>/protocol/saml    # explicit: it is NOT derived from the descriptor
+  metadataDescriptorUrl: <upstream>/realms/<realm>/protocol/saml/descriptor
+  useMetadataDescriptorUrl: "true"                                   # without this the URL is only used by the admin console import
+  validateSignature: "true"
+```
+
+- `SAMLEndpoint.getIDPKeyLocator()` uses a `SamlMetadataKeyLocator` only when `metadataDescriptorUrl` is non-blank **and**
+  `useMetadataDescriptorUrl` is true; otherwise it builds a `HardcodedKeyLocator` from `signingCertificate`, which is empty here, so every
+  signed assertion fails. The locator is consulted only when `validateSignature` is true (`SAMLEndpoint` checks `config.isValidateSignature()`
+  before verifying a response, an assertion or a logout request); with it false nothing is verified at all.
+- The keys are fetched with an HTTP GET of the descriptor on the first sign-in, by `SamlMetadataPublicKeyLoader` through the
+  `PublicKeyStorageProvider` cache, and reloaded when the cached entry expires (the descriptor's `validUntil` / `cacheDuration`) or when no
+  cached key matches the signature's key name. Only the first `X509Certificate` of each `KeyDescriptor` is used. Nothing is fetched at create
+  time: creating the provider does not contact the URL.
+- `SAMLIdentityProviderConfig.validate()` rejects `useMetadataDescriptorUrl: "true"` with a blank `metadataDescriptorUrl`.
+
+The run declares three providers in `70-saml-descriptor.yaml`, each with its own upstream client and user, all with the same advanced
+group mapper as `upstream-saml`:
+
+| Provider | Descriptor URL | `useMetadataDescriptorUrl` | Expected, and checked |
+| --- | --- | --- | --- |
+| `upstream-saml-desc` | the upstream realm's | `"true"` | sign-in succeeds and the user lands in `downstream-a` |
+| `upstream-saml-descwrong` | another realm's (different keys) | `"true"` | refused, no downstream user (control) |
+| `upstream-saml-descoff` | the upstream realm's | `"false"` | refused, no downstream user (control) |
+
+Measured on Keycloak 26.6.3 and 26.8.3 (both oasgen legs): the first provider signs in (`RESULT=callback`, one federated identity
+`upstream-saml-desc`, group `/downstream-a`); both controls are refused at the broker endpoint with HTTP 400 and create no downstream
+user. So `useMetadataDescriptorUrl: "true"`, `metadataDescriptorUrl` and an explicit `singleSignOnServiceUrl` are enough: no
+`signingCertificate` is needed, and the keys follow the descriptor. The descriptor URL alone, without the flag, is not enough (second
+control). The email, first name and last name are imported by `saml-user-attribute-idp-mapper` mappers as for `upstream-saml`; without
+them the first broker login stops at a profile page.
 
 ## Does an upstream logout, disable or delete end the downstream session?
 
