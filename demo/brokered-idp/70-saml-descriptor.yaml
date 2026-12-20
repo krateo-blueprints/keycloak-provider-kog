@@ -1,0 +1,346 @@
+# SAML providers without a pinned signing certificate: the keys are fetched at run time from a metadata descriptor URL
+# (`useMetadataDescriptorUrl: "true"` + `metadataDescriptorUrl`, `singleSignOnServiceUrl` given explicitly). See ci/run.sh and README.md.
+#   desc      the descriptor of the upstream realm itself: sign-ins are accepted
+#   descwrong the descriptor of ANOTHER realm (other keys): sign-ins are refused (control)
+#   descoff   the right descriptor URL but useMetadataDescriptorUrl "false" and no certificate: measured
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-desc
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-desc
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: Descriptor
+  email: saml-desc@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-desc
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-saml-desc
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: __PUBLIC__/realms/downstream-desc
+  protocol: saml
+  enabled: true
+  frontchannelLogout: false
+  redirectUris:
+    - __PUBLIC__/realms/downstream/broker/upstream-saml-desc/endpoint
+  attributes:
+    saml_assertion_consumer_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml-desc/endpoint
+    saml_single_logout_service_url_post: __INTERNAL__/realms/downstream/broker/upstream-saml-desc/endpoint
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    saml.authnstatement: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: username
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: groups
+        attribute.nameformat: Basic
+        friendly.name: groups
+        full.path: "false"
+        single: "false"
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-saml-desc
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-desc
+  providerId: saml
+  displayName: Upstream (SAML, keys from a descriptor URL - desc)
+  enabled: true
+  trustEmail: true
+  firstBrokerLoginFlowAlias: first broker login
+  config:
+    entityId: __PUBLIC__/realms/downstream-desc
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
+    metadataDescriptorUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml/descriptor
+    useMetadataDescriptorUrl: "true"
+    postBindingAuthnRequest: "true"
+    postBindingResponse: "true"
+    wantAuthnRequestsSigned: "false"
+    validateSignature: "true"
+    nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
+    principalType: SUBJECT
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-desc-team-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-desc
+  name: team-a-to-group
+  identityProviderAlias: upstream-saml-desc
+  identityProviderMapper: saml-advanced-group-idp-mapper
+  config:
+    attributes: '[{"key":"groups","value":"team-a"}]'
+    are.attribute.values.regex: "false"
+    group: /downstream-a
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-descwrong
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-descwrong
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: Descriptor
+  email: saml-descwrong@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-descwrong
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-saml-descwrong
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: __PUBLIC__/realms/downstream-descwrong
+  protocol: saml
+  enabled: true
+  frontchannelLogout: false
+  redirectUris:
+    - __PUBLIC__/realms/downstream/broker/upstream-saml-descwrong/endpoint
+  attributes:
+    saml_assertion_consumer_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml-descwrong/endpoint
+    saml_single_logout_service_url_post: __INTERNAL__/realms/downstream/broker/upstream-saml-descwrong/endpoint
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    saml.authnstatement: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: username
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: groups
+        attribute.nameformat: Basic
+        friendly.name: groups
+        full.path: "false"
+        single: "false"
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-saml-descwrong
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descwrong
+  providerId: saml
+  displayName: Upstream (SAML, keys from a descriptor URL - descwrong)
+  enabled: true
+  trustEmail: true
+  firstBrokerLoginFlowAlias: first broker login
+  config:
+    entityId: __PUBLIC__/realms/downstream-descwrong
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
+    metadataDescriptorUrl: __UPSTREAM_URL__/realms/downstream/protocol/saml/descriptor
+    useMetadataDescriptorUrl: "true"
+    postBindingAuthnRequest: "true"
+    postBindingResponse: "true"
+    wantAuthnRequestsSigned: "false"
+    validateSignature: "true"
+    nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
+    principalType: SUBJECT
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descwrong-team-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descwrong
+  name: team-a-to-group
+  identityProviderAlias: upstream-saml-descwrong
+  identityProviderMapper: saml-advanced-group-idp-mapper
+  config:
+    attributes: '[{"key":"groups","value":"team-a"}]'
+    are.attribute.values.regex: "false"
+    group: /downstream-a
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: upstream-saml-descoff
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  username: saml-descoff
+  enabled: true
+  emailVerified: true
+  firstName: User
+  lastName: Descriptor
+  email: saml-descoff@example.invalid
+  groups:
+    - /team-a
+  credentials:
+    - type: password
+      temporary: false
+      valueSecretRef:
+        name: pw-saml-descoff
+        key: password
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClient
+metadata:
+  name: upstream-broker-saml-descoff
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: upstream
+  clientId: __PUBLIC__/realms/downstream-descoff
+  protocol: saml
+  enabled: true
+  frontchannelLogout: false
+  redirectUris:
+    - __PUBLIC__/realms/downstream/broker/upstream-saml-descoff/endpoint
+  attributes:
+    saml_assertion_consumer_url_post: __PUBLIC__/realms/downstream/broker/upstream-saml-descoff/endpoint
+    saml_single_logout_service_url_post: __INTERNAL__/realms/downstream/broker/upstream-saml-descoff/endpoint
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    saml.authnstatement: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: username
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: groups
+        attribute.nameformat: Basic
+        friendly.name: groups
+        full.path: "false"
+        single: "false"
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProvider
+metadata:
+  name: downstream-upstream-saml-descoff
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descoff
+  providerId: saml
+  displayName: Upstream (SAML, keys from a descriptor URL - descoff)
+  enabled: true
+  trustEmail: true
+  firstBrokerLoginFlowAlias: first broker login
+  config:
+    entityId: __PUBLIC__/realms/downstream-descoff
+    idpEntityId: __UPSTREAM_URL__/realms/upstream
+    singleSignOnServiceUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml
+    metadataDescriptorUrl: __UPSTREAM_URL__/realms/upstream/protocol/saml/descriptor
+    useMetadataDescriptorUrl: "false"
+    postBindingAuthnRequest: "true"
+    postBindingResponse: "true"
+    wantAuthnRequestsSigned: "false"
+    validateSignature: "true"
+    nameIDPolicyFormat: urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified
+    principalType: SUBJECT
+    syncMode: FORCE
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakIdentityProviderMapper
+metadata:
+  name: upstream-saml-descoff-team-a
+  namespace: __NS__
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: __NS__
+  realm: downstream
+  alias: upstream-saml-descoff
+  name: team-a-to-group
+  identityProviderAlias: upstream-saml-descoff
+  identityProviderMapper: saml-advanced-group-idp-mapper
+  config:
+    attributes: '[{"key":"groups","value":"team-a"}]'
+    are.attribute.values.regex: "false"
+    group: /downstream-a
+    syncMode: FORCE
