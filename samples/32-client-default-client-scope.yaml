@@ -1,0 +1,36 @@
+# Assign ONE client scope to an EXISTING client as a DEFAULT scope, by names.
+# Keycloak ignores defaultClientScopes on a client update (create-only), so this is the way to give a client that already
+# exists a default scope. The CR owns that one assignment: the client's other default scopes are never touched, a scope
+# removed by hand is re-added, and deleting the CR removes only this scope. Until the client and the scope both exist it is
+# not Ready and retries.
+#
+# Example: Keycloak >= 26.8.2 answers 401 on the Admin REST API to a token without the built-in `kc-admin-api` scope; give it
+# to a service-account client that calls the Admin API.
+#
+# Namespace assumed: krateo-system (adjust to your install namespace).
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakClientDefaultClientScopeConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: krateo-system
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientDefaultClientScope
+metadata:
+  name: my-admin-client-kc-admin-api
+  namespace: krateo-system
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: my-realm
+  clientId: my-admin-client
+  clientScope: kc-admin-api

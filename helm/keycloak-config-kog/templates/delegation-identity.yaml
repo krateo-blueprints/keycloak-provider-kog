@@ -31,6 +31,9 @@ keeps them.
 {{- if $kogRD.clientoptionalclientscope.enabled }}
 {{- $delegated = append $delegated (dict "key" "clientoptionalclientscope" "kind" $kogRD.clientoptionalclientscope.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}
+{{- if $kogRD.clientdefaultclientscope.enabled }}
+{{- $delegated = append $delegated (dict "key" "clientdefaultclientscope" "kind" $kogRD.clientdefaultclientscope.kind "actions" (list "observe" "apply" "delete")) }}
+{{- end }}
 {{- if $kogRD.clientflowbinding.enabled }}
 {{- $delegated = append $delegated (dict "key" "clientflowbinding" "kind" $kogRD.clientflowbinding.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}

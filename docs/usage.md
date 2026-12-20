@@ -482,6 +482,36 @@ until Keycloak no longer lists it: the delete re-reads the list, and only a 404 
 done. A lookup that fails in any other way never reads as "absent". Delegated to Snowplow RESTActions, so it needs what
 `KeycloakServiceAccountRoleMapping` needs.
 
+## Default client scopes on an existing client
+
+Keycloak ignores `defaultClientScopes` on a client update (create-only, measured on 26.6.3), and a scope that is only
+OPTIONAL reaches a token only when the caller requests it. `KeycloakClientDefaultClientScope` assigns **one** scope to
+**one existing** client as a **default** scope, by their names, through Keycloak's dedicated endpoint
+(`PUT …/clients/{uuid}/default-client-scopes/{scopeId}`). It owns that one assignment: the client's other default scopes
+are never touched, a scope removed by hand is re-added on the next reconcile, and deleting the CR removes only that scope.
+Until the client and the scope both exist it stays not Ready and retries; nothing else is affected. A scope the client holds
+as optional is not moved by Keycloak (measured in the `client-default-scope` workflow, 26.6.3 and 26.8.3): the CR stays not Ready
+until the optional assignment is removed. Same shape and requirements as
+`KeycloakClientOptionalClientScope` (Snowplow RESTActions). Sample: `samples/32-client-default-client-scope.yaml`.
+
+Use it for **Keycloak >= 26.8.2**, whose Admin REST API answers 401 to a token that does not carry the built-in `kc-admin-api`
+scope (CVE-2026-19688): a service-account client that calls `/admin/realms/...` needs `kc-admin-api` as a default scope.
+Keycloak assigns it only to `admin-cli` and `security-admin-console`.
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakClientDefaultClientScope
+metadata:
+  name: my-admin-client-kc-admin-api
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: my-realm
+  clientId: my-admin-client
+  clientScope: kc-admin-api
+```
+
 ## Approve a client that registered itself disabled (0.17.0)
 
 A realm that lets agents register themselves (dynamic client registration with the `client-disabled` anonymous policy)

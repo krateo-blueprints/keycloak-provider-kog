@@ -1,0 +1,79 @@
+name: client-default-scope
+
+# Proves KeycloakClientDefaultClientScope on a throwaway kind cluster with a real Keycloak and the full delegation stack
+# (snowplow, authn, the rest-dynamic-controller wired to both): create, idempotent re-apply, drift re-add, a scope held as
+# optional, a missing scope or client, delete removes only that scope. On Keycloak >= 26.8.2 (chart 0.10.0 = 26.8.3, which
+# enforces the Admin API scope check, CVE-2026-19688) it also proves the end-to-end fix: a service account with
+# realm-management view-users gets 401 on GET /admin/realms/<r>/users, and 200 once the CR assigns kc-admin-api, with the
+# token's scope and aud checked (claims only). On 26.6.3 (chart 0.4.2) the scope does not exist: the CR stays not Ready.
+# See tests/client-default-scope/run.sh. No secrets: Keycloak runs in the cluster and every credential is generated inside the job.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "helm/keycloak-config-kog/**"
+      - "tests/client-default-scope/**"
+      - "tests/lib/**"
+      - ".github/workflows/client-default-scope.yaml"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Every non-PR run (push to main, schedule, dispatch) gets its own group keyed on run_id, so it
+# never queues behind or cancels another run: a shared group would let a third quick push cancel the pending one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prove:
+    name: oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - oasgen: "1.15.0"
+            kc_chart: "0.4.2"
+          - oasgen: "1.15.0"
+            kc_chart: "0.10.0"
+          - oasgen: "1.16.0"
+            kc_chart: "0.10.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # Installs the kind binary only; tests/client-default-scope/run.sh creates its own cluster with an explicit kubeconfig.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Install pyyaml
+        run: python3 -m pip install --quiet pyyaml
+
+      - name: Prove
+        env:
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          KC_CHART_VERSION: ${{ matrix.kc_chart }}
+          OUT: ${{ runner.temp }}/out
+        run: tests/client-default-scope/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |^SUMMARY|^MEASURED|^NOTE|^token |^Keycloak server|^status of' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: client-default-scope-oasgen-${{ matrix.oasgen }}-kc-${{ matrix.kc_chart }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
