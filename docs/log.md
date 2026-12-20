@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — KeycloakClientDefaultClientScope
+
+**Why.** Keycloak 26.8.2 enforces an audience and scope check on the Admin REST API (CVE-2026-19688): a token needs the built-in
+`kc-admin-api` client scope, which the migration assigns only to `admin-cli` and `security-admin-console`. A service-account
+client that calls the Admin API got 401. `defaultClientScopes` is create-only on a client PUT and the optional-scope kind does not
+put a scope into a token unrequested, so an existing client had no declarative way to get a default scope.
+
+**What.** `KeycloakClientDefaultClientScope`, a sibling of `KeycloakClientOptionalClientScope` (observe/apply/delete RESTActions, no get
+verb), on `…/clients/{uuid}/default-client-scopes/{scopeId}`. Proven by the `client-default-scope` workflow on Keycloak 26.6.3 and 26.8.3,
+including the 401 before / 200 after proof for a service account with `view-users`.
+
 ## 2026-12-19 — Keycloak 26.8.3 proven; SAML single logout without `singleLogoutServiceUrl`
 
 **What.** Every e2e workflow has a Keycloak 26.8.3 leg (blueprint charts 0.10.0: operator 26.8.3, Krateo server image 26.8.3-0.1.3, selected by `KC_CHART_VERSION`; the default leg stays on 0.4.2 / 26.6.3). The remember-me measurement is identical on both (A and B refused at t+20s, C at t+900s).

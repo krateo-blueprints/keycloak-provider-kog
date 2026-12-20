@@ -150,6 +150,11 @@ restDefinitions:
   clientoptionalclientscope:
     enabled: true
     kind: KeycloakClientOptionalClientScope
+  # One client scope assigned to one client as DEFAULT (Keycloak ignores defaultClientScopes on a client
+  # update, so this works on an existing client). Delegated to Snowplow RESTActions like clientoptionalclientscope.
+  clientdefaultclientscope:
+    enabled: true
+    kind: KeycloakClientDefaultClientScope
   # Whether ONE EXISTING client is enabled: adopted by clientId, writes `enabled` only, never created, never deleted.
   # Lets a caller approve a client that registered itself disabled without any client-management role.
   clientenablement:

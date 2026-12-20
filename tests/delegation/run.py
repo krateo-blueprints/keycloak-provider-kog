@@ -561,6 +561,99 @@ check("KeycloakClientRegistrationPolicy: an empty list stays legal (the only way
       "minItems" not in crpoas["components"]["schemas"]["StringList"])
 check("unassign: client or scope already gone -> no-op",
       jq(OD["unassign"]["dependsOn"]["iterator"], ox(client=[], scope=OFX["scope"])) == [])
+# ===========================================================================
+print()
+print("KeycloakClientDefaultClientScope")
+dras = {d["metadata"]["name"].split("-clientdefaultclientscope-")[-1]: d
+        for d in docs if d.get("kind") == "RESTAction" and "clientdefaultclientscope" in d["metadata"]["name"]}
+check("rendered RESTActions observe/apply/delete", set(dras) == {"observe", "apply", "delete"}, sorted(dras))
+drd = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("clientdefaultclientscope"))
+dres = drd["spec"]["resource"]
+check("no get verb (Keycloak has no per-assignment GET; rdc does not consult get for observeApiRef kinds)",
+      [v["action"] for v in dres["verbsDescription"]] == ["create"], [v["action"] for v in dres["verbsDescription"]])
+check("create and update both delegate to the apply RESTAction",
+      dres["createApiRef"]["name"] == dres["updateApiRef"]["name"] == "kog-clientdefaultclientscope-apply")
+D_NOT_FOUND = dres["observeApiRef"]["notFoundExpr"]["inline"]; D_UP = dres["observeApiRef"]["upToDateExpr"]["inline"]
+DFX = json.load(open(os.path.join(FIXTURES, "clientdefaultclientscope.json")))
+DSPEC = {"realm": "krateo", "clientId": "krateo-ide", "clientScope": "mcp"}
+DOO = {s["name"]: s for s in dras["observe"]["spec"]["api"]}
+DAA = {s["name"]: s for s in dras["apply"]["spec"]["api"]}
+DDD = {s["name"]: s for s in dras["delete"]["spec"]["api"]}
+
+
+DIDS = dict(DSPEC)
+
+
+def dx(**stages):
+    d = {"name": "ide-mcp", "namespace": "kogns", "realm": "krateo", "clientId": "krateo-ide", "clientScope": "mcp", "spec": DSPEC}
+    d.update(stages)
+    return d
+
+
+check("observe chain order client -> scope -> assigned",
+      [s["name"] for s in dras["observe"]["spec"]["api"]] == ["client", "scope", "assigned"])
+check("client lookup path is the exact clientId query",
+      jq(unwrap(DOO["client"]["path"]), dx()) == "/admin/realms/krateo/clients?clientId=krateo-ide")
+items = jq(DOO["assigned"]["dependsOn"]["iterator"], dx(client=DFX["client"], scope=DFX["scope"]))
+check("assigned iterator resolves the EXACT clientId (not a near-miss)", items == [{"realm": "krateo", "id": "c-ide"}], items)
+check("assigned path", jq(unwrap(DOO["assigned"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-ide/default-client-scopes")
+DF2 = dras["observe"]["spec"]["filter"]
+st = jq(DF2, dx(client=DFX["client"], scope=DFX["scope"], assigned=DFX["assigned_with_mcp"]))
+check("assigned -> found with both ids, and up to date",
+      st == {"found": True, "clientUuid": "c-ide", "clientScopeId": "s-mcp", **DIDS}
+      and jq(D_NOT_FOUND, {"spec": DSPEC, "status": st}) is False and jq(D_UP, {"spec": DSPEC, "status": st}) is True, st)
+st = jq(DF2, dx(client=DFX["client"], scope=DFX["scope"], assigned=DFX["assigned_without_mcp"]))
+check("not assigned (a similarly named scope is) -> notFound (create)",
+      st.get("found") is False and jq(D_NOT_FOUND, {"spec": DSPEC, "status": st}) is True, st)
+for desc, kw in (("client not created yet", dict(client=[], scope=DFX["scope"])),
+                 ("scope not created yet", dict(client=DFX["client"], scope=[DFX["scope"][2]], assigned=DFX["assigned_with_mcp"])),
+                 ("realm not created yet (404 on every lookup)", dict(clientError=[{"code": 404}], scopeError=[{"code": 404}]))):
+    st = jq(DF2, dx(**kw))
+    check(f"{desc} -> {{found:false}} -> notFound", st == {"found": False, **DIDS} and jq(D_NOT_FOUND, {"spec": DSPEC, "status": st}) is True, st)
+
+
+for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], scope=DFX["scope"])),
+                 ("scope lookup 503", dict(client=DFX["client"], scopeError=[{"code": 503}], assigned=DFX["assigned_without_mcp"])),
+                 ("default list read failed (500)", dict(client=DFX["client"], scope=DFX["scope"], assignedError=[{"code": 500}])),
+                 ("a transport failure recorded as plain text", dict(clientError=["dial tcp: refused"], scope=DFX["scope"])),
+                 ("a 404 next to a 500", dict(clientError=[{"code": 404}], scopeError=[{"code": 500}]))):
+    check(f"observe: {desc} -> raises, never absent", raises(DF2, dx(**kw)))
+check("apply: resolution stages fail hard (no continueOnError before the mutation)",
+      all(not DAA[n].get("continueOnError") for n in ("client", "scope")))
+items = jq(DAA["assign"]["dependsOn"]["iterator"], dx(client=DFX["client"], scope=DFX["scope"]))
+check("assign: one PUT to the resolved ids, no payload",
+      items == [{"realm": "krateo", "cu": "c-ide", "sid": "s-mcp"}] and DAA["assign"].get("verb") == "PUT" and "payload" not in DAA["assign"]
+      and jq(unwrap(DAA["assign"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-ide/default-client-scopes/s-mcp", items)
+check("assign: client or scope missing -> skipped (no-op)",
+      jq(DAA["assign"]["dependsOn"]["iterator"], dx(client=[], scope=DFX["scope"])) == []
+      and jq(DAA["assign"]["dependsOn"]["iterator"], dx(client=DFX["client"], scope=[])) == [])
+items = jq(DDD["unassign"]["dependsOn"]["iterator"], dx(client=DFX["client"], scope=DFX["scope"]))
+check("unassign: one DELETE of exactly this assignment (other default scopes untouched)",
+      items == [{"realm": "krateo", "cu": "c-ide", "sid": "s-mcp"}] and DDD["unassign"].get("verb") == "DELETE"
+      and jq(unwrap(DDD["unassign"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-ide/default-client-scopes/s-mcp", items)
+check("delete chain: client -> scope -> unassign -> verify",
+      [x["name"] for x in dras["delete"]["spec"]["api"]] == ["client", "scope", "unassign", "verify"]
+      and DDD["verify"]["dependsOn"]["name"] == "unassign" and "verb" not in DDD["verify"])
+DDF = dras["delete"]["spec"]["filter"]
+both = dict(client=DFX["client"], scope=DFX["scope"])
+items = jq(DDD["verify"]["dependsOn"]["iterator"], dx(**both))
+check("verify: re-reads the client's default scopes", items == [{"realm": "krateo", "id": "c-ide"}]
+      and jq(unwrap(DDD["verify"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-ide/default-client-scopes", items)
+check("delete: the scope is gone from the list -> released", jq(DDF, dx(**both, verify=DFX["assigned_without_mcp"])) == {})
+check("delete: the scope is STILL assigned -> raises (finalizer held)", raises(DDF, dx(**both, verify=DFX["assigned_with_mcp"])))
+for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}])), ("scope lookup 500", dict(client=DFX["client"], scopeError=[{"code": 500}])),
+                 ("DELETE 403", dict(**both, unassignError=[{"code": 403}], verify=DFX["assigned_without_mcp"])),
+                 ("verification read 503", dict(**both, verifyError=[{"code": 503}]))):
+    check(f"delete: {desc} -> raises (finalizer held)", raises(DDF, dx(**kw)))
+for desc, kw in (("realm gone (404s)", dict(clientError=[{"code": 404}], scopeError=[{"code": 404}])), ("client gone", dict(client=[], scope=DFX["scope"])),
+                 ("client deleted mid-way (404 on DELETE and re-read)", dict(**both, unassignError=[{"code": 404}], verifyError=[{"code": 404}]))):
+    check(f"delete: {desc} -> released", jq(DDF, dx(**kw)) == {})
+check("status is typed by statusSchema, covering exactly the composed fields",
+      dres["observeApiRef"].get("statusSchema") == {"realm": "string", "clientId": "string", "clientScope": "string",
+                                                    "found": "boolean", "clientUuid": "string", "clientScopeId": "string"}
+      and sorted(dres["identifiers"] + dres["additionalStatusFields"]) == sorted(dres["observeApiRef"]["statusSchema"]))
+check("unassign: client or scope already gone -> no-op",
+      jq(DDD["unassign"]["dependsOn"]["iterator"], dx(client=[], scope=DFX["scope"])) == [])
 
 # ===========================================================================
 # KeycloakClientFlowBinding (observe / apply / delete RESTActions, NO get verb)
