@@ -36,10 +36,16 @@ jobs:
         include:
           - oasgen: "1.15.0"
             kc_chart: "0.4.2"
+            stamp_expect: ""
           - oasgen: "1.15.0"
             kc_chart: "0.10.0"
+            stamp_expect: ""
           - oasgen: "1.16.0"
             kc_chart: "0.10.0"
+            stamp_expect: fixed
+          - oasgen: "1.17.0"
+            kc_chart: "0.10.0"
+            stamp_expect: fixed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -57,6 +63,7 @@ jobs:
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
           KC_CHART_VERSION: ${{ matrix.kc_chart }}
+          STAMP_EXPECT: ${{ matrix.stamp_expect }}
           OUT: ${{ runner.temp }}/out
         run: tests/subgroup/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
 
@@ -66,7 +73,7 @@ jobs:
           {
             echo "### oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}"
             echo '```'
-            grep -hE '^(PASS|FAIL) |^SUMMARY|^MEASURED|^NOTE|^token |^Keycloak server|^status of' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            grep -hE '^(PASS|FAIL) |^SUMMARY|^MEASURED|^NOTE|^KNOWN-FAIL|^READY-SAMPLES|^token |^Keycloak server|^status of' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
