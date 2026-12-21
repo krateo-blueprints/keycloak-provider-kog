@@ -92,6 +92,15 @@ renders with no login prompt, scoped to the project your Keycloak group grants.
     (no module, no `libapache2-mod-auth-openidc` package). Link 3 requires a
     custom Keystone image that layers in the module, or an init step that
     installs it, before OIDC federation will work;
+  - **groups claim form.** `02b-keystone-mapping.json` (`"groups": "{2}"`, fed by
+    `OIDC-groups`) passes each claim value unchanged as a Keystone group *name*
+    in the `federated` domain. With bare names (`full.path: "false"`, as in this
+    demo) a Keycloak group `admins` needs a Keystone group `admins`; with full
+    paths (`groupsFullPath: true` on the Krateo realm chart) the value is
+    `/admins`, so the Keystone group must be named exactly `/admins`. The mapping
+    itself works for both forms and is not changed; only the Keystone group
+    names follow the form. Nested groups arrive as one value (`/tenants/test`).
+    See [groups-full-path.md](https://github.com/krateo-blueprints/krateo-keycloak-realm/blob/main/docs/groups-full-path.md).
   - the mapping `remote` claim names (`OIDC-groups`, …) must match what
     `mod_auth_openidc` passes (governed by `OIDCClaimPrefix`);
   - `remote_id_attribute` (`HTTP_OIDC_ISS`) must equal the realm token issuer;

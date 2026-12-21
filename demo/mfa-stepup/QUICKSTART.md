@@ -145,6 +145,11 @@ docker exec keycloak /opt/keycloak/bin/kcadm.sh create clients -r cmp \
   -s clientId=kubernetes -s publicClient=true -s standardFlowEnabled=true \
   -s directAccessGrantsEnabled=true -s 'redirectUris=["http://localhost:8000","http://localhost:8000/*"]'
 # groups mapper on the client (claim "groups")
+# full.path controls the form of the `groups` claim: "false" = bare names ("admins"),
+# "true" = full paths ("/admins", "/tenants/test"). This standalone example keeps "false".
+# A Krateo platform install sets it for every client through the realm chart value
+# `groupsFullPath`, and every consumer of the claim (authn allowedGroups, RBAC Group
+# subjects, portal group lists) must use the same form. See https://github.com/krateo-blueprints/krateo-keycloak-realm/blob/main/docs/groups-full-path.md
 CID=$(docker exec keycloak /opt/keycloak/bin/kcadm.sh get clients -r cmp -q clientId=kubernetes --fields id --format csv --noquotes | tail -1)
 docker exec keycloak /opt/keycloak/bin/kcadm.sh create clients/$CID/protocol-mappers/models -r cmp \
   -s name=groups -s protocol=openid-connect -s protocolMapper=oidc-group-membership-mapper \

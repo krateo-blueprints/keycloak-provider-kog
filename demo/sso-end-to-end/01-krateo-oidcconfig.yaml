@@ -35,6 +35,9 @@ spec:
   # frontend's /auth/oidc path.
   redirectURI: "https://<KRATEO_HOST>/auth/oidc"
   # Pull the `groups` claim (the membership mapper on the realm) into the token.
+  # The claim carries bare names ("admins") or full paths ("/admins") depending on the
+  # realm mapper's full.path / the realm chart's `groupsFullPath`; any allowedGroups
+  # or RBAC subject built from it must use the same form.
   additionalScopes: "groups"
   graphics:
     displayName: "Login with Keycloak"
