@@ -363,6 +363,33 @@ and on update, and compared at every poll, so a different value set in Keycloak 
 nothing about the field, so Keycloak's value is left alone. The theme must exist on the server (`keycloak` and `base` are
 stock). Proof on kind with a real Keycloak: `tests/realm-email-theme/run.sh` (workflow `realm-email-theme`).
 
+## Flow bindings: `KeycloakRealm.resetCredentialsFlow`, `browserFlow`, `directGrantFlow` and `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
+
+All four are optional strings holding the **alias** of an authentication flow (a `KeycloakAuthenticationFlow` or a built-in one).
+`resetCredentialsFlow` is the flow behind "Forgot password?"; `postBrokerLoginFlowAlias` is the flow that runs after every sign-in through
+an identity provider (`firstBrokerLoginFlowAlias` is the one that runs on the first). A CR that omits a field sends nothing for it.
+Measured by `tests/auth-flow-bindings/run.sh` (workflow `auth-flow-bindings`) on a real Keycloak, 26.8.3 among them; the Keycloak source
+at that tag agrees with every line below.
+
+| | `KeycloakRealm` flow fields | `KeycloakIdentityProvider.postBrokerLoginFlowAlias` |
+|---|---|---|
+| set, change | applied by an update, compared at every poll | the same |
+| changed in Keycloak | repaired back to the CR | repaired back to the CR |
+| the CR no longer names it | **the binding stays**: Keycloak reads an absent alias as "unchanged" and has no way to unbind a realm flow | **the flow is removed** by the update the change of the CR causes (measured with no other change) |
+| `""` | an unknown alias to Keycloak, so refused (500) (from the source; not run) | removes the flow |
+| any other update, field omitted | the binding stays | the flow is removed: Keycloak reads an absent alias on a provider update as "no flow" |
+| set by hand, CR never names it | left alone, also across an update | left alone **until the provider is next updated** (any field), which removes it |
+| removed in Keycloak by hand | n/a (a realm always has a flow bound) | **not re-applied** by itself: the comparison skips a field Keycloak does not return; naming the flow in the CR again applies it |
+| an alias that does not exist | not applied, Keycloak keeps what it had; the CR shows `Ready=False (ResourceNotUpToDate)` "field ...: values differ (drift check n of 5 ...)" and `Synced=False (ReconcileError)` "update failed: unexpected status: 500" | the same, with `postBrokerLoginFlowAlias` |
+
+- **At create.** A realm has no custom flow yet when it is created, so naming one there is refused (`create failed: unexpected status: 500`, no realm
+  is made). Create the realm without it, create the flow, then add the field. A built-in alias (for example `reset credentials`) works at create.
+- **Order for taking a flow away.** Keycloak refuses to delete a flow that a realm (any of its flow bindings) or a provider (first or post broker) still uses, and
+  the `KeycloakAuthenticationFlow` stays `Deleting` with `delete failed: ... unexpected status: 500` and retries on its own. So: first bind the realm to another flow
+  (name a built-in one, for example `reset credentials` or `browser`: omitting the field is not enough for a realm) or take the flow off the provider (`""` or remove the field), then delete the flow.
+  Nothing is ever left pointing at a deleted flow.
+- **A provider's flow is exactly what its CR names whenever an update is sent.** A flow someone set by hand is kept only while the provider is not updated.
+
 ## Authentication & ACR fields
 
 - `KeycloakRealm` carries OTP (`otpPolicy*`) and WebAuthn (`webAuthnPolicy*`) policy
