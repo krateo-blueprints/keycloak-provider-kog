@@ -126,7 +126,7 @@ spec:
                 | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
                 | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
           def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
-.flowAlias as $fa
+          .flowAlias as $fa
           | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
           | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
           | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f

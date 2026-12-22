@@ -182,7 +182,7 @@ spec:
                 | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
                 | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
           def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
-def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
+          def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
           def kunknown: ((kerrs | length) > 0) or ((.kclients | type) != "object") or ((.kclients.items | type) != "array");
           .clientId as $cid
           | .realm as $realm
@@ -218,7 +218,7 @@ def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
           | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
           | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
     def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
-def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
+          def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
     def kunknown: ((kerrs | length) > 0) or ((.kclients | type) != "object") or ((.kclients.items | type) != "array");
     def kwhy: if (kerrs | length) > 0
               then (kerrs | map(if type == "object" then ([.code, .status, .reason, .message] | map(select(. != null and . != "") | tostring) | join(" ")) else tostring end) | join("; "))
