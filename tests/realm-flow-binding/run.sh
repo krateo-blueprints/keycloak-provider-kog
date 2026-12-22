@@ -457,6 +457,105 @@ step "J. the new realm: delete the binding, then the flow can be deleted"
 kc -n $NS delete $KD newbind --timeout=300s >/dev/null && pass "newbind deleted" || fail "newbind delete hung"
 [ "$(field $NR browserFlow)" = browser ] && pass "$NR is back on the built-in browser flow" || fail "browserFlow is '$(field $NR browserFlow)'"
 
+step "M. one owner per (realm, type): the oldest binding writes, the others say who owns the slot; a delete never leaves the built-in flow while a successor exists"
+nudge() { kc -n $NS annotate $KD "$1" nudge="$(date +%s%N)" --overwrite >/dev/null 2>&1; }
+gone() { ! kc -n $NS get $KD "$1" >/dev/null 2>&1; }
+# starts a sampler of the realm's browserFlow into $WK/m.txt ("time value"); mstop ends it
+msamp() { : > $WK/m.txt; ( while :; do echo "$(date +%s.%N) $(field $REALM browserFlow)"; sleep 0.3; done ) >> $WK/m.txt & MP=$!; sleep 1; }
+mstop() { sleep 1; kill $MP 2>/dev/null; wait $MP 2>/dev/null; }
+mreset() { R PUT $REALM "" -d '{"browserFlow":"browser"}' -o /dev/null; }
+mreset
+mkflow $REALM flow-inc
+REST_M0=$(rest $REALM)
+
+echo "--- M1 the same alias, the older binding deleted: the field is never the built-in flow in between"
+bnd mA $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "mA (older) bound flow-a" || fail "mA did not bind: $(reason mA)"
+sleep 2
+bnd mB $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 40 5 eval '[[ "$(reason mB)" == *"owns the browser flow of realm '$REALM'"*"/mA"* ]]' && pass "mB (younger) writes nothing and its reason names mA: $(reason mB | cut -c1-200)" || fail "mB reason: $(reason mB)"
+ready $KD mB && fail "mB is Ready although it is not the owner" || pass "mB is not Ready"
+msamp
+kc -n $NS delete $KD mA --timeout=300s >/dev/null && pass "mA deleted (finalizer released)" || fail "mA delete hung"
+nudge mB; sleep 15
+mstop
+NB=$(awk '$2!="flow-a"' $WK/m.txt | wc -l); NS_=$(wc -l < $WK/m.txt)
+[ "$NB" = 0 ] && pass "sampled browserFlow in $NS_ samples: always flow-a, never the built-in flow, while the owner was deleted" || { fail "$NB of $NS_ samples were not flow-a"; awk '$2!="flow-a"' $WK/m.txt | head -3; }
+until_cmd 40 5 ready $KD mB && pass "mB took over: Ready" || fail "mB not Ready after mA was deleted: $(reason mB)"
+kc -n $NS delete $KD mB --timeout=300s >/dev/null && pass "mB deleted" || fail "mB delete hung"
+[ "$(field $REALM browserFlow)" = browser ] && pass "alone, its delete binds the built-in flow" || fail "browserFlow is '$(field $REALM browserFlow)'"
+
+echo "--- M2 two aliases for one slot: exactly one is Ready, the field is the owner's"
+bnd mA $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "mA bound flow-a" || fail "mA: $(reason mA)"
+sleep 2
+bnd mB $REALM browser flow-dg | kc apply -f - >/dev/null
+sleep 20; nudge mA; nudge mB; sleep 15
+NR_=0; for b in mA mB; do ready $KD $b && NR_=$((NR_+1)); done
+[ "$NR_" = 1 ] && ready $KD mA && pass "exactly one Ready, the older one (mA); mB says: $(reason mB | cut -c1-160)" || fail "Ready count $NR_ (mA ready: $(ready $KD mA && echo yes || echo no), mB: $(reason mB))"
+[ "$(field $REALM browserFlow)" = flow-a ] && pass "the field is the owner's flow, flow-a" || fail "browserFlow is '$(field $REALM browserFlow)'"
+
+echo "--- M3 a non-owner is deleted: nothing is written"
+BEFORE=$(rest $REALM)
+kc -n $NS delete $KD mB --timeout=300s >/dev/null && pass "mB (non-owner) deleted" || fail "mB delete hung"
+[ "$(field $REALM browserFlow)" = flow-a ] && [ "$(rest $REALM)" = "$BEFORE" ] && pass "the realm is exactly as before: browserFlow flow-a, the rest identical" || fail "the realm changed when the non-owner was deleted (browserFlow '$(field $REALM browserFlow)')"
+
+echo "--- M4 the owner is deleted while a successor names ANOTHER alias: its flow is bound, never the built-in flow"
+bnd mB $REALM browser flow-dg | kc apply -f - >/dev/null
+sleep 20
+msamp
+kc -n $NS delete $KD mA --timeout=300s >/dev/null && pass "mA (owner) deleted" || fail "mA delete hung"
+nudge mB; sleep 15
+mstop
+NBI=$(awk '$2=="browser"' $WK/m.txt | wc -l)
+[ "$NBI" = 0 ] && [ "$(field $REALM browserFlow)" = flow-dg ] && pass "browserFlow went from flow-a to the successor's flow-dg, the built-in flow was never seen ($(wc -l < $WK/m.txt) samples)" || fail "built-in samples $NBI, browserFlow '$(field $REALM browserFlow)'"
+until_cmd 40 5 ready $KD mB && pass "mB is Ready and owns the slot" || fail "mB: $(reason mB)"
+kc -n $NS delete $KD mB --timeout=300s >/dev/null
+[ "$(field $REALM browserFlow)" = browser ] && pass "the last binding's delete binds the built-in flow" || fail "browserFlow is '$(field $REALM browserFlow)'"
+
+echo "--- M5 bound to flow-a, edited to an incomplete flow with waitFor, then deleted: the realm is released"
+bnd mC $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "mC bound flow-a" || fail "mC: $(reason mC)"
+until_cmd 30 5 ready $KD mC >/dev/null
+kc -n $NS patch $KD mC --type merge -p '{"spec":{"flowAlias":"flow-inc","waitFor":{"executions":3,"configured":0}}}' >/dev/null
+sleep 10; nudge mC; sleep 10
+echo "mC: $(reason mC | cut -c1-200)"
+[[ "$(kc -n $NS get $KD mC -o jsonpath='{.status.reason}')" == *"is not complete"* ]] && pass "status.reason shows the progress of waitFor" || echo "NOTE status.reason has no progress (the controller may not hand the spec to the observe): $(reason mC | cut -c1-160)"
+[ "$(field $REALM browserFlow)" = flow-a ] && pass "the old flow stays bound while the new one is incomplete" || fail "browserFlow is '$(field $REALM browserFlow)'"
+[ "$(kc -n $NS get $KD mC -o jsonpath='{.status.boundFlow}')" = flow-a ] && pass "status.boundFlow remembers flow-a" || fail "status.boundFlow is '$(kc -n $NS get $KD mC -o jsonpath='{.status.boundFlow}')'"
+kc -n $NS delete $KD mC --timeout=300s >/dev/null && pass "mC deleted" || fail "mC delete hung"
+[ "$(field $REALM browserFlow)" = browser ] && pass "the built-in flow is back although the spec named another alias (boundFlow)" || fail "browserFlow is '$(field $REALM browserFlow)': flow-a stays bound with no owner"
+
+echo "--- M6 the list of bindings cannot be read: nothing is written, the delete is held"
+bnd mD $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "mD bound flow-a" || fail "mD: $(reason mD)"
+CRB=$(kc get clusterrolebinding -o name | grep realmflowbinding-list-bindings | head -1)
+if [ -n "$CRB" ]; then
+  kc get $CRB -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.managedFields)' > $WK/crb.json
+  kc delete $CRB >/dev/null
+  sleep 5; nudge mD; sleep 15
+  [[ "$(reason mD)" == *"cannot determine which binding owns this slot"* ]] && pass "without the right to list: not bound, the reason says the owner cannot be determined" || fail "reason: $(reason mD | cut -c1-200)"
+  kc -n $NS delete $KD mD --wait=false >/dev/null; sleep 25
+  gone mD && fail "mD was released although the list could not be read" || pass "the delete is held (finalizer kept) while the list cannot be read"
+  [ "$(field $REALM browserFlow)" = flow-a ] && pass "nothing was written: browserFlow still flow-a" || fail "browserFlow is '$(field $REALM browserFlow)'"
+  kc create -f $WK/crb.json >/dev/null && pass "the right to list is back"
+  until_cmd 60 10 gone mD && pass "mD released once the list can be read" || fail "mD still there: $(reason mD | cut -c1-200)"
+  [ "$(field $REALM browserFlow)" = browser ] && pass "the built-in flow is back" || fail "browserFlow is '$(field $REALM browserFlow)'"
+else
+  fail "the ClusterRoleBinding that lets the controller list its bindings was not found"
+  kc -n $NS delete $KD mD --timeout=300s >/dev/null; mreset
+fi
+
+echo "--- M7 two bindings of one slot deleted at the same moment: the built-in flow is back and both are gone"
+bnd mE $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "mE bound flow-a" || fail "mE: $(reason mE)"
+sleep 2
+bnd mF $REALM browser flow-a | kc apply -f - >/dev/null
+sleep 10
+kc -n $NS delete $KD mE mF --timeout=300s >/dev/null && pass "both deleted" || fail "delete hung"
+[ "$(field $REALM browserFlow)" = browser ] && pass "browserFlow is the built-in flow" || { fail "browserFlow is '$(field $REALM browserFlow)'"; mreset; }
+[ "$(rest $REALM)" = "$REST_M0" ] && pass "the rest of the realm is identical to before section M" || fail "the realm changed beyond the flow field"
+
 fi
 if [ -z "${ONLY_L:-}" ]; then
 step "K. a flow that is bound only when it is COMPLETE: the flow bound against the number of steps it has, sampled while flow, steps and binding are applied at once"

@@ -126,12 +126,22 @@ has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and
 
 Two objects that write the same realm at the same moment can overwrite each other in Keycloak: it writes the whole realm, so the change that is stored last can bring back the other one's old value. While the objects exist, the next poll repairs it. When deleting several bindings of a realm, delete them one after the other and check the realm's flows afterwards: after a delete nobody repairs it, because the object is gone.
 
-Known limits of the flow bindings in this version (both kinds unless said otherwise):
+**One owner per slot (both flow bindings).** The slot of a `KeycloakRealmFlowBinding` is (realm, type); the slot of a
+`KeycloakClientFlowBinding` is (realm, clientId, type). If several bindings name the same slot, the OLDEST of them (by
+`creationTimestamp`, then `uid`, among all existing ones, those being deleted included while they still have the finalizer) is the owner and the only
+one that writes. The others write nothing, are not Ready, and `status.reason` and the conditions name the owner. Deleting a non-owner writes nothing.
+Deleting the owner never leaves the built-in flow while a successor exists: a successor with the same alias finds the field as it is, a successor with
+another alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). If the controller cannot read the list of
+bindings, or the list does not contain the object itself (a stale list), nothing is written and the message says so; a delete waits.
+`status.boundFlow` holds the alias this binding bound, written only by a reconcile that made the write; a delete releases the field when the
+realm holds `spec.flowAlias` OR `status.boundFlow`, so an edit of `flowAlias` followed by a delete cannot leave the earlier flow bound.
+`waitFor` holds back only the FIRST binding of an alias (`status.boundFlow` empty or different): a flow this binding bound before is repaired
+whatever the flow looks like now, and `status.reason` shows how far an unfinished flow is. The controller needs the right to list its own kind
+cluster-wide (the chart creates it, bound to that controller's identity only).
 
-1. Do not change `flowAlias` and delete the object before the change is applied: the earlier flow then stays bound and has no owner.
-2. Use ONE `KeycloakRealmFlowBinding` per realm and type. With two, both can say Ready, and deleting one binds the built-in flow until the other one's next poll (up to 3 minutes).
-3. The progress of `waitFor` is shown in the conditions, not in `status.reason`.
-4. While `waitFor` is not met, a flow that was bound by hand is not put back either.
+Known limit: two objects of different kinds that write the same realm at the same moment (for example the bindings of two different types, or a
+binding and a `KeycloakRealm`) can still overwrite each other's field in Keycloak, issue 164. While they exist the next poll repairs it; after a delete nobody
+does. When deleting several bindings of a realm, delete them one after the other and check the realm's flows.
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI
