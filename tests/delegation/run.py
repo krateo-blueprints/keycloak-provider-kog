@@ -944,6 +944,62 @@ check("client delete: a failed handover or claim deletion (409) raises",
       and raises(FDF, fx(**FCUR, peers={"items": [fsucc("stepup-browser")]}, handoverError=[{"code": 409}])))
 
 
+def client_names(**kw):
+    full = fx(client=FFX["client_unbound"], flows=FFX["flows"], **kw)
+    return {
+        "claimpost": jq(FA["claimpost"]["dependsOn"]["iterator"], full)[0]["body"]["metadata"]["name"],
+        "claimget (apply)": lastseg(jq(unwrap(FA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
+        "claimget (observe)": lastseg(jq(unwrap(FO["claimget"]["path"]).strip(), full)),
+        "claimget (delete)": lastseg(jq(unwrap(FD["claimget"]["path"]).strip(), full)),
+        "intent": lastseg(jq(FA["intent"]["dependsOn"]["iterator"], full)[0]["path"]),
+        "confirm": lastseg(jq(FA["confirm"]["dependsOn"]["iterator"], dict(full, intent=lease("u1", nxt="stepup-browser", rv="6")))[0]["path"]),
+        "takeover": lastseg(jq(FA["takeover"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER, holderError=[{"code": 404}], **kw))[0]["path"]),
+        "handover": lastseg(jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [dict(fsucc("stepup-browser"), spec=dict(fsucc("stepup-browser")["spec"], realm=kw.get("realm", "krateo"), clientId=kw.get("clientId", "stepup-test"), type=kw.get("type", "browser")))]}, **kw))[0]["path"]),
+        "claimdel": lastseg(jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR, **kw))[0]["path"]),
+    }
+def lastseg(path):
+    return path.split("?")[0].rsplit("/", 1)[1]
+FN0 = client_names()
+check("client claim name: one slot, ONE name in every stage (each with its real input)", len(set(FN0.values())) == 1, FN0)
+check("client claim name: another binding of the same slot computes the SAME name", set(client_names(name="zz", uid="u77", namespace="other").values()) == set(FN0.values()))
+check("client claim name: another realm, client id or type -> another name, each again the same in every stage",
+      all(len(set(client_names(**kw_).values())) == 1 and set(client_names(**kw_).values()) != set(FN0.values())
+          for kw_ in (dict(realm="r2"), dict(clientId="other"), dict(type="direct_grant"))))
+FWRITE_A = ("takeover", "intent", "bind", "confirm")
+FWRITE_D = ("clear", "handover", "claimdel")
+FKEYS = {"client": "clientError", "flows": "flowsError", "kclients": "kclientsError", "claimget": "claimGetError", "holderobj": "holderError", "peers": "peersError", "execs": "execsError"}
+def ftable(label, stages_of, writes, baselines):
+    nbad = 0; ncase = 0
+    for bname, base, relevant in baselines:
+        if not [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], base)]:
+            check(f"{label}: baseline {bname} writes something when everything is read", False); continue
+        for stage in relevant:
+            for mname, vals in (("503", (None, [{"code": 503}])), ("403", (None, [{"code": 403}])), ("empty body", (None, None)), ("empty object", ({}, None)), ("empty string", ("", None))):
+                d = json.loads(json.dumps(base)); d[stage] = vals[0]
+                d.pop(FKEYS[stage], None)
+                if vals[1] is not None:
+                    d[FKEYS[stage]] = vals[1]
+                ncase += 1
+                ran = [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], d)]
+                if ran:
+                    nbad += 1; print(f"  {label}: {bname}: {stage} -> {mname}: write stage(s) still run: {ran}")
+    check(f"{label}: {ncase} cases (every read stage x 503, 403, empty body, empty object, empty string): no write stage runs", nbad == 0 and ncase > 0)
+FSW = fsucc("stepup-browser-2", wait=WAIT["waitFor"])
+ftable("client apply", FA, FWRITE_A, (
+    ("needs a PUT", fx(client=FFX["client_unbound"], flows=FFX["flows"]), ("client", "flows", "kclients", "claimget")),
+    ("takes over a vanished holder", fx(**FCUR, **FOTHER, holderError=[{"code": 404}]), ("claimget", "holderobj")),
+))
+ftable("client delete", FD, FWRITE_D, (
+    ("holder alone", fx(**FCUR), ("client", "flows", "claimget", "peers")),
+    ("successor, same flow", fx(**FCUR, peers={"items": [fsucc("stepup-browser")]}), ("client", "flows", "claimget", "peers")),
+    ("successor, other flow with waitFor", fx(**FCUR, peers={"items": [FSW]}, execs=EX_FULL), ("client", "flows", "claimget", "peers", "execs")),
+))
+check("client delete: gone only when the client list is a proper, EMPTY list; a 503 or an empty answer is unknown and writes nothing",
+      jq(FD["claimdel"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"]))[0:1] != []
+      and jq(FD["claimdel"]["dependsOn"]["iterator"], fx(client=None, clientError=[{"code": 503}], flows=FFX["flows"])) == []
+      and raises(FDF, fx(client=None, clientError=[{"code": 503}], flows=FFX["flows"], verify=FFX["verify_cleared"])))
+
+
 # ===========================================================================
 # KeycloakUserRealmRoleMapping (observe / apply / delete RESTActions, NO get verb)
 # ===========================================================================
@@ -1701,6 +1757,77 @@ check("delete: the handover or the claim deletion failing (409: the claim change
       raises(RDF, rx(cur=HOLD, verify={"browserFlow": "browser"}, claimdelError=[{"code": 409}]))
       and raises(RDF, rx(cur=HOLD, peers=[SUCC_SAME], verify=HOLD, handoverError=[{"code": 409}]))
       and jq(RDF, rx(cur=HOLD, verify={"browserFlow": "browser"}, claimdelError=[{"code": 404}])) == {})
+
+# --- the claim's NAME: the same slot -> the SAME name in every stage and from every binding; another slot -> another name ----------
+def lastseg(path):
+    return path.split("?")[0].rsplit("/", 1)[1]
+
+def realm_names(**kw):
+    """The claim name every stage of apply and delete computes, from its real (grown) input, for one binding of a slot."""
+    ms = dict(RSPEC, **WAIT)
+    full = rx(spec=ms, execs=EX_FULL, **kw)
+    names = {
+        "claimpost": jq(CP, full)[0]["body"]["metadata"]["name"],
+        "claimget (apply)": lastseg(jq(unwrap(RA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
+        "claimget (observe)": lastseg(jq(unwrap(RO["claimget"]["path"]).strip(), full)),
+        "claimget (delete)": lastseg(jq(unwrap(RD_["claimget"]["path"]).strip(), full)),
+        "intent": lastseg(jq(IN, full)[0]["path"]),
+        "confirm": lastseg(jq(CF, dict(full, intent=lease("u1", nxt="my-flow", rv="6"), claimget=full["claimget"]))[0]["path"]),
+        "takeover": lastseg(jq(TO, dict(rx(**OTHER, holderError=[{"code": 404}], **kw)))[0]["path"]),
+        "handover": lastseg(jq(HAND, rx(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", type_=kw.get("type", "browser"), realm=kw.get("realm", "r1"))], **kw))[0]["path"]),
+        "claimdel": lastseg(jq(CDEL, rx(cur=HOLD, **kw))[0]["path"]),
+    }
+    return names
+
+N0 = realm_names()
+check("claim name: one slot, ONE name in claimpost, claimget (apply, observe, delete), intent, confirm, takeover, handover and claimdel (each with its real input)",
+      len(set(N0.values())) == 1, N0)
+check("claim name: another BINDING of the same slot (other name, uid, namespace, flow alias) computes the SAME name",
+      set(realm_names(name="zz", uid="u77", namespace="other").values()) == set(N0.values()))
+for what, kw_ in (("realm", dict(realm="r2")), ("type", dict(type="directGrant")), ("realm that only looks like a cut of the type", dict(realm="r1b", type="resetCredentials"))):
+    NX = realm_names(**kw_)
+    check(f"claim name: another {what} -> another name (and again the same in every stage)", len(set(NX.values())) == 1 and set(NX.values()) != set(N0.values()), NX)
+
+# --- NO write stage may run when a read stage did not answer: a table over every read stage and every kind of failure -------------
+RWRITE_A = ("takeover", "intent", "bind", "confirm")
+RWRITE_D = ("rebind", "handover", "claimdel")
+BREAK = (("503", lambda d, k, e: (d.__setitem__(k, None), d.__setitem__(e, [{"code": 503}]))),
+         ("403", lambda d, k, e: (d.__setitem__(k, None), d.__setitem__(e, [{"code": 403}]))),
+         ("empty body (nothing, no error)", lambda d, k, e: (d.__setitem__(k, None), d.pop(e, None))),
+         ("empty object", lambda d, k, e: (d.__setitem__(k, {}), d.pop(e, None))),
+         ("empty string", lambda d, k, e: (d.__setitem__(k, ""), d.pop(e, None))))
+STAGEKEYS = {"rlm": "realmError", "flows": "flowsError", "claimget": "claimGetError", "holderobj": "holderError", "peers": "peersError", "execs": "execsError"}
+def table(label, stages_of, writes, baselines):
+    nbad = 0; ncase = 0
+    for bname, base, relevant in baselines:
+        healthy = [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], base)]
+        if not healthy:
+            check(f"{label}: baseline {bname} writes something when everything is read (so the table is not vacuous)", False)
+            continue
+        for stage in relevant:
+            for mname, brk in BREAK:
+                d = json.loads(json.dumps(base)); brk(d, stage, STAGEKEYS[stage]); ncase += 1
+                ran = [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], d)]
+                if ran:
+                    nbad += 1; print(f"  {label}: {bname}: {stage} -> {mname}: write stage(s) still run: {ran}")
+    check(f"{label}: {ncase} cases (every read stage x 503, 403, empty body, empty object, empty string): no write stage runs", nbad == 0 and ncase > 0)
+SW2 = rb("c", "u2", "2026-12-22T11:00:00Z", alias="my-flow-2", wait=WAIT["waitFor"])
+table("realm apply", RA, RWRITE_A, (
+    ("needs a PUT", rx(spec=SPEC_W, execs=EX_FULL), ("rlm", "flows", "claimget", "execs")),
+    ("adopts what the realm holds", rx(cur=HOLD, spec=SPEC_W, execs=EX_FULL), ("rlm", "flows", "claimget", "execs")),
+    ("takes over a vanished holder", rx(**OTHER, holderError=[{"code": 404}]), ("claimget", "holderobj")),
+))
+table("realm delete", RD_, RWRITE_D, (
+    ("holder alone", rx(cur=HOLD), ("rlm", "flows", "claimget", "peers")),
+    ("successor, same flow", rx(cur=HOLD, peers=[SUCC_SAME]), ("rlm", "flows", "claimget", "peers")),
+    ("successor, other flow with waitFor", rx(cur=HOLD, peers=[SW2], execs=EX_FULL), ("rlm", "flows", "claimget", "peers", "execs")),
+))
+check("realm delete: only a PROVEN 404 of the realm is gone (the claim is released, nothing else is written); a 503 or an empty answer is unknown",
+      jq(RD_["claimdel"]["dependsOn"]["iterator"], rx(rlm=None, realmError=[{"code": 404}], flows=None, flowsError=[{"code": 404}]))[0:1] != []
+      and jq(RD_["claimdel"]["dependsOn"]["iterator"], rx(rlm=None, realmError=[{"code": 503}])) == []
+      and jq(RB_, rx(rlm=None, realmError=[{"code": 404}], flows=None, flowsError=[{"code": 404}])) == [])
+check("realm delete: every error the filter raises for is decided BEFORE a write (a realm 503 with readable flows writes nothing and raises)",
+      raises(RDF, rx(cur=HOLD, rlm=None, realmError=[{"code": 503}], verify=HOLD)) and jq(HAND, rx(cur=HOLD, peers=[SUCC_SAME], rlm=None, realmError=[{"code": 503}])) == [])
 
 # ---------------------------------------------------------------------------
 print()

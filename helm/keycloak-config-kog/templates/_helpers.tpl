@@ -53,7 +53,7 @@ def fieldof($t): {browser: "browserFlow", directGrant: "directGrantFlow", resetC
 def b36: ("0123456789abcdefghijklmnopqrstuvwxyz") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end;
 def pad7: ("0000000" + b36) | .[(length - 7):];
 def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m);
-def lname($key): "kogflow-{{ include "keycloak-config-kog.claim.prefix" . }}-" + ([hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(""));
+def lname($key): "kogflow-{{ include "keycloak-config-kog.claim.prefix" . }}-" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(""));
 def slotkey: if .clientId != null then ["client", .realm, .clientId, .type] else ["realm", .realm, .type] end;
 def lpath($key): "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + lname($key);
 def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
@@ -172,10 +172,12 @@ def decide:
           elif holderdel then {unknown: "the holder of the claim (\(holderref)) is being deleted too: this binding waits for it"}
           else {release: false, write: false} end)
        elif $pl == null then {unknown: "the list of bindings cannot be read completely"}
-       elif hard(.flowsError) then {unknown: "the authentication flows cannot be read"}
-       elif ($s != null) and (($s.spec.waitFor // null) != null) and hard(.execsError) then {unknown: "the steps of the successor's flow cannot be read"}
-       elif ($r != null) and (($r | has($field)) | not) then {unknown: "the answer for the realm has no \($field)"}
-       elif $r == null then {gone: true, release: true, sbound: ""}
+       elif ($r == null) and has404(.realmError) and (hard(.realmError) | not) then {gone: true, release: true, sbound: ""}
+       elif $r == null then {unknown: "the realm cannot be read (no proven 404)"}
+       elif hard(.realmError) then {unknown: "the realm cannot be read"}
+       elif hard(.flowsError) or ((.flows | type) != "array") then {unknown: "the authentication flows cannot be read"}
+       elif ($s != null) and (($s.spec.waitFor // null) != null) and (hard(.execsError) or ((.execs | type) != "array")) then {unknown: "the steps of the successor's flow cannot be read"}
+       elif (($r | has($field)) | not) then {unknown: "the answer for the realm has no \($field)"}
        else (($cur == $fa) or (($b != "") and ($cur == $b)) or (($n != "") and ($cur == $n))) as $holds
          | if ($holds | not) then {release: true, write: false, sbound: (if ($sa != "") and ($cur == $sa) then $sa else "" end)}
            elif $s == null then {release: true, write: true, target: $builtin, sbound: ""}
@@ -205,9 +207,10 @@ def decide:
           elif holderdel then {unknown: "the holder of the claim (\(holderref)) is being deleted too: this binding waits for it"}
           else {release: false, write: false} end)
        elif $pl == null then {unknown: "the list of bindings cannot be read completely"}
-       elif hard(.flowsError) then {unknown: "the authentication flows cannot be read"}
-       elif ($s != null) and (($s.spec.waitFor // null) != null) and hard(.execsError) then {unknown: "the steps of the successor's flow cannot be read"}
+       elif hard(.clientError) or ((.client | type) != "array") then {unknown: "the client cannot be read"}
        elif $c == null then {gone: true, release: true, sbound: ""}
+       elif hard(.flowsError) or ((.flows | type) != "array") then {unknown: "the authentication flows cannot be read"}
+       elif ($s != null) and (($s.spec.waitFor // null) != null) and (hard(.execsError) or ((.execs | type) != "array")) then {unknown: "the steps of the successor's flow cannot be read"}
        elif ((($c.authenticationFlowBindingOverrides // {}) | has($t)) | not) then {release: true, write: false, sbound: ""}
        elif $s == null then {release: true, write: true, target: "", sbound: ""}
        elif ($sf != null) and ($sf.id == $cur) then {release: true, write: false, sbound: $sa}
