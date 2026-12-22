@@ -132,7 +132,50 @@ xwaitbound() { # xwaitbound: status.bound true (Ready alone is not enough: an ob
     [ "$(xbound)" = true ] && [ "$(xready)" = True ] && return 0
     sleep 10
   done
+  snowdiag
   return 1
+}
+# Evidence for the cluster-wide list that snowplow serves (snowplow#1815), taken when a binding is still not bound/Ready after WAIT_S and BEFORE any restart:
+# the API server's own list, snowplow's answer to the observe RESTAction with its X-Snowplow-* headers, then an unrelated object that snowplow lists is created,
+# and everything is looked at again after 10 s. Nothing secret is printed or saved: no token, only headers named X-Snowplow-* and names, versions and keys.
+snowdiag() {
+  local d t; d="$OUT/snowdiag-$(date -u +%H%M%S)"; mkdir -p "$d"
+  echo "    SNOWDIAG: $XB is not bound and Ready after ${WAIT_S}s; evidence before any restart, saved in $d"
+  "${KT[@]}" get "$XB" -o json 2>/dev/null | jq '{spec: {clientId: .spec.clientId, realm: .spec.realm, type: .spec.type, flowAlias: .spec.flowAlias}, status: {bound: .status.bound, reason: .status.reason, conditions: [.status.conditions[]? | {type, status, reason, message}]}}' > "$d/binding.json"
+  apilist() { kubectl get --raw "/apis/$G/v1/keycloakclients" 2>/dev/null | jq -c '[.items[] | {ns: .metadata.namespace, name: .metadata.name, rv: .metadata.resourceVersion, override: (.spec.authenticationFlowBindingOverrides // {})}] | sort_by(.ns, .name)'; }
+  snowcall() { # snowplow's own answer to the observe RESTAction: status line and X-Snowplow-* headers, and the keycloakclients it listed (names only)
+    kubectl -n "$NS" port-forward svc/snowplow 18081:8081 >/dev/null 2>&1 & local pf=$!; sleep 3
+    local a; a=$(kubectl -n "$NS" get restactions.templates.krateo.io -o name 2>/dev/null | grep -E 'clientflowbinding-observe$' | head -1); a=${a##*/}
+    curl -si -m 20 "http://127.0.0.1:18081/call?apiVersion=templates.krateo.io/v1&resource=restactions&name=$a&namespace=$NS" 2>/dev/null | tr -d '\r' | awk 'NR==1 || tolower($0) ~ /^x-snowplow/' | head -20
+    kill $pf 2>/dev/null; wait $pf 2>/dev/null
+  }
+  echo "    API server list now:   $(apilist | tee "$d/apiserver-list-1.json" | cut -c1-600)"
+  snowcall | tee "$d/snowplow-answer-1.txt" | sed 's/^/    snowplow answer 1: /'
+  t=snowdiag-probe
+  "${KT[@]}" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1
+kind: KeycloakClient
+metadata:
+  name: $t
+  namespace: e2e-tenant-a
+spec:
+  configurationRef:
+    name: $(kubectl -n e2e-tenant-a get keycloakclient.$G -o jsonpath='{.items[0].spec.configurationRef.name}' 2>/dev/null)
+    namespace: $(kubectl -n e2e-tenant-a get keycloakclient.$G -o jsonpath='{.items[0].spec.configurationRef.namespace}' 2>/dev/null)
+  realm: xns-e2e
+  clientId: snowdiag-probe
+  enabled: true
+  protocol: openid-connect
+YAML
+  echo "    created the unrelated object e2e-tenant-a/$t; looking again after 10 s"
+  sleep 10
+  echo "    API server list after 10 s: $(apilist | tee "$d/apiserver-list-2.json" | cut -c1-600)"
+  jq -e --arg n "$t" 'any(.[]; .name == $n)' "$d/apiserver-list-2.json" >/dev/null && echo "    API server: the probe is listed" || echo "    API server: the probe is NOT listed"
+  snowcall | tee "$d/snowplow-answer-2.txt" | sed 's/^/    snowplow answer 2: /'
+  "${KT[@]}" annotate "$XB" snowdiag="$(date +%s)" --overwrite >/dev/null 2>&1
+  sleep 20
+  echo "    binding after a poke: bound=$(xbound) ready=$(xready) why=$(xwhy | cut -c1-200)"
+  "${KT[@]}" delete keycloakclient.$G/$t --ignore-not-found --wait=false >/dev/null 2>&1
 }
 xready() { "${KT[@]}" get "$XB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
 
