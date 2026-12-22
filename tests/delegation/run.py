@@ -1286,6 +1286,110 @@ for v_ in ("/a//b", "/a/../b", "/a/./b", "a/b", "", "/", "//", "/a/b/", "/..", "
     check(f"spec.group schema: {v_[:40]!r} is refused", not group_ok(v_))
 check("spec.group has a sane maxLength", 0 < GMAX <= 4096, GMAX)
 
+# ===========================================================================
+# KeycloakRealmFlowBinding (observe / apply / delete RESTActions, NO get verb)
+# ===========================================================================
+print()
+print("KeycloakRealmFlowBinding")
+rras = {d["metadata"]["name"].split("-realmflowbinding-")[-1]: d
+        for d in docs if d.get("kind") == "RESTAction" and "realmflowbinding" in d["metadata"]["name"]}
+check("rendered RESTActions observe/apply/delete", set(rras) == {"observe", "apply", "delete"}, sorted(rras))
+rrd = next(d for d in docs if d.get("kind") == "RestDefinition" and d["metadata"]["name"].endswith("realmflowbinding"))
+rres = rrd["spec"]["resource"]
+check("no get verb (a realm GET always answers 200, which would hold the delete finalizer forever)",
+      [v["action"] for v in rres["verbsDescription"]] == ["create"], [v["action"] for v in rres["verbsDescription"]])
+check("create and update both delegate to the apply RESTAction",
+      rres["createApiRef"]["name"] == rres["updateApiRef"]["name"] == "kog-realmflowbinding-apply")
+check("identifiers carry everything the observe needs", rres["identifiers"] == ["realm", "type", "flowAlias"], rres["identifiers"])
+rasset = yaml.safe_load(next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"].endswith("-realmflowbinding"))["data"]["realmflowbinding.yaml"])
+rin = rasset["components"]["schemas"]["RealmFlowBindingInput"]
+check("schema: type and flowAlias required; type is an enum of browser|directGrant|resetCredentials",
+      sorted(rin["required"]) == ["flowAlias", "type"] and rin["properties"]["type"]["enum"] == ["browser", "directGrant", "resetCredentials"])
+check("schema: type is immutable, flowAlias is not",
+      rin["properties"]["type"]["x-kubernetes-validations"][0]["rule"] == "self == oldSelf"
+      and "x-kubernetes-validations" not in rin["properties"]["flowAlias"])
+R_NOT_FOUND = rres["observeApiRef"]["notFoundExpr"]["inline"]; R_UP = rres["observeApiRef"]["upToDateExpr"]["inline"]
+RO = {s["name"]: s for s in rras["observe"]["spec"]["api"]}
+RA = {s["name"]: s for s in rras["apply"]["spec"]["api"]}
+RD_ = {s["name"]: s for s in rras["delete"]["spec"]["api"]}
+RSPEC = {"realm": "r1", "type": "browser", "flowAlias": "my-flow"}
+RFLOWS = [{"id": "f1", "alias": "browser"}, {"id": "f2", "alias": "my-flow"}, {"id": "f3", "alias": "my-flow-2"}]
+
+
+def rx(cur=None, **stages):
+    d = {"name": "b", "namespace": "kogns", "realm": "r1", "type": "browser", "flowAlias": "my-flow", "spec": RSPEC,
+         "rlm": {"realm": "r1", "browserFlow": "browser", "directGrantFlow": "direct grant", "resetCredentialsFlow": "reset credentials"},
+         "flows": RFLOWS}
+    if cur is not None:
+        d["rlm"] = dict(d["rlm"], **cur)
+    d.update(stages)
+    return d
+
+
+ROF = rras["observe"]["spec"]["filter"]; RAF = rras["apply"]["spec"]["filter"]; RDF = rras["delete"]["spec"]["filter"]
+check("lookup paths", jq(unwrap(RO["rlm"]["path"]), rx()) == "/admin/realms/r1"
+      and jq(unwrap(RO["flows"]["path"]), rx()) == "/admin/realms/r1/authentication/flows")
+st = jq(ROF, rx(cur={"browserFlow": "my-flow"}))
+check("bound to the flow with this alias -> bound, up to date, never not-found",
+      st == {"bound": True, "flowId": "f2", "currentFlow": "my-flow", "reason": "", **RSPEC}
+      and jq(R_UP, {"spec": RSPEC, "status": st}) is True and jq(R_NOT_FOUND, {"spec": RSPEC, "status": st}) is False, st)
+st = jq(ROF, rx())
+check("another flow bound (built-in or set by hand) -> not bound, reason says so",
+      st["bound"] is False and st["currentFlow"] == "browser" and "not applied yet" in st["reason"] and jq(R_UP, {"spec": RSPEC, "status": st}) is False, st)
+st = jq(ROF, rx(cur={"directGrantFlow": "my-flow"}))
+check("the same alias on ANOTHER field does not count", st["bound"] is False, st)
+st = jq(ROF, rx(cur={"browserFlow": "my-flow"}, type="directGrant", spec=dict(RSPEC, type="directGrant")))
+check("type selects the field", st["bound"] is False and st["currentFlow"] == "direct grant", st)
+check("a similarly named alias is not matched (exact alias)", jq(ROF, rx(flowAlias="my-flo"))["bound"] is False)
+for desc, kw, want in (("flow that does not exist", dict(flowAlias="nope"), "authentication flow with alias nope not found in realm r1"),
+                       ("realm that does not exist (404 on both)", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found")):
+    st = jq(ROF, rx(**kw))
+    check(f"{desc} -> bound:false with a reason that names it", st["bound"] is False and st["reason"] == want, st)
+for desc, kw in (("realm lookup 401", dict(realmError=[{"code": 401}])), ("flows lookup 503", dict(flowsError=[{"code": 503}])),
+                 ("transport failure as text", dict(realmError=["dial tcp: refused"]))):
+    check(f"observe: {desc} -> raises, never absent", raises(ROF, rx(**kw)))
+check("apply: every stage before the write tolerates failure, the filter decides",
+      all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows")) and not RA["bind"].get("continueOnError"))
+for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
+                      ("flow missing", dict(flowAlias="nope"), "alias nope not found in realm r1"),
+                      ("lookup 503", dict(rlm=[], realmError=[{"code": 503}]), "lookup failed")):
+    check(f"apply: {desc} -> raises, and the bind stage emits nothing",
+          raises(RAF, rx(**kw)) and msg in sh(["jq", "-c", RAF], input=json.dumps(rx(**kw))).stderr
+          and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])
+for t_, field_ in (("browser", "browserFlow"), ("directGrant", "directGrantFlow"), ("resetCredentials", "resetCredentialsFlow")):
+    items = jq(RA["bind"]["dependsOn"]["iterator"], rx(type=t_))
+    check(f"bind {t_}: one PUT of ONLY the one field",
+          items == [{"realm": "r1", "body": {field_: "my-flow"}}] and RA["bind"].get("verb") == "PUT"
+          and unwrap(RA["bind"]["payload"]) == ".body" and jq(unwrap(RA["bind"]["path"]), items[0]) == "/admin/realms/r1", items)
+check("apply succeeds with an empty object when both resolved", jq(RAF, rx()) == {})
+EX_PARTIAL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "DISABLED"}, {"requirement": "REQUIRED"}]
+EX_FULL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "ALTERNATIVE", "authenticationFlow": True}, {"requirement": "REQUIRED"}]
+WAIT = {"waitFor": {"executions": 3, "configured": 1}}
+check("waitFor: no execs listing is requested without it", jq(RA["execs"]["dependsOn"]["iterator"], rx()) == []
+      and jq(RA["execs"]["dependsOn"]["iterator"], rx(spec=dict(RSPEC, **WAIT))) == [{"realm": "r1", "alias": "my-flow"}])
+check("waitFor: execs path is the flow's executions listing, alias URL-encoded",
+      jq(unwrap(RA["execs"]["path"]), {"realm": "r1", "alias": "my flow"}) == "/admin/realms/r1/authentication/flows/my%20flow/executions")
+W = rx(spec=dict(RSPEC, **WAIT), execs=EX_PARTIAL)
+check("waitFor: an incomplete flow is not bound, and the message says how far it is",
+      jq(RA["bind"]["dependsOn"]["iterator"], W) == [] and raises(RAF, W)
+      and "is not complete: 2 of 3 steps, 1 of 1 configured" in sh(["jq", "-c", RAF], input=json.dumps(W)).stderr)
+W = rx(spec=dict(RSPEC, **WAIT), execs=EX_PARTIAL[:1] + [{"requirement": "REQUIRED"}, {"requirement": "REQUIRED"}])
+check("waitFor: counted but not configured -> still waiting", jq(RA["bind"]["dependsOn"]["iterator"], dict(W, execs=[{"requirement": "REQUIRED"}] * 3)) == [])
+W = rx(spec=dict(RSPEC, **WAIT), execs=EX_FULL)
+check("waitFor: a complete flow is bound", len(jq(RA["bind"]["dependsOn"]["iterator"], W)) == 1 and jq(RAF, W) == {})
+check("waitFor: a failed executions listing raises", raises(RAF, rx(spec=dict(RSPEC, **WAIT), execsError=[{"code": 500}])))
+for t_, field_, builtin in (("browser", "browserFlow", "browser"), ("directGrant", "directGrantFlow", "direct grant"),
+                            ("resetCredentials", "resetCredentialsFlow", "reset credentials")):
+    items = jq(RD_["rebind"]["dependsOn"]["iterator"], rx(cur={field_: "my-flow"}, type=t_))
+    check(f"delete {t_}: rebinds to the built-in '{builtin}'", items == [{"realm": "r1", "body": {field_: builtin}}], items)
+    check(f"delete {t_}: a different flow set by someone else is left alone",
+          jq(RD_["rebind"]["dependsOn"]["iterator"], rx(cur={field_: "other"}, type=t_)) == [])
+check("delete: realm already gone -> nothing to rebind, released",
+      jq(RD_["rebind"]["dependsOn"]["iterator"], rx(rlm=[], realmError=[{"code": 404}])) == [] and jq(RDF, rx(rlm=[], realmError=[{"code": 404}], verify=[], verifyError=[{"code": 404}])) == {})
+check("delete: still bound after the write -> raises (finalizer kept)", raises(RDF, rx(cur={"browserFlow": "my-flow"}, verify={"browserFlow": "my-flow"})))
+check("delete: rebound -> released", jq(RDF, rx(verify={"browserFlow": "browser"})) == {})
+check("delete: a failed verification -> raises", raises(RDF, rx(verifyError=[{"code": 500}])))
+
 # ---------------------------------------------------------------------------
 print()
 if FAILS:

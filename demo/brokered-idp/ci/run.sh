@@ -655,8 +655,11 @@ drive upstream-oidc oidc-keep "$(up_pw oidc-keep)"; [ "$RESULT" = callback ] && 
 echo "downstream realm ssoSessionIdleTimeout before: $(api_admin GET /downstream | jq -r .ssoSessionIdleTimeout)"
 kc -n $NS patch keycloakrealms.keycloak.ogen.krateo.io downstream --type merge -p '{"spec":{"ssoSessionIdleTimeout":60}}' >/dev/null
 until_ev 36 5 '[ "$(api_admin GET /downstream | jq -r .ssoSessionIdleTimeout)" = 60 ]' && pass "idle: the KeycloakRealm CR update reached Keycloak (ssoSessionIdleTimeout 60)" || fail "idle: realm update not seen"
-echo "idle: oidc-idle goes quiet; oidc-keep refreshes every 55 s for 4 rounds (Keycloak adds a 120 s window to the idle timeout)"
-for i in 1 2 3 4; do sleep 55; echo "  keep round $i refresh HTTP $(TOKF=$WK/tok-keep.json refresh)"; done
+# Keycloak counts the 60 s from the session's last refresh, and that one was before the update above, which takes up to a poll or
+# more to arrive: refresh at once, then well inside the limit.
+echo "idle: oidc-idle goes quiet; oidc-keep refreshes at once, then every 30 s, 8 rounds"
+echo "  keep round 0 refresh HTTP $(TOKF=$WK/tok-keep.json refresh)"
+for i in 1 2 3 4 5 6 7 8; do sleep 30; echo "  keep round $i refresh HTTP $(TOKF=$WK/tok-keep.json refresh)"; done
 ri=$(TOKF=$WK/tok-idle.json refresh); rk=$(TOKF=$WK/tok-keep.json refresh)
 [ "$ri" = 400 ] && pass "idle: after ~4 minutes without activity the idle session's refresh is refused (HTTP 400)" || fail "idle: idle session refresh HTTP $ri"
 [ "$rk" = 200 ] && pass "idle: control: the session that kept refreshing is still valid (HTTP 200)" || fail "idle: control: kept session refresh HTTP $rk"

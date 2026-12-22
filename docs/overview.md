@@ -75,6 +75,7 @@ resource kinds are served as `keycloak.ogen.krateo.io/v1` (the version is each O
 | `KeycloakClientDefaultClientScope` | one client scope assigned to one existing client as a default scope, so every token the client obtains carries it | `realm` + `clientId` + `clientScope` |
 | `KeycloakClientEnablement` | whether one EXISTING client is enabled (approve a client that registered itself disabled); status mirrors its name, redirect URIs and scopes | `clientId` under `realm`; adopt-only, writes `enabled` only |
 | `KeycloakClientFlowBinding` | one authentication flow, named by alias, bound to one client as its `browser` or `direct_grant` flow | `realm` + `clientId` + `type` |
+| `KeycloakRealmFlowBinding` | one authentication flow, named by alias, bound to one realm as its `browser`, `directGrant` or `resetCredentials` flow | `realm` + `type` |
 | `KeycloakAuthenticationExecution` | one execution/subflow **inside** a flow | `(realm, flowAlias, provider \| alias)` via delegated Snowplow `RESTAction`s |
 | `KeycloakServiceAccountRoleMapping` | the exact set of one client's roles held by another client's service account | `(realm, clientId, roleClientId)` via delegated Snowplow `RESTAction`s |
 | `KeycloakUserRealmRoleMapping` | the exact set of REALM roles one user holds (the realm's default role aside) | `(realm, username)` via delegated Snowplow `RESTAction`s |

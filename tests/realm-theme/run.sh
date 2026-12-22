@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# CI proof, on a throwaway kind cluster with a real Keycloak, that KeycloakRealm.spec.emailTheme behaves like loginTheme:
+# CI proof, on a throwaway kind cluster with a real Keycloak, that a KeycloakRealm theme field behaves like loginTheme:
 #
-#   OASGEN_VERSION=1.15.0 tests/realm-email-theme/run.sh
+#   THEME_FIELD=emailTheme   THEME_A=keycloak    THEME_B=base OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
+#   THEME_FIELD=accountTheme THEME_A=keycloak.v3 THEME_B=base OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
 #
+# THEME_A and THEME_B are two different stock themes of that type, which every Keycloak ships, so a realm accepts them.
 # Acceptance, each a PASS/FAIL line, with the measured value printed ("measured: ...") before it:
-#   - the generated CRD types spec.emailTheme as a string;
-#   - create: a realm created with emailTheme: keycloak holds it in Keycloak;
-#   - update: spec.emailTheme -> base reaches Keycloak by an update call the controller log shows;
-#   - drift: emailTheme changed out of band to keycloak is repaired back to base, twice;
-#   - unset: a realm whose CR omits emailTheme keeps a value set out of band for 2.5 poll intervals, stays Ready, and keeps
-#     it across an update (displayName edit) that the log shows was sent.
-# "keycloak" and "base" are the two stock email themes every Keycloak ships.
+#   - the generated CRD types spec.THEME_FIELD as a string;
+#   - create: a realm created with THEME_FIELD: THEME_A holds it in Keycloak;
+#   - update: spec.THEME_FIELD -> THEME_B reaches Keycloak by an update call the controller log shows;
+#   - drift: THEME_FIELD changed out of band to THEME_A is repaired back to THEME_B, twice;
+#   - unset: a realm whose CR omits THEME_FIELD keeps a value set out of band for 2.5 poll intervals, stays Ready, and
+#     keeps it across an update (displayName edit) that the log shows was sent.
 # Needs kind, kubectl, helm, jq, curl, python3 with pyyaml, openssl, docker. Every credential is generated or read inside
 # the cluster; nothing here prints or stores one. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -18,7 +19,12 @@ OASGENV=${OASGEN_VERSION:?OASGEN_VERSION}
 KCCHARTV=${KC_CHART_VERSION:-0.4.2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-NAME=kc-realm-emailtheme
+F=${THEME_FIELD:?THEME_FIELD, e.g. emailTheme or accountTheme}
+A=${THEME_A:?THEME_A, a stock theme of that type}
+B=${THEME_B:?THEME_B, another stock theme of that type}
+[ "$A" != "$B" ] || { echo "THEME_A and THEME_B must differ, or update and drift prove nothing" >&2; exit 2; }
+S=$(echo "$F" | tr '[:upper:]' '[:lower:]')   # emailtheme: names the kind cluster and the two realms
+NAME=kc-realm-$S
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 WK=$(mktemp -d); KCFG=$(mktemp)
 export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
@@ -234,7 +240,7 @@ spec:
         namespace: $NS
         key: token
 YAML
-realm_cr() { # realm_cr NAME DISPLAYNAME [EMAILTHEME]: emailTheme is omitted entirely when not given
+realm_cr() { # realm_cr NAME DISPLAYNAME [THEME]: the theme field is omitted entirely when not given
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakRealm
@@ -248,68 +254,68 @@ spec:
   realm: $1
   enabled: true
   displayName: $2
-$([ -n "${3:-}" ] && echo "  emailTheme: $3")
+$([ -n "${3:-}" ] && echo "  $F: $3")
 YAML
 }
+SET=$S-set; UNSET=$S-unset
 waitfor 60 kc get crd keycloakrealms.keycloak.ogen.krateo.io && pass "KeycloakRealm CRD served" || { fail "no KeycloakRealm CRD"; kc get crd | grep -i keycloak; exit 1; }
-kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.emailTheme.type == "string"' >/dev/null \
-  && pass "the generated CRD types spec.emailTheme as a string" || fail "spec.emailTheme is not in the generated CRD"
+kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e --arg f "$F" '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties[$f].type == "string"' >/dev/null \
+  && pass "the generated CRD types spec.$F as a string" || fail "spec.$F is not in the generated CRD"
 
-# Two stock themes that exist on every Keycloak, so a realm accepts them: "keycloak" and "base".
-realm_cr emt-set "set at create" keycloak | kc apply -f - >/dev/null
-realm_cr emt-unset "never sets it" | kc apply -f - >/dev/null
-for r in emt-set emt-unset; do waitfor 60 ready $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
+realm_cr $SET "set at create" "$A" | kc apply -f - >/dev/null
+realm_cr $UNSET "never sets it" | kc apply -f - >/dev/null
+for r in $SET $UNSET; do waitfor 60 ready $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
 
 iv=$(interval_secs) || { fail "cannot read the controller poll interval from its log"; iv=180; }
 echo "controller poll interval read from its log: ${iv}s"
 TRIES=$(( (iv * 5 / 2) / 10 + 1 ))
 dep=$(kc -n $NS get deploy -o name | grep -E -- '-realm-controller$' | head -1)
 
-step "create: emailTheme set on create is applied"
-REALM=emt-set
-echo "measured: Keycloak emailTheme after create = '$(rfield emailTheme)'"
-[ "$(rfield emailTheme)" = keycloak ] && pass "create: emt-set emailTheme=keycloak is applied in Keycloak" || fail "create: Keycloak holds '$(rfield emailTheme)', want keycloak"
-[ "$(kc -n $NS get $KR emt-set -o jsonpath='{.spec.emailTheme}')" = keycloak ] && pass "create: the CR keeps spec.emailTheme=keycloak" || fail "create: the CR lost spec.emailTheme"
+step "create: $F set on create is applied"
+REALM=$SET
+echo "measured: Keycloak $F after create = '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$A" ] && pass "create: $SET $F=$A is applied in Keycloak" || fail "create: Keycloak holds '$(rfield "$F")', want $A"
+[ "$(kc -n $NS get $KR $SET -o jsonpath="{.spec.$F}")" = "$A" ] && pass "create: the CR keeps spec.$F=$A" || fail "create: the CR lost spec.$F"
 
-step "update: changing spec.emailTheme updates Keycloak"
+step "update: changing spec.$F updates Keycloak"
 t0=$(now)
-out=$(kc -n $NS patch $KR emt-set --type merge -p '{"spec":{"emailTheme":"base"}}' 2>&1) && echo "patched: $out" || fail "update: patch rejected: $out"
-until_rval $TRIES emailTheme base && pass "update: Keycloak emailTheme is now base" || fail "update: Keycloak still holds '$(rfield emailTheme)' after 2.5 polls"
-upd=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F '"name":"emt-set"' | grep -c '"event":"update"' || true)
-echo "measured: update calls for emt-set since $t0: $upd"
+out=$(kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" --arg v "$B" '{spec: {($f): $v}}')" 2>&1) && echo "patched: $out" || fail "update: patch rejected: $out"
+until_rval $TRIES "$F" "$B" && pass "update: Keycloak $F is now $B" || fail "update: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
+upd=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
+echo "measured: update calls for $SET since $t0: $upd"
 [ "$upd" -ge 1 ] && pass "update: the controller log shows the update call" || fail "update: no update call in the controller log"
-waitfor $(( (iv + 60) / 5 )) ready emt-set && pass "update: Ready after the edit" || fail "update: not Ready after the edit"
+waitfor $(( (iv + 60) / 5 )) ready $SET && pass "update: Ready after the edit" || fail "update: not Ready after the edit"
 
 step "drift: a different value in Keycloak is repaired"
-echo "setting emailTheme=keycloak out of band: HTTP $(rset '.emailTheme="keycloak"') at $(now)"
-[ "$(rfield emailTheme)" = keycloak ] && pass "drift: Keycloak holds keycloak after the out-of-band change" || fail "drift: the out-of-band change did not take"
-until_rval $TRIES emailTheme base && pass "drift: the controller repaired Keycloak back to base (spec.emailTheme)" || fail "drift: Keycloak still holds '$(rfield emailTheme)' after 2.5 polls"
-echo "setting emailTheme=keycloak out of band a second time: HTTP $(rset '.emailTheme="keycloak"') at $(now)"
-until_rval $TRIES emailTheme base && pass "drift: repaired a second time" || fail "drift: second drift not repaired, Keycloak holds '$(rfield emailTheme)'"
+echo "setting $F=$A out of band: HTTP $(rset ".$F=\"$A\"") at $(now)"
+[ "$(rfield "$F")" = "$A" ] && pass "drift: Keycloak holds $A after the out-of-band change" || fail "drift: the out-of-band change did not take"
+until_rval $TRIES "$F" "$B" && pass "drift: the controller repaired Keycloak back to $B (spec.$F)" || fail "drift: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
+echo "setting $F=$A out of band a second time: HTTP $(rset ".$F=\"$A\"") at $(now)"
+until_rval $TRIES "$F" "$B" && pass "drift: repaired a second time" || fail "drift: second drift not repaired, Keycloak holds '$(rfield "$F")'"
 
-step "unset: a CR that omits emailTheme leaves Keycloak's value alone"
-REALM=emt-unset
-echo "measured: emailTheme of a realm created without it = '$(rfield emailTheme)'"
-echo "setting emailTheme=base out of band: HTTP $(rset '.emailTheme="base"') at $(now)"
-[ "$(rfield emailTheme)" = base ] && pass "unset: Keycloak holds base after the out-of-band change" || fail "unset: the out-of-band change did not take"
+step "unset: a CR that omits $F leaves Keycloak's value alone"
+REALM=$UNSET
+echo "measured: $F of a realm created without it = '$(rfield "$F")'"
+echo "setting $F=$B out of band: HTTP $(rset ".$F=\"$B\"") at $(now)"
+[ "$(rfield "$F")" = "$B" ] && pass "unset: Keycloak holds $B after the out-of-band change" || fail "unset: the out-of-band change did not take"
 sleep $(( iv * 5 / 2 ))
-echo "measured: emailTheme after 2.5 polls = '$(rfield emailTheme)'"
-[ "$(rfield emailTheme)" = base ] && pass "unset: emailTheme stayed base across 2.5 poll intervals" || fail "unset: emailTheme became '$(rfield emailTheme)'"
-ready emt-unset && pass "unset: emt-unset is Ready (no drift reported on an undeclared field)" || fail "unset: emt-unset is not Ready"
+echo "measured: $F after 2.5 polls = '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$B" ] && pass "unset: $F stayed $B across 2.5 poll intervals" || fail "unset: $F became '$(rfield "$F")'"
+ready $UNSET && pass "unset: $UNSET is Ready (no drift reported on an undeclared field)" || fail "unset: $UNSET is not Ready"
 # An update that DOES run (displayName edit) must not wipe it: the control that an update was sent and the field survived it.
 t1=$(now)
-kc -n $NS patch $KR emt-unset --type merge -p '{"spec":{"displayName":"edited"}}' >/dev/null
+kc -n $NS patch $KR $UNSET --type merge -p '{"spec":{"displayName":"edited"}}' >/dev/null
 until_rval $TRIES displayName edited && pass "unset: control: the displayName edit reached Keycloak" || fail "unset: control: the displayName edit never reached Keycloak"
-upd=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F '"name":"emt-unset"' | grep -c '"event":"update"' || true)
-echo "measured: update calls for emt-unset since $t1: $upd"
+upd=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F "\"name\":\"$UNSET\"" | grep -c '"event":"update"' || true)
+echo "measured: update calls for $UNSET since $t1: $upd"
 [ "$upd" -ge 1 ] && pass "unset: control: the log shows the update call, so the survival below is across a real PUT" || fail "unset: control: no update call in the log"
-echo "measured: emailTheme after an update that omitted it = '$(rfield emailTheme)'"
-[ "$(rfield emailTheme)" = base ] && pass "unset: emailTheme survived an update that omitted it" || fail "unset: the update changed emailTheme to '$(rfield emailTheme)'"
+echo "measured: $F after an update that omitted it = '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$B" ] && pass "unset: $F survived an update that omitted it" || fail "unset: the update changed $F to '$(rfield "$F")'"
 
 step "cleanup realms"
 REALM=master
-out=$(kc -n $NS delete $KR emt-set emt-unset --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
+out=$(kc -n $NS delete $KR $SET $UNSET --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
 waitfor 72 sh -c "[ -z \"\$(kubectl --kubeconfig $KCFG -n $NS get $KR -o name)\" ]" || kc -n $NS get $KR
-for r in emt-set emt-unset; do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$r")" = 404 ] && pass "$r removed from Keycloak" || fail "$r still in Keycloak"; done
-echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
+for r in $SET $UNSET; do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$r")" = 404 ] && pass "$r removed from Keycloak" || fail "$r still in Keycloak"; done
+echo "SUMMARY field=$F oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS

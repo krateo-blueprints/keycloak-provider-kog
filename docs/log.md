@@ -11,6 +11,21 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
+
+**Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist
+before the realm), and a realm flow can only be rebound, never unbound.
+
+**Known limits of this version** (both flow bindings unless said otherwise): (1) do not change `flowAlias` and delete the object before the change is applied: the earlier flow then stays bound and has no owner; (2) one `KeycloakRealmFlowBinding` per realm and type: with two, both can say Ready, and deleting one binds the built-in flow until the other one's next poll (up to 3 minutes); (3) the progress of `waitFor` is shown in the conditions, not in `status.reason`; (4) while `waitFor` is not met, a flow bound by hand is not put back either; (5) two bindings of one realm deleted at the same moment can leave one field on the removed flow (Keycloak writes the whole realm; issue 164).
+
+**What.** A new kind `KeycloakRealmFlowBinding`, modelled on `KeycloakClientFlowBinding` and delegated to three RESTActions: `realm` + `type`
+(`browser`, `directGrant`, `resetCredentials`) + `flowAlias`. The write is a `PUT` on the realm carrying only that one field; the whole realm is
+compared before and after in the test. A missing realm or flow is a waiting state that converges by itself; drift is put back; deleting rebinds the
+built-in flow before the finalizer is released (policy `orphan`: nothing changes). The only new values key is `restDefinitions.realmflowbinding.{enabled,kind}`.
+Both flow bindings (realm and client) take an optional `spec.waitFor` (`executions`, `configured`): the flow is bound only once it has that many steps (and configs),
+so a flow applied together with its steps is never live half-built; without it the behaviour is as before. Proven by the `realm-flow-binding` workflow, including a sign-in loop
+that sees no failed sign-in while flow, steps and binding are applied and deleted.
+
 ## 2026-12-22 — unreleased: `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
 
 **Why.** Requiring a second factor at every sign-in route needs the flow that runs after a sign-in through an identity provider to be declared, as
@@ -21,6 +36,18 @@ Curated history; release notes live in GitHub Releases.
 (26.8.3 among them) by the `auth-flow-bindings` workflow, and written down in [api.md](api.md): set, change and drift repair work; removing the field or `""`
 removes the flow, and **any update that does not name the flow removes one set by hand**; an unknown alias leaves Keycloak as it was and shows on the CR
 (`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first.
+
+## 2026-12-22 — unreleased: `KeycloakRealm.accountTheme`
+
+**Why.** A realm's account console could not be given a theme declaratively, so a realm using a custom account theme had
+it set by hand.
+
+**What.** `spec.accountTheme` is added next to `emailTheme`, one property in `assets/realm.yaml`, handled like
+`loginTheme`: create, update and the drift comparison take it from the request schema, so there is no RestDefinition
+change and no new status field. A CR that omits it leaves Keycloak's value alone. The proof for `emailTheme` is now one
+test for any realm theme field: `tests/realm-email-theme/run.sh` moved to `tests/realm-theme/run.sh`, which takes the
+field and two stock themes of its type from `THEME_FIELD`, `THEME_A` and `THEME_B`, and the workflow `realm-email-theme`
+became `realm-theme`, running both fields on the same oasgen and Keycloak versions as before.
 
 ## 2026-12-20 — KeycloakSubGroup
 
