@@ -37,6 +37,17 @@ that sees no failed sign-in while flow, steps and binding are applied and delete
 removes the flow, and **any update that does not name the flow removes one set by hand**; an unknown alias leaves Keycloak as it was and shows on the CR
 (`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first.
 
+## 2026-12-22 — unreleased: `KeycloakRealm.editUsernameAllowed`
+
+**Why.** Usernames must not change hands: a person who may edit their own username can take one that belonged to someone else. A realm
+could not declare the setting, so a change made in the console stayed.
+
+**What.** `spec.editUsernameAllowed` (boolean) is added next to `accountTheme`, one property in `assets/realm.yaml`, handled like `loginTheme`:
+create, update and the drift comparison take it from the request schema, so there is no RestDefinition change and no new status field. A CR that
+omits it leaves Keycloak's value alone. The proof `tests/realm-theme/run.sh` now takes a field type (`FIELD_TYPE`, string or boolean) and the
+value to set by hand in the "unset" arm (`THEME_U`), and the workflow `realm-theme` runs the boolean as a third field on the same oasgen and
+Keycloak versions.
+
 ## 2026-12-22 — unreleased: `KeycloakRealm.accountTheme`
 
 **Why.** A realm's account console could not be given a theme declaratively, so a realm using a custom account theme had

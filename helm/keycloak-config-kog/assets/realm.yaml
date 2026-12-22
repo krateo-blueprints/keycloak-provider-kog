@@ -76,6 +76,9 @@ components:
         accountTheme:
           type: string
           description: Theme for the account console users of this realm open to manage their own account.
+        editUsernameAllowed:
+          type: boolean
+          description: Whether a user of this realm may change their own username (Keycloak's "Edit username" setting). Unset leaves Keycloak's value alone.
         loginWithEmailAllowed:
           type: boolean
         registrationAllowed:
