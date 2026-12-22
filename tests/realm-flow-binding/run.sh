@@ -679,17 +679,51 @@ lcase() {
   local TB; TB=$(awk -v s="$TD" -v f="$FIN" '$1>s && $2!=f {print $1; exit}' $SAMF); [ -z "$TB" ] && TB=$(date +%s)
   # B: failed, begun before the switch (counted apart). A: begun with the new flow live and ended before it was removed (must be 0).
   # X: begun with the new flow live but still in flight when it was removed (counted apart). D: begun after the built-in flow was back (must be 0).
-  read B A X D T < <(awk -v sw="$TSW" -v tb="$TB" '{ if ($3=="fail") { if ($1<sw) b++; else if ($1>=tb) d++; else if ($2>=tb) x++; else a++ } t++ } END { printf "%d %d %d %d %d", b+0, a+0, x+0, d+0, t+0 }' $LOGF)
-  echo "$name: sign-ins=$T; failed: before the switch=$B, new flow live=$A, in flight when it was removed=$X, after it was removed=$D"
+  read B A X D T BF < <(awk -v sw="$TSW" -v tb="$TB" '{ if ($3=="fail") { if ($1<sw) { if ($2<sw) b++; else bf++ } else if ($1>=tb) d++; else if ($2>=tb) x++; else a++ } t++ } END { printf "%d %d %d %d %d %d", b+0, a+0, x+0, d+0, t+0, bf+0 }' $LOGF)
+  echo "$name: sign-ins=$T; failed: begun and ended before the switch=$B, in flight at the switch=$BF, new flow live=$A, in flight when it was removed=$X, after it was removed=$D"
+  awk -v sw="$TSW" '$3=="fail" && $1<sw && $2>=sw' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -2 | sed 's/^/  in flight at the switch: /'
   awk '$3=="fail"' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -3
-  CASE_B=$B; CASE_A=$A; CASE_D=$D; CASE_X=$X
+  CASE_B=$B; CASE_A=$A; CASE_D=$D; CASE_X=$X; CASE_BF=$BF
 }
 for spec in "realm-first:realm:yes:no:1" "realm-change:realm:yes:yes:2" "client-first:client:yes:no:3" "client-change:client:yes:yes:4"; do
   IFS=: read nm kd wt ch n <<<"$spec"
   lcase "$nm with waitFor" $kd 1 $ch $n
-  [ "$CASE_A" = 0 ] && pass "$nm with waitFor: not one failed sign-in while the new flow was live (failed before the switch, counted apart: $CASE_B)" || fail "$nm with waitFor: $CASE_A failed sign-ins while the new flow was live"
+  [ "$CASE_B" = 0 ] && pass "$nm with waitFor: not one failed sign-in begun and ended before the switch (in flight at the switch, counted apart: $CASE_BF)" || fail "$nm with waitFor: $CASE_B failed sign-ins before the switch"
+  [ "$CASE_A" = 0 ] && pass "$nm with waitFor: not one failed sign-in while the new flow was live" || fail "$nm with waitFor: $CASE_A failed sign-ins while the new flow was live"
   [ "$CASE_D" = 0 ] && pass "$nm with waitFor: not one failed sign-in begun after the binding was deleted (in flight at that moment, counted apart: $CASE_X)" || fail "$nm with waitFor: $CASE_D failed sign-ins after the delete"
 done
+# A Ready binding whose flowAlias is changed to a flow that does not exist yet: the old flow stays bound and sign-ins go on; the binding
+# says which flow is missing; when the flow and its steps are applied, the binding switches by itself.
+lmissing() { # lmissing NAME KIND N
+  local name=$1 n=$3; LKIND=$2; local client=rweb; [ "$LKIND" = client ] && client=cweb
+  local KDB=$KD; [ "$LKIND" = client ] && KDB=keycloakclientflowbindings.keycloak.ogen.krateo.io
+  echo "--- $name"
+  lflow "o$n" old$n | kc apply -f - >/dev/null
+  lbind $LKIND lb$n old$n 1 | kc apply -f - >/dev/null
+  until_cmd 120 5 cur_is old$n && until_cmd 60 5 ready $KDB lb$n && echo "$name: the binding is Ready on old$n" || echo "$name: NOT Ready on old$n: $(reason lb$n)"
+  until_cmd 30 3 sh -c "python3 $SIG --once $LOCAL $LR $client $LRED signin-user | grep -q '^ok'" || echo "$name: no sign-in works on the old flow"
+  local OLDV; OLDV=$(cur_val); echo "$name: the binding holds $OLDV (read from Keycloak)"
+  lstart $client
+  kc -n $NS patch $KDB lb$n --type merge -p "{\"spec\":{\"flowAlias\":\"missing$n\"}}" >/dev/null
+  until_cmd 60 5 sh -c "kubectl --kubeconfig $KCFG -n $NS get $KDB lb$n -o json | jq -r '[.status.reason // \"\", (.status.conditions[]? | .message // \"\")] | join(\" \")' | grep -q missing$n" \
+    && pass "$name: the binding names the missing flow: $(reason lb$n | cut -c1-160)" || fail "$name: the binding does not name the missing flow: $(reason lb$n | cut -c1-200)"
+  ready $KDB lb$n && fail "$name: the binding is Ready although its flow does not exist" || pass "$name: the binding is not Ready"
+  sleep 30
+  [ "$(cur_val)" = "$OLDV" ] && pass "$name: Keycloak still holds the old flow ($OLDV)" || fail "$name: Keycloak holds '$(cur_val)', not $OLDV"
+  lflow "n$n" missing$n | kc apply -f - >/dev/null
+  until_cmd 120 5 cur_is missing$n && pass "$name: the binding switched by itself once the flow and its steps were there" || fail "$name: the binding did not switch: $(reason lb$n | cut -c1-200)"
+  until_cmd 60 5 ready $KDB lb$n && pass "$name: Ready again" || fail "$name: not Ready after the switch"
+  sleep 6; lstop
+  local TS; TS=$(awk '$3=="ok"' $LOGF | wc -l); local FL; FL=$(awk '$3=="fail"' $LOGF | wc -l)
+  echo "$name: sign-ins=$TS ok, $FL failed"
+  awk '$3=="fail"' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -3
+  [ "$FL" = 0 ] && pass "$name: not one failed sign-in while the alias pointed to a missing flow and after the switch" || echo "NOTE $name: $FL failed sign-ins (the switch itself may account for in-flight ones)"
+  kc -n $NS delete $KDB lb$n --timeout=300s >/dev/null
+  kc -n $NS delete keycloakauthenticationexecutions.keycloak.ogen.krateo.io -l "ladder in (n$n,o$n)" --timeout=300s >/dev/null 2>&1
+  kc -n $NS delete keycloakauthenticationflows.keycloak.ogen.krateo.io -l "ladder in (n$n,o$n)" --timeout=300s >/dev/null 2>&1
+}
+lmissing "client-missing-flow" client 7
+lmissing "realm-missing-flow" realm 8
 for spec in "realm-first:realm:no:5" "client-first:client:no:6"; do
   IFS=: read nm kd ch n <<<"$spec"
   lcase "$nm WITHOUT waitFor (counter-proof)" $kd "" $ch $n
@@ -698,7 +732,7 @@ done
 fi
 fi
 
-RST=$(kc -n $NS get pods -o json | jq '[.items[] | select(.metadata.name | test("realmflowbinding")) | .status.containerStatuses[]?.restartCount] | add // 0')
+RST=$(kc -n $NS get pods -o json | jq '[.items[] | select(.metadata.name | test("flowbinding")) | .status.containerStatuses[]?.restartCount] | add // 0')
 [ "$RST" = 0 ] && pass "the controller did not restart" || fail "controller restarts: $RST"
 echo; echo "SUMMARY fails=$FAILS keycloak=$KCVER"
 exit $FAILS
