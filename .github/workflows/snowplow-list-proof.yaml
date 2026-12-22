@@ -53,6 +53,58 @@ jobs:
           path: snowplow-pr1919.tar
           retention-days: 3
 
+  control:
+    name: control (snowplow recipe 800) ${{ matrix.variant }}
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [published, pr1919]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.variant == 'pr1919'
+        with:
+          name: snowplow-pr1919-image
+          path: ${{ runner.temp }}/img
+
+      - name: Control
+        env:
+          OASGEN_VERSION: "1.18.0"
+          AUTHN_VERSION: "0.81.0"
+          SNOWPLOW_VERSION: "1.12.96"
+          KOG_TO: "0.30.0"
+          SNOWPLOW_IMAGE_TAR: ${{ matrix.variant == 'pr1919' && format('{0}/img/snowplow-pr1919.tar', runner.temp) || '' }}
+          SNOWPLOW_IMAGE_NAME: snowplow-pr1919:${{ matrix.variant == 'pr1919' && 'c4b44f549736' || '' }}
+          OUT: ${{ runner.temp }}/out
+        run: tests/snowplow-list-proof/control.sh 2>&1 | tee "$RUNNER_TEMP/control.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### control ${{ matrix.variant }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |^RESULT|^snowplow|NOT VALID|^ +!!' "$RUNNER_TEMP/control.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: control-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+
   measure:
     name: ${{ matrix.variant }} trial ${{ matrix.trial }}
     needs: [plan, build]
