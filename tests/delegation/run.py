@@ -708,7 +708,8 @@ def fx(**stages):
     d = {"name": "stepup-bind", "namespace": "kogns", "uid": "u1", "realm": "krateo", "clientId": "stepup-test", "type": "browser",
          "flowAlias": "stepup-browser", "spec": FSPEC,
          "kclients": {"items": []},  # default: the list succeeded and found nothing (a known answer)
-         "claimget": lease("u1"), "peers": {"items": []}}  # default: this binding holds the claim of its slot
+         "claimget": lease("u1"), "peers": {"items": []},  # default: this binding holds the claim of its slot
+         "flows": FFX["flows"]}
     d.update(stages)
     return fixslot(d)
 
@@ -840,9 +841,19 @@ check("apply: a second writer -> raises, naming the KeycloakClient",
       and "KeycloakClient stepup-test also declares" in sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, kclients=FFX["kclients_rival"]))).stderr)
 fb_role = [d for d in docs if d.get("kind") in ("Role", "ClusterRole") and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
 fb_bind = [d for d in docs if d.get("kind") in ("RoleBinding", "ClusterRoleBinding") and d["metadata"]["name"].endswith("-clientflowbinding-list-clients")]
-check("RBAC: ONE ClusterRole (any namespace) that may only LIST keycloakclients and its own kind; no namespaced Role left",
+check("RBAC: ONE ClusterRole (any namespace) that may only LIST keycloakclients",
       len(fb_role) == 1 and fb_role[0]["kind"] == "ClusterRole"
-      and fb_role[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakclients", "keycloakclientflowbindings"], "verbs": ["list"]}], fb_role)
+      and fb_role[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": ["keycloakclients"], "verbs": ["list"]}], fb_role)
+for kd_, rs_ in (("clientflowbinding", "keycloakclientflowbindings"), ("realmflowbinding", "keycloakrealmflowbindings")):
+    cr_ = [d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"].endswith("-%s-read-bindings" % kd_)]
+    ro_ = [d for d in docs if d.get("kind") == "Role" and d["metadata"]["name"].endswith("-%s-claims" % kd_)]
+    rb_ = [d for d in docs if d.get("kind") == "RoleBinding" and d["metadata"]["name"].endswith("-%s-claims" % kd_)]
+    usr_ = "%s.keycloak.ogen.krateo.io-v1alpha1" % rs_
+    check(f"RBAC {kd_}: get/list of its own kind cluster-wide, and get/create/update/delete on leases in the release namespace only, both for that controller's User only",
+          len(cr_) == 1 and cr_[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": [rs_], "verbs": ["get", "list"]}]
+          and len(ro_) == 1 and ro_[0]["metadata"]["namespace"] == "kogns"
+          and ro_[0]["rules"] == [{"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["get", "create", "update", "delete"]}]
+          and len(rb_) == 1 and rb_[0]["subjects"] == [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": usr_}], (cr_, ro_, rb_))
 check("RBAC: bound by a ClusterRoleBinding to ONLY the flow-binding controller's authn User, not the shared group krateo:rdc",
       len(fb_bind) == 1 and fb_bind[0]["kind"] == "ClusterRoleBinding" and fb_bind[0]["roleRef"]["name"] == fb_role[0]["metadata"]["name"]
       and fb_bind[0]["subjects"] == [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User",
