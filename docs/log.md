@@ -37,6 +37,18 @@ that sees no failed sign-in while flow, steps and binding are applied and delete
 removes the flow, and **any update that does not name the flow removes one set by hand**; an unknown alias leaves Keycloak as it was and shows on the CR
 (`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first.
 
+## 2026-12-22 — unreleased: `KeycloakRealm.accountTheme`
+
+**Why.** A realm's account console could not be given a theme declaratively, so a realm using a custom account theme had
+it set by hand.
+
+**What.** `spec.accountTheme` is added next to `emailTheme`, one property in `assets/realm.yaml`, handled like
+`loginTheme`: create, update and the drift comparison take it from the request schema, so there is no RestDefinition
+change and no new status field. A CR that omits it leaves Keycloak's value alone. The proof for `emailTheme` is now one
+test for any realm theme field: `tests/realm-email-theme/run.sh` moved to `tests/realm-theme/run.sh`, which takes the
+field and two stock themes of its type from `THEME_FIELD`, `THEME_A` and `THEME_B`, and the workflow `realm-email-theme`
+became `realm-theme`, running both fields on the same oasgen and Keycloak versions as before.
+
 ## 2026-12-20 — KeycloakSubGroup
 
 **Why.** Nothing declared a subgroup: `KeycloakGroup` posts to `/groups`, which only creates top-level groups, so subgroups such as `/tenants/team-a`
