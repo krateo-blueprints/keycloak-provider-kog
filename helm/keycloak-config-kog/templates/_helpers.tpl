@@ -88,3 +88,25 @@ def decide:
       elif ($sf != null) and (gatew($s.spec.waitFor // null; .execs).ok) then {write: true, target: $sa}
       else {write: true, target: $builtin} end);
 {{- end -}}
+
+{{- /* The delete decision of KeycloakClientFlowBinding (used by the iterator of the clear stage and by the filter): see restactions-clientflowbinding.yaml. */ -}}
+{{- define "keycloak-config-kog.clientflowbinding.decide" -}}
+def decide:
+  .clientId as $cid | .realm as $realm | .type as $t | .uid as $u | .flowAlias as $fa
+  | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
+  | known((.spec.realm == $realm and .spec.clientId == $cid and .spec.type == $t)) as $kn
+  | (if $kn then amowner((.spec.realm == $realm and .spec.clientId == $cid and .spec.type == $t)) else false end) as $own
+  | ((slotof((.spec.realm == $realm and .spec.clientId == $cid and .spec.type == $t)) | map(select((.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))))[0]) as $s
+  | ($s.spec.flowAlias // "") as $sa
+  | ((([.flows // [] | arrays | .[] | select(.alias == $sa)])[0]) // null) as $sf
+  | ((($c.authenticationFlowBindingOverrides // {})[$t]) // "") as $cur
+  | {realm: $realm, type: $t, cid: $cid} + (
+      if $c == null then {gone: true}
+      elif ((($c.authenticationFlowBindingOverrides // {}) | has($t)) | not) then {write: false}
+      elif ($kn | not) then {unknown: true}
+      elif ($own | not) then {write: false}
+      elif $s == null then {write: true, target: "", cu: $c.id}
+      elif ($sf != null) and ($sf.id == $cur) then {write: false}
+      elif ($sf != null) and (gatew($s.spec.waitFor // null; .execs).ok) then {write: true, target: $sf.id, cu: $c.id}
+      else {write: true, target: "", cu: $c.id} end);
+{{- end -}}

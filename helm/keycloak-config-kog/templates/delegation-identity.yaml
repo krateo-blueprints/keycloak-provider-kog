@@ -106,7 +106,7 @@ subjects:
 ---
 {{- /* KeycloakClientFlowBinding lists the KeycloakClient CRs of ITS OWN namespace to detect a second writer of the same
 override key (restactions-clientflowbinding.yaml), and a binding may live in any namespace, so the grant is cluster-wide.
-It is the narrowest one that works: ONLY `list`, ONE resource, bound to ONLY this controller's authn identity (a `User`
+It is the narrowest one that works: ONLY `list`, TWO resources (the KeycloakClient CRs for the second-writer guard, and its own kind to find the owner of a slot), bound to ONLY this controller's authn identity (a `User`
 named after its authn ServiceAccount CR above), never to the group krateo:rdc that every delegated kind's controller
 shares. */}}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -120,6 +120,7 @@ rules:
       - {{ .Values.resourceGroup }}
     resources:
       - keycloakclients
+      - keycloakclientflowbindings
     verbs:
       - list
 ---
