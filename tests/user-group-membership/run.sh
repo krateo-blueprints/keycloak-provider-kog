@@ -21,6 +21,9 @@
 #   k. schema      a malformed spec.group (empty piece, "..", no leading slash, empty) is refused by the CRD at admission, with accepted controls
 #   Strict Ready   Ready is sampled through the create, the nested join and the missing-group case. With STAMP_EXPECT=fixed (oasgen >= 1.16.0, oasgen#1282 fixed)
 #                  NO sample may be Ready=True while status.member is not true; otherwise such a sample is a labelled KNOWN-FAIL (oasgen#1282), not a failure.
+#   l. expectedUserId  spec.expectedUserId (optional): the right id is a member; a wrong id is no member, joins nothing and says "user id mismatch" without
+#                  either id; an account deleted and its name taken by somebody else is a mismatch, deleting the object leaves the stranger's own
+#                  membership alone; the field cannot be changed or added afterwards; without it nothing changes (every section above)
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
 OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
@@ -297,7 +300,8 @@ spec:
   name: $1
 YAML
 }
-member_cr() { # member_cr CRNAME USERNAME GROUPPATH [NAMESPACE]
+member_cr() { # member_cr CRNAME USERNAME GROUPPATH [NAMESPACE [EXPECTEDUSERID]]
+  local expect=""; [ -n "${5:-}" ] && expect="  expectedUserId: \"$5\""
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakUserGroupMembership
@@ -311,6 +315,7 @@ spec:
   realm: $REALM
   username: $2
   group: "$3"
+${expect}
 YAML
 }
 cr_json() { kc -n $NS get $KM "$1" -o json; }
@@ -525,6 +530,56 @@ out=$(member_cr ugm-bad-long ugm-user "$long" | kc apply -f - 2>&1); rc=$?
 for ok in /org/team /ugm-team-b /org/.hidden /a.b/...; do
   member_cr ugm-ok-schema ugm-user "$ok" | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "SCHEMA (positive control): spec.group=$ok is accepted (server dry run)" || fail "SCHEMA (positive control): spec.group=$ok was refused"
 done
+
+step "l. spec.expectedUserId: the right id joins, a wrong id never does, a name taken by somebody else is a mismatch"
+EXPECT_ID=$(uid_of ugm-user)
+# right id: a member (the user is in B after it)
+member_cr ugm-exp-ok ugm-user /ugm-team-b "$NS" "$EXPECT_ID" | kc apply -f - >/dev/null
+exp_ok() { in_group ugm-user /ugm-team-b && [ "$(cr_json ugm-exp-ok | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 exp_ok && pass "EXPECTED: the right id is a member: $(held ugm-user)" || { fail "EXPECTED: the right id did not join: $(held ugm-user)"; cr_json ugm-exp-ok | jq -c .status; }
+[ -z "$(reason_of ugm-exp-ok)" ] && pass "EXPECTED (control): no reason when the id matches" || fail "EXPECTED: reason on a matching id: $(reason_of ugm-exp-ok)"
+# wrong id: no membership, the reason, no id in it
+user_cr ugm-user2 | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-user2 && pass "KeycloakUser ugm-user2 Ready" || fail "ugm-user2 not Ready"
+member_cr ugm-exp-wrong ugm-user2 /ugm-team-b "$NS" "$EXPECT_ID" | kc apply -f - >/dev/null
+exp_named() { [ "$(reason_of ugm-exp-wrong)" = "user id mismatch in realm $REALM: ugm-user2" ]; }
+until_cmd 60 5 exp_named && pass "EXPECTED: a wrong id is named in status.reason: $(reason_of ugm-exp-wrong)" || { fail "EXPECTED: reason is '$(reason_of ugm-exp-wrong)'"; cr_json ugm-exp-wrong | jq -c .status; }
+sleep 60
+[ "$(held ugm-user2)" = '[]' ] && pass "EXPECTED: a wrong id joined nothing after a minute of reconciling: $(held ugm-user2)" || fail "EXPECTED: ugm-user2 holds $(held ugm-user2)"
+[ "$(cr_json ugm-exp-wrong | jq -r '.status.member')" = false ] && pass "EXPECTED: status.member is false for a wrong id" || fail "EXPECTED: status.member for a wrong id: $(cr_json ugm-exp-wrong | jq -r '.status.member')"
+cr_json ugm-exp-wrong | jq -c .status | grep -q "$EXPECT_ID" && fail "EXPECTED: an id appears in the status of the mismatch" || pass "EXPECTED: no id appears in the status of the mismatch"
+# a name taken by somebody else: the account is deleted and the name is made again (a new id)
+user_cr ugm-user3 | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-user3 && pass "KeycloakUser ugm-user3 Ready" || fail "ugm-user3 not Ready"
+OLD_ID=$(uid_of ugm-user3)
+member_cr ugm-exp-gone ugm-user3 /ugm-team-a "$NS" "$OLD_ID" | kc apply -f - >/dev/null
+exp_gone_in() { in_group ugm-user3 /ugm-team-a && [ "$(cr_json ugm-exp-gone | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 exp_gone_in && pass "EXPECTED: the original account is a member of A" || fail "EXPECTED: ugm-user3 did not join: $(held ugm-user3)"
+kc -n $NS delete $KU ugm-user3 --wait=false >/dev/null 2>&1
+user3_gone() { [ -z "$(uid_of ugm-user3)" ]; }
+until_cmd 72 5 user3_gone && pass "EXPECTED: the original account is deleted" || fail "EXPECTED: ugm-user3 still exists"
+api POST /users -d '{"username":"ugm-user3","enabled":true}' >/dev/null
+NEW_ID=$(uid_of ugm-user3)
+[ -n "$NEW_ID" ] && [ "$NEW_ID" != "$OLD_ID" ] && pass "EXPECTED: the name is taken again by an account with another id (test fixture, admin API)" || fail "EXPECTED: the stranger was not made (old=$OLD_ID new=$NEW_ID)"
+api PUT "/users/$NEW_ID/groups/$(gid_of ugm-team-a)" >/dev/null
+in_group ugm-user3 /ugm-team-a && pass "EXPECTED (setup): the stranger is in A by its own right" || fail "EXPECTED: the stranger is not in A"
+exp_gone_named() { [ "$(reason_of ugm-exp-gone)" = "user id mismatch in realm $REALM: ugm-user3" ]; }
+until_cmd 60 5 exp_gone_named && pass "EXPECTED: the name taken by somebody else is a mismatch: $(reason_of ugm-exp-gone)" || { fail "EXPECTED: reason is '$(reason_of ugm-exp-gone)'"; cr_json ugm-exp-gone | jq -c .status; }
+[ "$(cr_json ugm-exp-gone | jq -r '.status.member')" = false ] && pass "EXPECTED: status.member is false for the stranger" || fail "EXPECTED: status.member for the stranger is not false"
+kc -n $NS delete $KM ugm-exp-gone --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-exp-gone && pass "EXPECTED: the object goes" || fail "EXPECTED: ugm-exp-gone is stuck"
+in_group ugm-user3 /ugm-team-a && pass "EXPECTED: deleting the object left the stranger's own membership alone: $(held ugm-user3)" || fail "EXPECTED: the stranger was removed from A"
+# the field cannot be changed or added afterwards
+out=$(kc -n $NS patch $KM ugm-exp-ok --type merge -p '{"spec":{"expectedUserId":"someone-else"}}' 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "expectedUserId is immutable" && pass "EXPECTED: a change of expectedUserId is refused" || fail "EXPECTED: a change was not refused (rc=$rc): $out"
+out=$(kc -n $NS patch $KM ugm-in-a --type merge -p "{\"spec\":{\"expectedUserId\":\"$EXPECT_ID\"}}" 2>&1); rc=$?
+[ $rc != 0 ] && pass "EXPECTED: adding expectedUserId to an existing membership is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "EXPECTED: adding the field was accepted"
+kc -n $NS patch $KM ugm-exp-ok --type merge -p "{\"spec\":{\"expectedUserId\":\"$EXPECT_ID\"}}" >/dev/null 2>&1 && pass "EXPECTED (control): patching the same value is accepted" || fail "EXPECTED: the same value was refused"
+# cleanup of this section
+kc -n $NS delete $KM ugm-exp-ok ugm-exp-wrong --wait=false >/dev/null 2>&1
+kc -n $NS delete $KU ugm-user2 --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-exp-ok && until_cmd 60 5 cr_gone ugm-exp-wrong && pass "EXPECTED: the section's memberships are deleted" || fail "EXPECTED: memberships not released"
+api DELETE "/users/$NEW_ID" >/dev/null
 
 step "cleanup"
 kc -n $NS delete $KM ugm-in-a ugm-late --wait=false >/dev/null 2>&1
