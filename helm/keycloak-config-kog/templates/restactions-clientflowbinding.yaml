@@ -376,13 +376,14 @@ spec:
     {{- include "keycloak-config-kog.owner.defs" . | nindent 4 }}
     {{- include "keycloak-config-kog.clientflowbinding.decide" . | nindent 4 }}
     def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    def has404($e): ([($e // []) | .[] | select((type == "object") and (.code == 404))] | length) > 0;
     decide as $d
     | if hard(.clientError) then error("Keycloak lookup failed: the binding is not confirmed released")
       elif $d.gone == true then {}
       elif $d.unknown == true then error(pmsg)
       elif $d.write != true then {}
       elif hard(.clearError) or hard(.verifyError) then error("Keycloak call failed: the binding is not confirmed released")
-      elif (.verify | type) != "object" then error("the client could not be read back: the binding is not confirmed released")
+      elif (.verify | type) != "object" then (if has404(.verifyError) then {} else error("the client could not be read back: the binding is not confirmed released") end)
       elif (($d.target == "") and (((.verify.authenticationFlowBindingOverrides // {}) | has($d.type)))) then error("the client's \($d.type) flow override is still set")
       elif (($d.target != "") and ((((.verify.authenticationFlowBindingOverrides // {})[$d.type]) // "") != $d.target)) then error("the client's \($d.type) flow override is not the successor's flow yet")
       else {} end
