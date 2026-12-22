@@ -27,6 +27,7 @@ spec:
       - flowId
       - currentFlow
       - reason
+      - boundFlow
     verbsDescription:
       - action: create
         method: PUT
@@ -54,6 +55,7 @@ spec:
         flowId: string
         currentFlow: string
         reason: string
+        boundFlow: string
       upToDateExpr:
         inline: '.status.bound // false'
     createApiRef:

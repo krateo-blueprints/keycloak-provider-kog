@@ -138,6 +138,40 @@ subjects:
     kind: User
     name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.clientflowbinding.kind) .Values.resourceGroup }}
 {{- end }}
+{{- if and $kogRD.realmflowbinding.enabled (ne (toString $ei.enabled) "false") }}
+---
+{{- /* KeycloakRealmFlowBinding lists its OWN kind cluster-wide to find the owner of a (realm, type) slot and to read what it bound
+before (status.boundFlow), whichever namespace the bindings live in. Same narrow grant as above: ONLY `list`, ONE resource, bound to
+ONLY this controller's authn identity. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-realmflowbinding-list-bindings
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - {{ .Values.resourceGroup }}
+    resources:
+      - keycloakrealmflowbindings
+    verbs:
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-realmflowbinding-list-bindings
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-realmflowbinding-list-bindings
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.realmflowbinding.kind) .Values.resourceGroup }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
