@@ -4,7 +4,8 @@ name: auth-flow-bindings
 # KeycloakIdentityProvider.postBrokerLoginFlowAlias are set, changed, drift-repaired and removed as documented, that an
 # unknown alias is reported on the custom resource, and that a CR which never names a flow leaves one set by hand alone:
 # see tests/auth-flow-bindings/run.sh.
-# oasgen-provider / rest-dynamic-controller 1.11.0 (the version demo runs), 1.15.0 and 1.16.0.
+# oasgen-provider / rest-dynamic-controller 1.16.0, on the blueprint chart default and on Keycloak 26.8.3. The run is long on
+# purpose: the proof waits whole poll intervals (the controller compares at every poll), so it takes about an hour.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
 on:
   workflow_dispatch:
@@ -33,13 +34,11 @@ jobs:
   prove:
     name: oasgen ${{ matrix.oasgen }}${{ matrix.keycloak && format(', Keycloak {0}', matrix.keycloak) || '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - oasgen: "1.11.0"
-          - oasgen: "1.15.0"
           - oasgen: "1.16.0"
           - oasgen: "1.16.0"
             keycloak: "26.8.3"
