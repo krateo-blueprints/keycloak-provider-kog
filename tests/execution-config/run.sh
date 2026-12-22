@@ -359,7 +359,7 @@ captcha_cr() { # captcha_cr SITE-KEY SECRET
   configAlias: ex-captcha-config
   config:
     site.key: "$1"
-    secret: "$2"
+    secret.key: "$2"
 YAML
 }
 FLOWALIAS="registration form" captcha_cr site-one example-secret-one | kc apply -f - >/dev/null
@@ -368,8 +368,8 @@ poll 60 site_is site-one && pass "g: the step holds the declared site.key" || fa
 poll 60 ready_ex ex-captcha && pass "g: the CR is Ready" || fail "g: not Ready"
 ST=$(kc -n $NS get $KD ex-captcha -o json)
 [ "$(echo "$ST" | jq -r '.status.configValues["site.key"] // "unset"')" = site-one ] && pass "g: a setting that is not secret IS in status.configValues" || fail "g: site.key is not in status.configValues"
-[ "$(echo "$ST" | jq -c '.status.configValues | has("secret")')" = false ] && pass "g: the secret setting is NOT in status.configValues" || fail "g: status.configValues has the secret setting"
-[ "$(echo "$ST" | jq -c '.status.configNotCompared')" = '["secret"]' ] && pass "g: status.configNotCompared names it" || fail "g: configNotCompared is $(echo "$ST" | jq -c '.status.configNotCompared')"
+[ "$(echo "$ST" | jq -c '.status.configValues | has("secret.key")')" = false ] && pass "g: the secret setting is NOT in status.configValues" || fail "g: status.configValues has the secret setting"
+[ "$(echo "$ST" | jq -c '.status.configNotCompared')" = '["secret.key"]' ] && pass "g: status.configNotCompared names it" || fail "g: configNotCompared is $(echo "$ST" | jq -c '.status.configNotCompared')"
 [ "$(echo "$ST" | jq '.status | tostring | contains("example-secret")')" = false ] && pass "g: no value of the secret appears anywhere in .status" || fail "g: the secret appears in .status"
 CAPID=$(scfg)
 sleep 90
