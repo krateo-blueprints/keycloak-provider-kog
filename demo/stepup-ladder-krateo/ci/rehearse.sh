@@ -202,7 +202,7 @@ hm install snowplow ./snowplow-$SNOWV.tgz -n krateo-system --set service.type=Cl
   --set resources.limits.cpu=2 --set resources.limits.memory=2Gi --set resources.requests.cpu=1 --set resources.requests.memory=512Mi > $WK/s2.log 2>&1 \
   && pass "snowplow chart" || { fail "snowplow chart"; tail $WK/s2.log; exit 1; }
 kc -n krateo-system rollout status deploy/snowplow --timeout=900s >/dev/null && pass "snowplow Ready" || { fail "snowplow not Ready"; kc -n krateo-system get pods; kc -n krateo-system logs deploy/snowplow --tail=40; exit 1; }
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../tests/lib/snowplow-candidate.sh" || exit 1   # the candidate image, when SNOWPLOW_IMAGE_TAR is set
+. "$DEMO/../../tests/lib/snowplow-candidate.sh" || exit 1   # the candidate image, when SNOWPLOW_IMAGE_TAR is set
 cat > $WK/oasgen-values.yaml <<YAML
 rdc:
   env:
