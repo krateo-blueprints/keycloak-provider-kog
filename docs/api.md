@@ -87,6 +87,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakClientDefaultClientScope` | assign/unassign on `…/clients/{uuid}/default-client-scopes/{scopeId}`, delegated to RESTActions | natural key `realm` + `clientId` + `clientScope` (the human names; the UUIDs are resolved) |
 | `KeycloakClientEnablement` | findby, GET, PUT on `…/clients` (0.17.0) | natural key `clientId` under `realm`; adopt-only: never created, never deleted; the update writes `enabled` only |
 | `KeycloakClientFlowBinding` | bind/clear on `…/clients/{uuid}` (the one key of `authenticationFlowBindingOverrides`), delegated to RESTActions (0.19.0) | natural key `realm` + `clientId` + `type`; the flow is named by `flowAlias`, the UUIDs are resolved |
+| `KeycloakRealmFlowBinding` | set/rebind one flow field of the realm (`PUT /admin/realms/{realm}` with that one field), delegated to RESTActions | natural key `realm` + `type` (`browser`, `directGrant`, `resetCredentials`); the flow is named by `flowAlias` |
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 | `KeycloakUserRealmRoleMapping` | delegated — see below | `(realm, username)` |
@@ -105,6 +106,22 @@ whether it exists before the binding or is created or updated after it, in any n
 upgrade from 0.20.1, snowplow keeps serving the stale list, so a rival can go undetected and the binding may overwrite the rival's
 override, until snowplow is restarted: **restart snowplow once after upgrading from 0.20.1**. Do not declare
 `authenticationFlowBindingOverrides` on a `KeycloakClient` whose client has a `KeycloakClientFlowBinding`.
+
+**`KeycloakRealmFlowBinding`** binds one authentication flow, named by alias, to a realm as its `browser`, `directGrant` or
+`resetCredentials` flow. It is a kind of its own because a realm cannot name a custom flow when it is created (the flow lives in the
+realm and cannot exist before it, so Keycloak answers 500) and because a realm flow can only be rebound, never unbound.
+
+| Situation | Behaviour |
+|---|---|
+| apply | `PUT /admin/realms/{realm}` with **only** that one field. Keycloak leaves every field absent from the body as it is, so nothing else of the realm is read or written |
+| realm or flow missing | not Ready; `status.reason` and the conditions say which one (`realm <r> not found`, `authentication flow with alias <a> not found in realm <r>`); nothing is written; it converges by itself once both exist, so the realm, the flow, its steps and the binding can be applied together |
+| drift | another flow set by hand is put back at the next poll |
+| edit `flowAlias` | re-points the binding; `realm` and `type` are immutable |
+| delete (policy `delete`) | the realm is bound to the built-in flow of that type (`browser`, `direct grant`, `reset credentials`) and only then is the finalizer released, so the flow can be deleted afterwards. If the realm holds a different flow by then it is left alone |
+| delete (policy `orphan`) | nothing changes |
+
+One writer per key: do not name the same flow in `KeycloakRealm.spec.browserFlow`, `directGrantFlow` or `resetCredentialsFlow` for a realm that
+has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and type.
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI

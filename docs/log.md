@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
+
+**Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist
+before the realm), and a realm flow can only be rebound, never unbound.
+
+**What.** A new kind `KeycloakRealmFlowBinding`, modelled on `KeycloakClientFlowBinding` and delegated to three RESTActions: `realm` + `type`
+(`browser`, `directGrant`, `resetCredentials`) + `flowAlias`. The write is a `PUT` on the realm carrying only that one field; the whole realm is
+compared before and after in the test. A missing realm or flow is a waiting state that converges by itself; drift is put back; deleting rebinds the
+built-in flow before the finalizer is released (policy `orphan`: nothing changes). The only new values key is `restDefinitions.realmflowbinding.{enabled,kind}`.
+Proven by the `realm-flow-binding` workflow.
+
 ## 2026-12-20 — KeycloakSubGroup
 
 **Why.** Nothing declared a subgroup: `KeycloakGroup` posts to `/groups`, which only creates top-level groups, so subgroups such as `/tenants/team-a`

@@ -90,6 +90,7 @@ avoid crdgen collisions with same-named lowercase body properties (the Nova KOG'
 | `clientdefaultclientscope` | `KeycloakClientDefaultClientScope` | `true` |
 | `clientenablement` | `KeycloakClientEnablement` | `true` |
 | `clientflowbinding` | `KeycloakClientFlowBinding` | `true` |
+| `realmflowbinding` | `KeycloakRealmFlowBinding` | `true` |
 | `authenticationexecution` | `KeycloakAuthenticationExecution` | `true` |
 | `serviceaccountrolemapping` | `KeycloakServiceAccountRoleMapping` | `true` |
 | `userrealmrolemapping` | `KeycloakUserRealmRoleMapping` | `true` |

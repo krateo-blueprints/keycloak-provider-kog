@@ -1,0 +1,33 @@
+# Bind an authentication flow to a realm BY ALIAS (keycloak-config-kog, unreleased).
+# A realm cannot name a custom flow when it is created, so the realm, the flow, its steps and this binding can be applied
+# together: until the realm and the flow exist the binding is not Ready (status.reason says which is missing) and then
+# converges by itself. Deleting it binds the built-in flow again. One writer per key: do not also set browserFlow on the
+# KeycloakRealm.
+#
+# Namespace assumed: krateo-system (adjust to your install namespace).
+---
+apiVersion: keycloak.ogen.krateo.io/v1alpha1
+kind: KeycloakRealmFlowBindingConfiguration
+metadata:
+  name: keycloak-admin
+  namespace: krateo-system
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: keycloak-admin-token
+        namespace: krateo-system
+        key: token
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealmFlowBinding
+metadata:
+  name: mfa-demo-browser
+  namespace: krateo-system
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: mfa-demo
+  type: browser
+  flowAlias: browser-mfa
