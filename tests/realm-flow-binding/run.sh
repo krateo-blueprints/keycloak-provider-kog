@@ -358,19 +358,6 @@ spec:
 YAML
 bnd newbind $NR browser new-browser | kc apply -f - >/dev/null
 T0=$(date +%s)
-until_cmd 60 10 eval '[ "$(rget $NR | jq -r .realm)" = "$NR" ]' >/dev/null
-for i in $(seq 1 40); do
-  r=$(kc -n $NS get $KD newbind -o jsonpath='{.status.reason}' 2>/dev/null)
-  [ -n "$r" ] && [ "$r" != "realm $NR not found" ] && break
-  sleep 10
-done
-echo "DIAG the binding after the realm exists and 90 s: $(kc -n $NS get $KD newbind -o json | jq -c '{status: .status, finalizers: .metadata.finalizers}' | cut -c1-1500)"
-for v in get create update delete; do echo "DIAG can-i $v leases as the controller: $(kc auth can-i $v leases.coordination.k8s.io -n $NS --as=keycloakrealmflowbindings-keycloak.ogen.krateo.io-v1alpha1 2>&1 | head -1)"; done
-echo "DIAG roles: $(kc -n $NS get role,rolebinding -o name | grep -i claims | tr '\n' ' ')"
-echo "DIAG leases: $(kc -n $NS get lease -o name | tr '\n' ' ')"
-for l in $(kc -n $NS get lease -o name | grep kogflow); do echo "DIAG $l: $(kc -n $NS get $l -o json | jq -c '{a: .metadata.annotations, h: .spec.holderIdentity, u: .metadata.uid}')"; done
-echo "DIAG binding uid: $(kc -n $NS get $KD newbind -o jsonpath='{.metadata.uid}')"
-for d in $(kc -n $NS get deploy -o name | grep -i keycloakrealmflowbindings); do echo "DIAG log $d:"; kc -n $NS logs $d --tail=25 2>&1 | cut -c1-700; done
 until_cmd 300 10 ready $KD newbind && pass "binding Ready after $(( $(date +%s) - T0 )) s, with no help" || { fail "binding not Ready: $(reason newbind)"; }
 [ "$(field $NR browserFlow)" = new-browser ] && pass "the new realm's browserFlow is new-browser" || fail "browserFlow is '$(field $NR browserFlow)'"
 rget $NR | jq -e '.displayName == "Flow binding new realm" and .accessTokenLifespan == 777 and .ssoSessionIdleTimeout == 2222 and .eventsEnabled == true and .smtpServer.host == "smtp.example.test" and .attributes["rfb-marker"] == "kept"' >/dev/null \
