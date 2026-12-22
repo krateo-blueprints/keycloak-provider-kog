@@ -965,7 +965,8 @@ check("client delete: a failed handover or claim deletion (409) raises",
 
 
 def client_names(**kw):
-    full = fx(client=FFX["client_unbound"], flows=FFX["flows"], **kw)
+    cg_ = lease(kw.get("uid", "u1"))
+    full = fx(client=FFX["client_unbound"], flows=FFX["flows"], claimget=cg_, **kw)
     return {
         "claimpost": jq(FA["claimpost"]["dependsOn"]["iterator"], full)[0]["body"]["metadata"]["name"],
         "claimget (apply)": lastseg(jq(unwrap(FA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
@@ -974,8 +975,8 @@ def client_names(**kw):
         "intent": lastseg(jq(FA["intent"]["dependsOn"]["iterator"], full)[0]["path"]),
         "confirm": lastseg(jq(FA["confirm"]["dependsOn"]["iterator"], dict(full, intent=lease("u1", nxt="stepup-browser", rv="6")))[0]["path"]),
         "takeover": lastseg(jq(FA["takeover"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER, holderError=[{"code": 404}], **kw))[0]["path"]),
-        "handover": lastseg(jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [dict(fsucc("stepup-browser"), spec=dict(fsucc("stepup-browser")["spec"], realm=kw.get("realm", "krateo"), clientId=kw.get("clientId", "stepup-test"), type=kw.get("type", "browser")))]}, **kw))[0]["path"]),
-        "claimdel": lastseg(jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR, **kw))[0]["path"]),
+        "handover": lastseg(jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [dict(fsucc("stepup-browser"), spec=dict(fsucc("stepup-browser")["spec"], realm=kw.get("realm", "krateo"), clientId=kw.get("clientId", "stepup-test"), type=kw.get("type", "browser")))]}, claimget=cg_, **kw))[0]["path"]),
+        "claimdel": lastseg(jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR, claimget=cg_, **kw))[0]["path"]),
     }
 def lastseg(path):
     return path.split("?")[0].rsplit("/", 1)[1]
@@ -1779,7 +1780,8 @@ def lastseg(path):
 def realm_names(**kw):
     """The claim name every stage of apply and delete computes, from its real (grown) input, for one binding of a slot."""
     ms = dict(RSPEC, **WAIT)
-    full = rx(spec=ms, execs=EX_FULL, **kw)
+    cg_ = lease(kw.get("uid", "u1"))
+    full = rx(spec=ms, execs=EX_FULL, claimget=cg_, **kw)
     names = {
         "claimpost": jq(CP, full)[0]["body"]["metadata"]["name"],
         "claimget (apply)": lastseg(jq(unwrap(RA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
@@ -1788,8 +1790,8 @@ def realm_names(**kw):
         "intent": lastseg(jq(IN, full)[0]["path"]),
         "confirm": lastseg(jq(CF, dict(full, intent=lease("u1", nxt="my-flow", rv="6"), claimget=full["claimget"]))[0]["path"]),
         "takeover": lastseg(jq(TO, dict(rx(**OTHER, holderError=[{"code": 404}], **kw)))[0]["path"]),
-        "handover": lastseg(jq(HAND, rx(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", type_=kw.get("type", "browser"), realm=kw.get("realm", "r1"))], **kw))[0]["path"]),
-        "claimdel": lastseg(jq(CDEL, rx(cur=HOLD, **kw))[0]["path"]),
+        "handover": lastseg(jq(HAND, rx(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", type_=kw.get("type", "browser"), realm=kw.get("realm", "r1"))], claimget=cg_, **kw))[0]["path"]),
+        "claimdel": lastseg(jq(CDEL, rx(cur=HOLD, claimget=cg_, **kw))[0]["path"]),
     }
     return names
 
