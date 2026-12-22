@@ -361,7 +361,15 @@ as before. A new initial password for a user that already exists is a deliberate
 verify-email, forgot-password), the counterpart of `loginTheme`. It is handled exactly like `loginTheme`: sent on create
 and on update, and compared at every poll, so a different value set in Keycloak is repaired. A CR that omits it declares
 nothing about the field, so Keycloak's value is left alone. The theme must exist on the server (`keycloak` and `base` are
-stock). Proof on kind with a real Keycloak: `tests/realm-email-theme/run.sh` (workflow `realm-email-theme`).
+stock). Proof on kind with a real Keycloak: `tests/realm-theme/run.sh` with `THEME_FIELD=emailTheme` (workflow `realm-theme`).
+
+## `KeycloakRealm.accountTheme`
+
+`spec.accountTheme` (string, optional) names the theme of the account console, the page where a user of the realm manages
+their own account. It is handled exactly like `loginTheme` and `emailTheme`: sent on create and on update, and compared at
+every poll, so a different value set in Keycloak is repaired. A CR that omits it declares nothing about the field, so
+Keycloak's value is left alone. The theme must exist on the server (`keycloak.v3` and `base` are stock). Proof on kind with
+a real Keycloak: `tests/realm-theme/run.sh` with `THEME_FIELD=accountTheme` (workflow `realm-theme`).
 
 ## Authentication & ACR fields
 
