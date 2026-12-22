@@ -73,7 +73,7 @@ spec:
       # ordering weight, immutable post-create => the update RESTAction recreates), a
       # declared-but-missing authenticator config, or a declared config key whose value differs
       # from what Keycloak holds. A secret setting (and every setting when Keycloak's description of the step cannot be read) is NOT compared:
-      # its value is never read into the status. Only the DECLARED keys are compared: a key Keycloak holds that
+      # its value is never read into the status. An empty value and a missing key count as equal (Keycloak does not keep an empty value). Only the DECLARED keys are compared: a key Keycloak holds that
       # the CR does not declare is not drift (the update PUT, when it runs, sends the declared keys).
       upToDateExpr:
         inline: >-
@@ -82,7 +82,7 @@ spec:
           and ((.spec.config == null) or (.status.configured // false))
           and (((.status.configValues // {}) as $live | (.status.configNotCompared // []) as $skip
                 | (.spec.config // {}) | to_entries
-                | all(.key as $k | .value == $live[$k] or ($skip | index("*")) != null or ($skip | index($k)) != null)))
+                | all(.key as $k | (.value // "") == ($live[$k] // "") or ($skip | index("*")) != null or ($skip | index($k)) != null)))
     createApiRef:
       name: {{ .Release.Name }}-authenticationexecution-create
       namespace: {{ .Release.Namespace }}

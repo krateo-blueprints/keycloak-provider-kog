@@ -242,8 +242,8 @@ for shape, attached in (("one object", CFG), ("a list of one", [CFG])):
     check(f"upToDate=false when a declared config key is missing in Keycloak's ({shape})",
           up_to_date(dict(LOA2COND, config={"loa-condition-level": "2", "new-key": "x"}), s) is False)
 s = observe(LOA2COND, LOA2_LISTING, [])
-check("an empty `attached` result composes configValues {} (a failed GET never raises)", s.get("configValues") == {} and s.get("configured") is True, s)
-check("upToDate=false when the config is attached but its values could not be read and values are declared", up_to_date(LOA2COND, s) is False)
+check("an empty `attached` result composes configValues {} and not-compared [*] (a failed GET never raises)", s.get("configValues") == {} and s.get("configured") is True and s.get("configNotCompared") == ["*"], s)
+check("upToDate=true when the config is attached but could not be read: unknown is not drift", up_to_date(LOA2COND, s) is True)
 check("upToDate=true with no config declared, whatever Keycloak holds", up_to_date(COOKIE, observe(COOKIE, LISTING, CFG)) is True)
 
 # SECRET settings: Keycloak's description of the step says which settings are secrets (a property flagged secret, or of type
@@ -273,6 +273,23 @@ check("description unreadable: no value reaches the status and every setting is 
 check("description unreadable: upToDate does not claim a drift it cannot see", up_to_date(SECRET_SPEC, s) is True, s)
 s = observe(LOA2COND, LOA2_LISTING, CFG, DESC)
 check("no secret setting: configNotCompared is empty", s["configNotCompared"] == [], s)
+
+# UNKNOWN IS NOT DRIFT: an execution with a config id whose config could not be read (403, 503, an empty answer) reports nothing and compares nothing
+for what, att in (("403 error body", {"error": "HTTP 403 Forbidden"}), ("503 (no answer)", None), ("an empty list", []), ("an empty object", {})):
+    s = observe(LOA2COND, LOA2_LISTING, att, DESC) if att is not None else observe(LOA2COND, LOA2_LISTING, None, DESC)
+    check(f"config unreadable ({what}): configValues {{}} and configNotCompared [*]", s["configValues"] == {} and s["configNotCompared"] == ["*"], s)
+    check(f"config unreadable ({what}): no update is asked for (upToDate=true)", up_to_date(LOA2COND, s) is True, s)
+# a REAL empty config (answered, nothing stored) with a declared key IS drift
+EMPTY_CFG = {"id": "cfg-empty", "alias": "loa2-condition", "config": {}}
+s = observe(LOA2COND, LOA2_LISTING, EMPTY_CFG, DESC)
+check("an answered, empty config reports nothing as not compared", s["configValues"] == {} and s["configNotCompared"] == [], s)
+check("an answered, empty config with a declared key IS drift", up_to_date(LOA2COND, s) is False, s)
+# EMPTY VALUES: a declared "" and a key Keycloak does not keep (missing or null) are equal; a declared "x" against missing is drift
+s = observe(LOA2COND, LOA2_LISTING, {"id": "c", "alias": "a", "config": {"loa-condition-level": "2"}}, DESC)
+check("a declared empty value equals a key Keycloak does not hold", up_to_date(dict(LOA2COND, config={"loa-condition-level": "2", "loa-max-age": ""}), s) is True, s)
+s = observe(LOA2COND, LOA2_LISTING, {"id": "c", "alias": "a", "config": {"loa-condition-level": "2", "loa-max-age": None}}, DESC)
+check("a declared empty value equals a null value", up_to_date(dict(LOA2COND, config={"loa-condition-level": "2", "loa-max-age": ""}), s) is True, s)
+check("a declared non-empty value against a missing key is drift", up_to_date(dict(LOA2COND, config={"loa-condition-level": "2", "loa-max-age": "5"}), s) is False, s)
 
 # the `description` stage: ONE GET, only when the matched execution has an attached config that was read
 dit = OBSERVE_STAGES["description"]["dependsOn"]["iterator"]

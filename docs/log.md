@@ -31,6 +31,17 @@ compared as before. When the description cannot be read, no value is reported an
 puts a secret in the status. Consequence: a change of a secret's value alone in `spec.config` is not seen as drift; it is sent with the next update, which any
 change of a compared value (or the requirement) triggers, because the update sends every declared key.
 
+**Unknown is not drift.** An execution that has a config id but whose config could not be read (the read answered 403 or 503, or nothing) reports no value and
+compares nothing (`configNotCompared` is `["*"]`, `configValues` is `{}`), so a failing read never causes an update at every pass. A config that was read and
+is really empty, with a declared key, is drift. An empty declared value and a key Keycloak does not hold (missing or null) count as equal, so an empty value does
+not flap.
+
+**What existing installations notice.** Before this version only a missing config was noticed. From now on a value changed by hand in Keycloak for a key the CR
+declares is put back at the next resync, and the update sends the declared keys as a whole, so a key somebody added by hand to that config goes away with it
+(the real-Keycloak rows c and f of `tests/execution-config` show this). Only objects whose declared config differs from what Keycloak holds are written again, once.
+The config PUT used `/admin/realms/{realm}/authenticator-config/{id}`, a path Keycloak's admin API does not have (its config path is
+`/authentication/config/{id}`); the failure was hidden by `continueOnError`, so a changed value in `spec.config` did not reach Keycloak before this version.
+
 **Upgrading.** No new spec field. A CR that declares no `config` is unaffected. A CR whose declared config already matches Keycloak's is unchanged; one that
 differs (never applied before) is now updated once. oasgen-provider regenerates the CRD for the new status field; the delegation-wiring tests
 (`tests/delegation/run.py`) cover the composed status and the predicate, and `tests/execution-config/run.sh` proves it on a real Keycloak (workflow

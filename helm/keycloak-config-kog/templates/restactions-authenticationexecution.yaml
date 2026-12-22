@@ -94,11 +94,15 @@ spec:
        | map(select(((.level // 0) == 0)
              and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
                   else (.providerId == $prov) end)))) as $m
-    # the live config values, and the names of the settings that are secrets: "*" stands for "the description could not be read, so no
-    # value is reported and none is compared" (fail closed: a secret is never put in the status because a lookup failed)
-    | ((((.attached // null) | if type == "array" then (.[0] // {}) else (. // {}) end).config // {})) as $live
+    # the live config values, and the names of the settings that are secrets: "*" stands for "the config or its description could not be read (an
+    # execution with a config id but no answer for it, or no description), so no value is reported and none is compared" (fail closed: a secret is never put in the status because a lookup failed)
+    | ((.attached // null) | if type == "array" then (.[0] // null) else . end) as $att
+    | ((($att | type) == "object") and (($att.id // null) != null)) as $answered
+    | ((($m[0].authenticationConfig // null) != null)) as $hasConfig
+    | (if $answered then ($att.config // {}) else {} end) as $live
     | ((.description // null) | if type == "array" then (.[0] // null) else . end) as $d
-    | (if ($live | length) == 0 then []
+    | (if ($hasConfig and ($answered | not)) then ["*"]
+       elif ($live | length) == 0 then []
        elif $d == null then ["*"]
        else (($d.properties // []) | map(select((.secret // false) == true or (((.type // "") | ascii_downcase) | IN("password", "secret"))) | .name)) end) as $secret
     | if ($m | length) == 0 then {found: false}
