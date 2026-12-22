@@ -327,7 +327,7 @@ for k in keycloakrealms keycloakidentityproviders keycloakauthenticationflows; d
 done
 kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties | (.resetCredentialsFlow.type == "string") and (.browserFlow.type == "string")' >/dev/null \
   && pass "the generated realm CRD types spec.resetCredentialsFlow and spec.browserFlow as strings" || fail "spec.resetCredentialsFlow is not in the generated realm CRD"
-crd_has_idp_field() { kc get crd $KI -o json | jq -e '[.. | objects | select(has("postBrokerLoginFlowAlias")) | .postBrokerLoginFlowAlias.type] | (length > 0) and all(. == "string")' >/dev/null; }
+crd_has_idp_field() { kc get crd keycloakidentityproviders.keycloak.ogen.krateo.io -o json | jq -e '[.. | objects | select(has("postBrokerLoginFlowAlias")) | .postBrokerLoginFlowAlias.type] | (length > 0) and all(. == "string")' >/dev/null; }
 waitfor 24 crd_has_idp_field \
   && pass "the generated provider CRD types spec.postBrokerLoginFlowAlias as a string" || fail "spec.postBrokerLoginFlowAlias is not in the generated provider CRD"
 
