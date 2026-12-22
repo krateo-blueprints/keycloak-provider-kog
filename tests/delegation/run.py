@@ -1608,6 +1608,13 @@ st = jq(ROF, CLASH)
 check("claim: a claim that names ANOTHER slot is not this slot's: not bound, a readable reason, nothing written on observe, apply or delete",
       st["bound"] is False and "another slot" in st["reason"] and raises(RAF, CLASH) and jq(IN, CLASH) == [] and jq(BI, CLASH) == [] and jq(CF, CLASH) == []
       and raises(RDF, CLASH) and jq(RB_, CLASH) == [] and jq(CDEL, CLASH) == [] and jq(HAND, CLASH) == [] and jq(HO, CLASH) == [] and jq(TO, CLASH) == [], st)
+for code_, word_ in ((403, "forbidden"), (503, "unavailable"), (500, "boom")):
+    st_ = jq(ROF, rx(claimget=None, claimGetError=[{"code": code_, "message": word_}]))
+    check(f"claim: a failed read of the claim ({code_}) says so in the reason, with the status code, and writes nothing",
+          st_["bound"] is False and "cannot read the claim of this slot" in st_["reason"] and f"status {code_}" in st_["reason"] and word_ in st_["reason"]
+          and raises(RAF, rx(claimget=None, claimGetError=[{"code": code_, "message": word_}])), st_)
+st_ = jq(ROF, rx(claimget=None, claimGetError=None))
+check("claim: an empty answer to the read of the claim says (no answer)", st_["bound"] is False and "(no answer)" in st_["reason"], st_)
 check("claim: a claim with an empty holder namespace or name that is not mine is an error: no read of a crooked path, no takeover",
       all(jq(HO, rx(claimget=lease("u9", ns=n_, name=m_))) == [] and jq(TO, rx(claimget=lease("u9", ns=n_, name=m_))) == [] and raises(RAF, rx(claimget=lease("u9", ns=n_, name=m_)))
           and raises(RDF, rx(cur=HOLD, claimget=lease("u9", ns=n_, name=m_))) for n_, m_ in (("", "a"), ("kogns", ""), ("", ""))))
