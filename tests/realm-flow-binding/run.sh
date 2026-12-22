@@ -624,6 +624,32 @@ for i in $(seq 1 20); do
   [ "$F" = browser ] && [ "$L" = 0 ] || { echo "round $i: browserFlow '$F', $L claims left"; BADN=$((BADN+1)); mreset; }
 done
 [ "$BADN" = 0 ] && pass "20 rounds: always the built-in flow, no claim left, both deleted" || fail "$BADN of 20 rounds ended wrong"
+echo "--- M14 what Keycloak answers to GET /admin/realms/{realm} for an account that may only QUERY realms, not view them (measured)"
+QC=rfb-queryonly
+R POST master /clients -d '{"clientId":"'$QC'","publicClient":false,"serviceAccountsEnabled":true,"standardFlowEnabled":false,"directAccessGrantsEnabled":false}' -o /dev/null
+QID=$(R GET master "/clients?clientId=$QC" | jq -r '.[0].id')
+QSEC=$(R GET master "/clients/$QID/client-secret" | jq -r '.value')
+QUSER=$(R GET master "/clients/$QID/service-account-user" | jq -r '.id')
+MRID=$(R GET master "/clients?clientId=master-realm" | jq -r '.[0].id')
+QROLE=$(R GET master "/clients/$MRID/roles/query-realms")
+R POST master "/users/$QUSER/role-mappings/clients/$MRID" -d "[$QROLE]" -o /dev/null
+QTOK=$(curl -fsS "$LOCAL/realms/master/protocol/openid-connect/token" -d grant_type=client_credentials --data-urlencode "client_id=$QC" --data-urlencode "client_secret=$QSEC" | jq -r .access_token)
+QCODE=$(curl -sS -o $WK/q.json -w '%{http_code}' -H "Authorization: Bearer $QTOK" "$LOCAL/admin/realms/$REALM")
+echo "MEASURED query-realms only: GET /admin/realms/$REALM -> HTTP $QCODE, keys: $(jq -c 'if type=="object" then keys else . end' $WK/q.json 2>/dev/null | cut -c1-300), has browserFlow: $(jq 'has("browserFlow")' $WK/q.json 2>/dev/null)"
+QLIST=$(curl -sS -o $WK/ql.json -w '%{http_code}' -H "Authorization: Bearer $QTOK" "$LOCAL/admin/realms")
+echo "MEASURED query-realms only: GET /admin/realms -> HTTP $QLIST, first entry keys: $(jq -c '.[0] | keys' $WK/ql.json 2>/dev/null | cut -c1-300)"
+[ -n "$QCODE" ] && pass "the answer for an account that may only query realms was measured (see MEASURED lines)"
+R DELETE master "/clients/$QID" -o /dev/null
+
+echo "--- M15 the list of bindings is read fresh: a binding made a moment before the holder is deleted is found as its successor"
+bnd mM $REALM browser flow-a | kc apply -f - >/dev/null
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "mM bound flow-a" || fail "mM: $(reason mM)"
+bnd mN $REALM browser flow-dg | kc apply -f - >/dev/null
+kc -n $NS delete $KD mM --timeout=300s >/dev/null && pass "mM deleted right after mN was made" || fail "mM delete hung"
+[ "$(field $REALM browserFlow)" != browser ] && pass "the built-in flow was not bound: the list showed mN at once" || echo "NOTE the list did not show mN yet (the built-in flow was bound; mN repairs it): the list is not fresh"
+until_cmd 60 5 eval '[ "$(field $REALM browserFlow)" = flow-dg ]' && pass "mN holds the slot and binds flow-dg" || fail "browserFlow is '$(field $REALM browserFlow)': $(reason mN | cut -c1-200)"
+kc -n $NS delete $KD mN --timeout=300s >/dev/null
+[ "$(field $REALM browserFlow)" = browser ] && pass "the built-in flow is back" || { fail "browserFlow is '$(field $REALM browserFlow)'"; mreset; }
 [ "$(rest $REALM)" = "$REST_M0" ] && pass "the rest of the realm is identical to before section M" || fail "the realm changed beyond the flow field"
 
 fi

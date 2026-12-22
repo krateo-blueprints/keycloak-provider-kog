@@ -340,7 +340,7 @@ spec:
     - name: peers
       dependsOn:
         name: takeover
-      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakclientflowbindings?limit=500
+      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakclientflowbindings?pretty=false
       continueOnError: true
       errorKey: peersError
     - name: execs

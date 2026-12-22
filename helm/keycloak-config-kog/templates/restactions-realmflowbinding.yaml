@@ -284,7 +284,7 @@ spec:
     - name: peers
       dependsOn:
         name: takeover
-      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings?limit=500
+      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings?pretty=false
       continueOnError: true
       errorKey: peersError
     - name: execs

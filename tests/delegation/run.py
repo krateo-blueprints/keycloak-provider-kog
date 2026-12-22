@@ -1540,7 +1540,7 @@ check("claim: a claim with an empty holder namespace or name that is not mine is
 check("claim: realm and type cannot run into each other (the parts are encoded one by one and joined with a dash)",
       jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a-b", type="c")) != jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a", type="b-c"))
       and jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a|b", type="c")) != jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a", type="b|c")))
-check("claim: the peers list is a hint read with ?limit (always fresh)", RD_["peers"]["path"].endswith("keycloakrealmflowbindings?limit=500"))
+check("claim: the peers list is read with a harmless query (always fresh) and NO limit: the API server cuts a list only when asked to", RD_["peers"]["path"].endswith("keycloakrealmflowbindings?pretty=false") and "limit" not in RD_["peers"]["path"])
 check("claim: a POST creates it, holder = this binding's uid, with namespace and name as annotations, nothing bound",
       jq(CP, rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
       and jq(CP, rx())[0]["body"]["metadata"]["annotations"] == {"kog.krateo.io/holder-namespace": "kogns", "kog.krateo.io/holder-name": "b",
@@ -1669,6 +1669,11 @@ check("takeover: a holder that is alive but no longer names this slot (realm, ty
       and len(jq(TO, rx(**OTHER, holderobj=dict(HOBJ, spec={"realm": "r2", "type": "browser"})))) == 1
       and jq(TO, rx(**OTHER, holderobj=HOBJ)) == [])
 SUCC_SAME = rb("c", "u2", "2026-12-22T11:00:00Z")
+MANY = [rb("m%d" % i_, "uid%03d" % i_, "2026-12-22T10:%02d:00Z" % (i_ % 60), alias="other") for i_ in range(500)]
+MANY = [dict(x, spec=dict(x["spec"], realm="r2")) for x in MANY]  # 500 bindings of other realms
+LASTS = rb("last", "u-last", "2026-12-22T09:00:00Z")  # the successor is the last of 501
+check("delete: 501 bindings, the successor is the last one: it is found and the claim is handed over to it",
+      jq(HAND, rx(cur=HOLD, peers=MANY + [LASTS]))[0]["body"]["spec"]["holderIdentity"] == "u-last")
 check("delete: a successor naming the SAME alias: the field is left as it is (never the built-in flow), the claim is handed over",
       rbk(cur=HOLD, peers=[SUCC_SAME]) == []
       and jq(HAND, rx(cur=HOLD, peers=[SUCC_SAME]))[0]["body"]["spec"]["holderIdentity"] == "u2"
