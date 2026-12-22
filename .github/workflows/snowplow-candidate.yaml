@@ -1,0 +1,136 @@
+name: snowplow-candidate
+
+# The live suites that run snowplow, once with the published snowplow 1.12.96 chart as it is ("published") and once with the same chart whose image is
+# built from commit SNOWPLOW_SHA of snowplow ("candidate"), on Keycloak 26.8.3 and the newest oasgen arm of each suite. The candidate's running pod is read
+# back (tests/lib/snowplow-candidate.sh): its /health must report that commit. Not a gate and never merged: it only prints what each suite says and when.
+on:
+  push:
+    branches:
+      - test/snowplow-candidate
+    paths:
+      - ".github/workflows/snowplow-candidate.yaml"
+      - "tests/lib/snowplow-candidate.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SNOWPLOW_SHA: 1634c1ed47aead1051fd6a89fdad1948f520f2de
+
+jobs:
+  build:
+    name: build the image of the snowplow commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: krateo-platformops/snowplow
+          ref: 1634c1ed47aead1051fd6a89fdad1948f520f2de
+          path: snowplow
+      - name: Build from the exact commit
+        run: |
+          set -euo pipefail
+          test "$(git -C snowplow rev-parse HEAD)" = "$SNOWPLOW_SHA" || { echo "checked out $(git -C snowplow rev-parse HEAD), not $SNOWPLOW_SHA"; exit 1; }
+          docker build --build-arg COMMIT_HASH="$SNOWPLOW_SHA" -t snowplow-candidate:${SNOWPLOW_SHA:0:12} snowplow/go/snowplow
+          docker save snowplow-candidate:${SNOWPLOW_SHA:0:12} -o snowplow-candidate.tar
+          ls -l snowplow-candidate.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snowplow-candidate-image
+          path: snowplow-candidate.tar
+          retention-days: 3
+
+  suite:
+    name: ${{ matrix.suite }} / ${{ matrix.variant }}
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [published, candidate]
+        include:
+          - suite: realm-flow-binding-main
+            script: tests/realm-flow-binding/run.sh
+            oasgen: "1.16.0"
+            skip_l: "1"
+          - suite: realm-flow-binding-signin
+            script: tests/realm-flow-binding/run.sh
+            oasgen: "1.18.0"
+            authn: "0.81.0"
+            only_l: "1"
+          - suite: client-default-scope
+            script: tests/client-default-scope/run.sh
+            oasgen: "1.16.0"
+          - suite: subgroup
+            script: tests/subgroup/run.sh
+            oasgen: "1.17.0"
+            stamp_expect: fixed
+          - suite: user-realm-roles
+            script: tests/user-realm-roles/run.sh
+            oasgen: "1.16.0"
+            stamp_expect: fixed
+          - suite: user-group-membership
+            script: tests/user-group-membership/run.sh
+            oasgen: "1.16.0"
+            stamp_expect: fixed
+          - suite: stepup-ladder-rehearsal
+            script: demo/stepup-ladder-krateo/ci/rehearse.sh
+            oasgen: "1.11.0"
+            authn: "0.61.0"
+            kog: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Install pyyaml
+        run: python3 -m pip install --quiet pyyaml
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.variant == 'candidate'
+        with:
+          name: snowplow-candidate-image
+          path: ${{ runner.temp }}/img
+
+      - name: Suite
+        env:
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          AUTHN_VERSION: ${{ matrix.authn || '0.61.0' }}
+          SNOWPLOW_VERSION: "1.12.96"
+          KC_CHART_VERSION: "0.10.0"
+          KOG_VERSION: ${{ matrix.kog }}
+          STAMP_EXPECT: ${{ matrix.stamp_expect }}
+          SKIP_L: ${{ matrix.skip_l }}
+          ONLY_L: ${{ matrix.only_l }}
+          SNOWPLOW_IMAGE_TAR: ${{ matrix.variant == 'candidate' && format('{0}/img/snowplow-candidate.tar', runner.temp) || '' }}
+          SNOWPLOW_IMAGE_NAME: snowplow-candidate:1634c1ed47ae
+          SNOWPLOW_COMMIT: ${{ matrix.variant == 'candidate' && '1634c1ed47aead1051fd6a89fdad1948f520f2de' || '' }}
+          OUT: ${{ runner.temp }}/out
+        run: ${{ matrix.script }} 2>&1 | tee "$RUNNER_TEMP/suite.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary (verdicts and step times)
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.suite }} / ${{ matrix.variant }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |^== |^snowplow' "$RUNNER_TEMP/suite.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: suite-${{ matrix.suite }}-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/out
+            ${{ runner.temp }}/suite.log
+          if-no-files-found: warn
