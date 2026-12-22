@@ -686,6 +686,11 @@ FA = {s["name"]: s for s in fras["apply"]["spec"]["api"]}
 FD = {s["name"]: s for s in fras["delete"]["spec"]["api"]}
 
 
+EX_PARTIAL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "DISABLED"}, {"requirement": "REQUIRED"}]
+EX_FULL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "ALTERNATIVE", "authenticationFlow": True}, {"requirement": "REQUIRED"}]
+WAIT = {"waitFor": {"executions": 3, "configured": 1}}
+
+
 def fixslot(d):
     """Every claim in a fixture names its slot, as the controller writes it (compact JSON of the slot's parts)."""
     key = ["client", d["realm"], d["clientId"], d["type"]] if d.get("clientId") is not None else ["realm", d["realm"], d["type"]]
