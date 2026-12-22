@@ -675,12 +675,19 @@ lcase() {
   sleep 4
   lstop
   kill $LSP 2>/dev/null; wait $LSP 2>/dev/null
-  # TB: the first sample after the delete that no longer shows the new flow (the built-in flow is back)
+  # The real moments lie between two samples of the sampler (it reads the field Keycloak holds, every ~0.3 s), never at when kubectl returned.
+  # Switch window [TSL, TSW]: last sample before the switch that still showed the old value, first sample that shows the new flow.
+  # Switch-back window [TBL, TB]: last sample that still showed the new flow, first sample after the delete that no longer does.
+  local TSL; TSL=$(awk -v f="$FIN" -v sw="$TSW" '$1<sw && $2!=f {t=$1} END {print t+0}' $SAMF); [ "$TSL" = 0 ] && TSL=$TSW
   local TB; TB=$(awk -v s="$TD" -v f="$FIN" '$1>s && $2!=f {print $1; exit}' $SAMF); [ -z "$TB" ] && TB=$(date +%s)
-  # B: failed, begun before the switch (counted apart). A: begun with the new flow live and ended before it was removed (must be 0).
-  # X: begun with the new flow live but still in flight when it was removed (counted apart). D: begun after the built-in flow was back (must be 0).
-  read B A X D T BF < <(awk -v sw="$TSW" -v tb="$TB" '{ if ($3=="fail") { if ($1<sw) { if ($2<sw) b++; else bf++ } else if ($1>=tb) d++; else if ($2>=tb) x++; else a++ } t++ } END { printf "%d %d %d %d %d %d", b+0, a+0, x+0, d+0, t+0, bf+0 }' $LOGF)
-  echo "$name: sign-ins=$T; failed: begun and ended before the switch=$B, in flight at the switch=$BF, new flow live=$A, in flight when it was removed=$X, after it was removed=$D"
+  local TBL; TBL=$(awk -v f="$FIN" -v tb="$TB" '$1<tb && $2==f {t=$1} END {print t+0}' $SAMF); [ "$TBL" = 0 ] && TBL=$TB
+  # B: failed and over before the switch window (must be 0). BF: overlaps the switch window (in flight at the switch, counted apart).
+  # A: begun and over inside the new flow's life, clear of both windows (must be 0). X: overlaps the switch-back window (counted apart).
+  # D: begun after the built-in flow was back (must be 0).
+  read B A X D T BF < <(awk -v tsl="$TSL" -v sw="$TSW" -v tbl="$TBL" -v tb="$TB" '{ if ($3=="fail") { if ($1>=tb) d++; else if ($2>=tbl && $1<tb && $1>=sw) x++; else if ($1<sw) { if ($2<tsl) b++; else bf++ } else a++ } t++ } END { printf "%d %d %d %d %d %d", b+0, a+0, x+0, d+0, t+0, bf+0 }' $LOGF)
+  echo "$name: windows: switch [$TSL, $TSW], switch-back [$TBL, $TB]"
+  awk -v tsl="$TSL" -v sw="$TSW" -v tbl="$TBL" -v tb="$TB" '$3=="fail" { k=($1>=tb)?"after removal":(($2>=tbl && $1<tb && $1>=sw)?"in flight at the switch-back":(($1<sw)?(($2<tsl)?"BEFORE the switch (hard)":"in flight at the switch"):"inside the new flow (hard)")); printf "  FAILED sign-in begin=%s end=%s -> %s: %s\n", $1, $2, k, substr($0, index($0,$4), 120) }' $LOGF
+  echo "$name: sign-ins=$T; failed: before the switch window=$B, in flight at the switch=$BF, inside the new flow=$A, in flight at the switch-back=$X, after it was removed=$D"
   awk -v sw="$TSW" '$3=="fail" && $1<sw && $2>=sw' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -2 | sed 's/^/  in flight at the switch: /'
   awk '$3=="fail"' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -3
   CASE_B=$B; CASE_A=$A; CASE_D=$D; CASE_X=$X; CASE_BF=$BF
