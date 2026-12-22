@@ -37,6 +37,9 @@ keeps them.
 {{- if $kogRD.clientflowbinding.enabled }}
 {{- $delegated = append $delegated (dict "key" "clientflowbinding" "kind" $kogRD.clientflowbinding.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}
+{{- if $kogRD.realmflowbinding.enabled }}
+{{- $delegated = append $delegated (dict "key" "realmflowbinding" "kind" $kogRD.realmflowbinding.kind "actions" (list "observe" "apply" "delete")) }}
+{{- end }}
 {{- if $kogRD.userrealmrolemapping.enabled }}
 {{- $delegated = append $delegated (dict "key" "userrealmrolemapping" "kind" $kogRD.userrealmrolemapping.kind "actions" (list "observe" "apply" "delete")) }}
 {{- end }}

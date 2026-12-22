@@ -1,0 +1,198 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.realmflowbinding.enabled }}
+{{- /*
+Snowplow RESTActions backing the KeycloakRealmFlowBinding RestDefinition (observeApiRef / createApiRef + updateApiRef /
+deleteApiRef - see rd-realmflowbinding.yaml).
+
+ONE authentication flow, named by alias, bound to ONE realm as its `type` flow: browser -> browserFlow, directGrant ->
+directGrantFlow, resetCredentials -> resetCredentialsFlow. Keycloak returns the realm's flows by ALIAS and takes them by
+alias, so no id is resolved; the flow list is read only to tell "the flow does not exist yet" from "not applied yet".
+
+WRITER MODEL. The write is PUT /admin/realms/{realm} with a body of ONLY {<field>: <alias>}. Keycloak's realm update applies
+a representation field by field: a field absent from the body is left alone. So no read-modify-write of the realm is
+needed (none that could race a KeycloakRealm update) and nothing else of the realm is sent. Keycloak cannot unbind a realm
+flow (an empty or unknown alias is refused), so the delete REBINDS the field to the built-in flow of that type.
+
+Request context (extras): the identifiers realm, type, flowAlias, and for create/update the whole `spec`.
+
+FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so
+a stage failure alone never fails an observe or a delete. A FILTER that raises does: every stage records its failure
+(continueOnError + errorKey) and the filters raise on any failure that is not a 404, so an unknown never reads as
+"absent". A 404 on the realm means the realm is not there (yet): the observe composes bound:false with a reason that names
+it, and the apply writes nothing and raises the same message, which the CR's conditions show; the binding converges by
+itself once the realm and the flow exist. The delete never raises for a missing realm.
+*/}}
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-realmflowbinding-observe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    - name: rlm
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+      continueOnError: true
+      errorKey: realmError
+    - name: flows
+      dependsOn:
+        name: rlm
+        iterator: '[{realm: .realm}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
+      continueOnError: true
+      errorKey: flowsError
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    def field: {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type];
+    if hard(.realmError) or hard(.flowsError)
+    then error("Keycloak lookup failed: the binding's state is unknown") else . end
+    | .realm as $realm
+    | .type as $t
+    | .flowAlias as $fa
+    | field as $field
+    | {realm: $realm, type: $t, flowAlias: $fa} as $ids
+    | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
+    | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
+    | (($r[$field]) // "") as $cur
+    | {bound: (($r != null) and ($f != null) and ($cur == $fa)),
+       flowId: ($f.id // ""),
+       currentFlow: $cur,
+       reason: (if $r == null then "realm \($realm) not found"
+                elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
+                elif $cur != $fa then "binding of the \($t) flow to \($fa) not applied yet"
+                else "" end)}
+    | . + $ids
+---
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-realmflowbinding-apply
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # EVERY stage before the write tolerates failure (continueOnError + errorKey), so the outcome is always decided by the
+    # FILTER below, which raises a message for anything but "realm and flow resolved and written": a realm or flow that
+    # does not exist yet (Keycloak answers 404 for both) and a lookup that failed in any other way. The write is gated by
+    # the bind iterator, which emits nothing unless both resolved, so a failed lookup can never reach the PUT. The call is
+    # always an UPDATE (the observe never reports not-found), whose error is simply retried.
+    - name: rlm
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+      continueOnError: true
+      errorKey: realmError
+    - name: flows
+      dependsOn:
+        name: rlm
+        iterator: '[{realm: .realm}]'
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
+      continueOnError: true
+      errorKey: flowsError
+    - name: bind
+      dependsOn:
+        name: flows
+        iterator: >-
+          .flowAlias as $fa
+          | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
+          | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
+          | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
+          | if ($r == null) or ($f == null) then []
+            else [{realm: .realm, body: {($field): $fa}}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm }'
+      payload: '${ .body }'
+  # The observe composes bound:false for a missing realm or flow, so the controller invokes this as an UPDATE; raising here
+  # puts the cause in the CR's conditions with the controller's normal retry backoff. Nothing was written: the bind stage
+  # emits nothing when either is missing. (The delete path never goes through here, so a binding whose realm or flow is gone
+  # can still be deleted.)
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    .flowAlias as $fa
+    | .realm as $realm
+    | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
+    | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
+    | if hard(.realmError) or hard(.flowsError)
+      then error("Keycloak lookup failed: nothing was written, the binding is retried")
+      elif $r == null then error("realm \($realm) not found")
+      elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
+      else {} end
+---
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {{ .Release.Name }}-realmflowbinding-delete
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  api:
+    # Bind the realm's field back to the BUILT-IN flow of that type (a realm flow cannot be unbound), so the flow this
+    # binding named can be deleted afterwards. Only when the realm still holds THIS binding's flow: a different flow
+    # (set by hand, or by another writer) is not this binding's to change. An already-gone realm resolves to nothing and the
+    # delete is a no-op.
+    - name: rlm
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+      continueOnError: true
+      errorKey: realmError
+    - name: rebind
+      dependsOn:
+        name: rlm
+        iterator: >-
+          .flowAlias as $fa
+          | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
+          | {browser: "browser", directGrant: "direct grant", resetCredentials: "reset credentials"}[.type] as $builtin
+          | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
+          | if ($r == null) or (($r[$field] // "") != $fa) then []
+            else [{realm: .realm, body: {($field): $builtin}}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm }'
+      payload: '${ .body }'
+      continueOnError: true
+      errorKey: rebindError
+    - name: verify
+      dependsOn:
+        name: rebind
+        iterator: >-
+          .realm as $realm | [{realm: $realm}]
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm }'
+      continueOnError: true
+      errorKey: verifyError
+  filter: |-
+    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
+    | .flowAlias as $fa
+    | if hard(.realmError) or hard(.verifyError)
+      then error("Keycloak call failed: the binding is not confirmed released")
+      elif ((.verify | type) == "object") and ((.verify[$field] // "") == $fa)
+      then error("the realm's \(.type) flow is still \($fa)")
+      else {} end
+{{- end }}
