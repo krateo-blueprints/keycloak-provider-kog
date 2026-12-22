@@ -11,6 +11,41 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
+
+**Why.** The execution kind adopts the steps of a realm's built-in flows (for example `reset-credential-email` of "reset credentials") and sets an
+authenticator config on them. Drift detection of that config was presence-only: once a config was attached, changing a value in `spec.config` (say
+`force-login` `"true"` to `"false"`) changed nothing, because the requirement was unchanged and so no update ran; a change made in Keycloak behind the
+controller's back was never repaired either. Writing a setting back to Keycloak's original value was therefore impossible. Also, the update
+stage that PUTs a config used `/admin/realms/{realm}/authenticator-config/{id}`, which Keycloak does not serve (its path is `/authentication/config/{id}`);
+the failure was swallowed by `continueOnError`, so the PUT never took effect.
+
+**What.** The observe RESTAction reads the attached config (`GET /authentication/config/{id}`, only when the matched execution has one) and composes its
+values into a new status field `configValues`; `upToDateExpr` adds: every key declared in `spec.config` equals the live value. Only declared keys are compared.
+The config PUT now addresses `/authentication/config/{id}`.
+
+**Secrets.** `status.configValues` never holds a secret value. The observe also reads Keycloak's description of the step's settings
+(`GET /authentication/config-description/{providerId}`); a setting flagged `secret`, or of type Password or Secret, is left out of `configValues`, its name is
+listed in the new status field `configNotCompared`, and it is not compared. A setting the description does not know (for example `default.reference.*`) is
+compared as before. When the description cannot be read, no value is reported and none is compared (`configNotCompared` is `["*"]`), so a failed lookup never
+puts a secret in the status. Consequence: a change of a secret's value alone in `spec.config` is not seen as drift; it is sent with the next update, which any
+change of a compared value (or the requirement) triggers, because the update sends every declared key.
+
+**Unknown is not drift.** An execution that has a config id but whose config could not be read (the read answered 403 or 503, or nothing) reports no value and
+compares nothing (`configNotCompared` is `["*"]`, `configValues` is `{}`), so a failing read never causes an update at every pass. A config that was read and
+is really empty, with a declared key, is drift. An empty declared value and a key Keycloak does not hold (missing or null) count as equal, so an empty value does
+not flap.
+
+**What existing installations notice.** Before this version only a missing config was noticed. From now on a value changed by hand in Keycloak for a key the CR
+declares is put back at the next resync, and the update sends the declared keys as a whole, so a key somebody added by hand to that config goes away with it
+(the real-Keycloak rows c and f of `tests/execution-config` show this). Only objects whose declared config differs from what Keycloak holds are written again, once.
+The config PUT used `/admin/realms/{realm}/authenticator-config/{id}`, a path Keycloak's admin API does not have (its config path is
+`/authentication/config/{id}`); the failure was hidden by `continueOnError`, so a changed value in `spec.config` did not reach Keycloak before this version.
+
+**Upgrading.** No new spec field. A CR that declares no `config` is unaffected. A CR whose declared config already matches Keycloak's is unchanged; one that
+differs (never applied before) is now updated once. oasgen-provider regenerates the CRD for the new status field; the delegation-wiring tests
+(`tests/delegation/run.py`) cover the composed status and the predicate, and `tests/execution-config/run.sh` proves it on a real Keycloak (workflow
+`execution-config`): adopt, a value-only change, repair of a change behind the controller's back, no flapping, requirement, orphan deletion, and a step with a secret setting (the registration form's reCAPTCHA step): no secret value in `.status`, no flapping, a compared change applied.
 ## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
 
 **Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist
