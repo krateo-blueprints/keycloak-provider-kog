@@ -443,10 +443,10 @@ step "K. a flow that is bound only when it is COMPLETE: sign-ins run in a loop w
 GR=rfbgate; GPW=$(gen)
 R POST "" "" -d "{\"realm\":\"$GR\",\"enabled\":true}" -o /dev/null
 R POST $GR /clients -d '{"clientId":"lg","publicClient":true,"directAccessGrantsEnabled":true,"standardFlowEnabled":false}' -o /dev/null
-jq -n --arg p "$GPW" '{username:"u1",enabled:true,email:"u1@example.test",firstName:"U",lastName:"One",credentials:[{type:"password",value:$p,temporary:false}]}' > $WK/u1.json
+jq -n --arg p "$GPW" '{username:"signin-user",enabled:true,email:"signin@example.test",firstName:"U",lastName:"One",credentials:[{type:"password",value:$p,temporary:false}]}' > $WK/u1.json
 echo "created user u1: HTTP $(R POST $GR /users -d @$WK/u1.json -o $WK/u1.out -w '%{http_code}') $(jq -c '{errorMessage,error}' $WK/u1.out 2>/dev/null)"
-login() { curl -s -o /dev/null -w '%{http_code}' -X POST "$LOCAL/realms/$GR/protocol/openid-connect/token" -d grant_type=password -d client_id=lg -d username=u1 --data-urlencode "password=$GPW"; }
-[ "$(login)" = 200 ] && pass "a sign-in works on the built-in direct-grant flow" || { fail "baseline sign-in: $(login)"; curl -s -X POST "$LOCAL/realms/$GR/protocol/openid-connect/token" -d grant_type=password -d client_id=lg -d username=u1 --data-urlencode "password=$GPW" | jq -c '{error,error_description}'; R GET $GR /users | jq -c '[.[]|{username,enabled,requiredActions,emailVerified}]'; }
+login() { curl -s -o /dev/null -w '%{http_code}' -X POST "$LOCAL/realms/$GR/protocol/openid-connect/token" -d grant_type=password -d client_id=lg -d username=signin-user --data-urlencode "password=$GPW"; }
+[ "$(login)" = 200 ] && pass "a sign-in works on the built-in direct-grant flow" || { fail "baseline sign-in: $(login)"; curl -s -X POST "$LOCAL/realms/$GR/protocol/openid-connect/token" -d grant_type=password -d client_id=lg -d username=signin-user --data-urlencode "password=$GPW" | jq -c '{error,error_description}'; R GET $GR /users | jq -c '[.[]|{username,enabled,requiredActions,emailVerified}]'; }
 LOGF=$WK/logins.txt; SAMF=$WK/samples.txt
 loginloop() { while :; do echo "$(date +%s.%N) $(login)"; sleep 0.2; done; }
 sampler() { # sampler ALIAS: "time boundFlow nonDisabledSteps"
