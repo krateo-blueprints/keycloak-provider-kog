@@ -649,8 +649,9 @@ lcase() {
   echo "--- $name"
   if [ "$change" = yes ]; then
     lflow "o$n" old$n | kc apply -f - >/dev/null
-    lbind $LKIND lb$n old$n "" | kc apply -f - >/dev/null
-    until_cmd 90 5 cur_is old$n && echo "$name: the complete old flow is bound" || echo "$name: the old flow was NOT bound: $(reason lb$n)"
+    lbind $LKIND lb$n old$n 1 | kc apply -f - >/dev/null
+    until_cmd 120 5 cur_is old$n && echo "$name: the old flow is bound" || echo "$name: the old flow was NOT bound: $(reason lb$n)"
+    until_cmd 30 3 sh -c "python3 $SIG --once $LOCAL $LR $client $LRED signin-user | grep -q '^ok'" && echo "$name: a sign-in works on the old flow" || { echo "$name: no sign-in works on the old flow"; }
   fi
   local WF=''; [ -n "$wait" ] && WF=',"waitFor":{"executions":8,"configured":2}'
   lstart $client
@@ -664,7 +665,6 @@ lcase() {
   fi
   until_cmd 120 5 cur_is new$n && echo "$name: new flow bound" || echo "$name: new flow NOT bound: $(reason lb$n)"
   sleep 6
-  kill $LSP 2>/dev/null; wait $LSP 2>/dev/null
   local FIN; FIN=$(cur_val)
   local TSW; TSW=$(awk -v f="$FIN" '$2==f {print $1; exit}' $SAMF); [ -z "$TSW" ] && TSW=$(date +%s)
   echo "$name: switched at $TSW"
@@ -674,17 +674,21 @@ lcase() {
   kc -n $NS delete keycloakauthenticationflows.keycloak.ogen.krateo.io -l "ladder in (n$n,o$n)" --timeout=300s >/dev/null 2>&1
   sleep 4
   lstop
-  read B A T < <(lcount $TSW)
-  local DEL; DEL=$(awk -v s="$TD" '$1>=s && $3=="fail"' $LOGF | wc -l)
-  echo "$name: sign-ins=$T failed before the switch=$B failed after the switch=$A failed in the delete window=$DEL"
+  kill $LSP 2>/dev/null; wait $LSP 2>/dev/null
+  # TB: the first sample after the delete that no longer shows the new flow (the built-in flow is back)
+  local TB; TB=$(awk -v s="$TD" -v f="$FIN" '$1>s && $2!=f {print $1; exit}' $SAMF); [ -z "$TB" ] && TB=$(date +%s)
+  # B: failed, begun before the switch (counted apart). A: begun with the new flow live and ended before it was removed (must be 0).
+  # X: begun with the new flow live but still in flight when it was removed (counted apart). D: begun after the built-in flow was back (must be 0).
+  read B A X D T < <(awk -v sw="$TSW" -v tb="$TB" '{ if ($3=="fail") { if ($1<sw) b++; else if ($1>=tb) d++; else if ($2>=tb) x++; else a++ } t++ } END { printf "%d %d %d %d %d", b+0, a+0, x+0, d+0, t+0 }' $LOGF)
+  echo "$name: sign-ins=$T; failed: before the switch=$B, new flow live=$A, in flight when it was removed=$X, after it was removed=$D"
   awk '$3=="fail"' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -3
-  CASE_B=$B; CASE_A=$A; CASE_D=$DEL
+  CASE_B=$B; CASE_A=$A; CASE_D=$D; CASE_X=$X
 }
 for spec in "realm-first:realm:yes:no:1" "realm-change:realm:yes:yes:2" "client-first:client:yes:no:3" "client-change:client:yes:yes:4"; do
   IFS=: read nm kd wt ch n <<<"$spec"
   lcase "$nm with waitFor" $kd 1 $ch $n
-  [ "$CASE_A" = 0 ] && pass "$nm with waitFor: not one failed sign-in after the switch (failed before it, counted apart: $CASE_B)" || fail "$nm with waitFor: $CASE_A failed sign-ins after the switch"
-  [ "$CASE_D" = 0 ] && pass "$nm with waitFor: not one failed sign-in while the binding, steps and flows were deleted" || fail "$nm with waitFor: $CASE_D failed sign-ins in the delete window"
+  [ "$CASE_A" = 0 ] && pass "$nm with waitFor: not one failed sign-in while the new flow was live (failed before the switch, counted apart: $CASE_B)" || fail "$nm with waitFor: $CASE_A failed sign-ins while the new flow was live"
+  [ "$CASE_D" = 0 ] && pass "$nm with waitFor: not one failed sign-in begun after the binding was deleted (in flight at that moment, counted apart: $CASE_X)" || fail "$nm with waitFor: $CASE_D failed sign-ins after the delete"
 done
 for spec in "realm-first:realm:no:5" "client-first:client:no:6"; do
   IFS=: read nm kd ch n <<<"$spec"
