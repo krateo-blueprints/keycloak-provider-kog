@@ -200,12 +200,18 @@ def check_status_fields(docs):
                 errors.append(f"{name}: observeApiRef {ref.get('name')!r} is not a rendered RESTAction")
                 continue
             composed = ra["spec"].get("filter") or ""
+            # A field may also be composed by the create/update RESTAction: rest-dynamic-controller projects THEIR result into the
+            # status too (a field only a write can know, e.g. what this object bound itself).
+            for wref in (res.get("createApiRef") or {}, res.get("updateApiRef") or {}):
+                wra = next((x for x in docs if x.get("kind") == "RESTAction" and x["metadata"]["name"] == wref.get("name")), None)
+                if wra is not None:
+                    composed += "\n" + (wra["spec"].get("filter") or "")
             for field in fields:
                 checked += 1
                 if field not in types:
                     errors.append(f"{name}: additionalStatusFields {field!r} is not in observeApiRef.statusSchema, so it would be typed string")
                 elif not re.search(r"\b" + re.escape(field) + r"\s*:", composed):
-                    errors.append(f"{name}: additionalStatusFields {field!r} is not composed by the RESTAction {ref['name']}, so it would silently stay empty")
+                    errors.append(f"{name}: additionalStatusFields {field!r} is not composed by the RESTAction {ref['name']} (nor by its create/update RESTAction), so it would silently stay empty")
             continue
         schema, err = response_schema(oas, verb["method"], verb["path"])
         if err:
