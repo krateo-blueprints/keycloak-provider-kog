@@ -39,8 +39,8 @@ removes the flow, and **any update that does not name the flow removes one set b
 
 ## 2026-12-22 — unreleased: `KeycloakRealm.editUsernameAllowed`
 
-**Why.** Usernames must not change hands: a person who may edit their own username can take one that belonged to someone else. A realm
-could not declare the setting, so a change made in the console stayed.
+**Why.** A username names one person in the records of every connected system, so an installation may want it fixed. A realm could not declare
+the setting, so a change made in the console stayed.
 
 **What.** `spec.editUsernameAllowed` (boolean) is added next to `accountTheme`, one property in `assets/realm.yaml`, handled like `loginTheme`:
 create, update and the drift comparison take it from the request schema, so there is no RestDefinition change and no new status field. A CR that
