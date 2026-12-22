@@ -555,38 +555,38 @@ if [ -z "${SKIPL:-}" ]; then
 LOGF=$WK/signins.txt; SAMF=$WK/lsamples.txt; LSTOP=$WK/lstop
 RB() { rget $LR | jq -r '.browserFlow'; }
 CB() { R GET $LR "/clients?clientId=cweb" | jq -r '.[0].authenticationFlowBindingOverrides.browser // ""'; }
-lflow() { # lflow SUFFIX ALIAS: a browser flow with its one step (the username and password form)
-cat <<YAML
+lx() { # lx SFX NAME FLOWALIAS EXTRA-LINES...: one execution CR of the ladder (EXTRA-LINES are already indented spec lines)
+  local sfx=$1 name=$2 fa=$3; shift 3
+  printf '%s\n' '---' 'apiVersion: keycloak.ogen.krateo.io/v1' 'kind: KeycloakAuthenticationExecution' 'metadata:' "  name: lx$sfx-$name" "  namespace: $NS" '  labels:' "    ladder: $sfx" 'spec:' '  configurationRef:' '    name: keycloak-admin' "    namespace: $NS" "  realm: $LR" "  flowAlias: $fa" "$@"
+}
+lflow() { # lflow SFX ALIAS: a realistic browser flow: cookie, forms sub-flow, level 1 (condition with config + password), level 2 (condition with config + code)
+  local sfx=$1 a=$2
+  cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakAuthenticationFlow
 metadata:
-  name: lf$1
+  name: lf$sfx
   namespace: $NS
+  labels:
+    ladder: $sfx
 spec:
   configurationRef:
     name: keycloak-admin
     namespace: $NS
   realm: $LR
-  alias: $2
+  alias: $a
   providerId: basic-flow
   topLevel: true
   builtIn: false
----
-apiVersion: keycloak.ogen.krateo.io/v1
-kind: KeycloakAuthenticationExecution
-metadata:
-  name: lx$1
-  namespace: $NS
-spec:
-  configurationRef:
-    name: keycloak-admin
-    namespace: $NS
-  realm: $LR
-  flowAlias: $2
-  provider: auth-username-password-form
-  requirement: REQUIRED
-  priority: 10
 YAML
+  lx $sfx cookie $a '  provider: auth-cookie' '  requirement: ALTERNATIVE' '  priority: 10'
+  lx $sfx forms $a '  subFlow: true' "  alias: forms-$sfx" '  requirement: ALTERNATIVE' '  priority: 20'
+  lx $sfx l1 forms-$sfx '  subFlow: true' "  alias: l1-$sfx" '  requirement: CONDITIONAL' '  priority: 10'
+  lx $sfx c1 l1-$sfx '  provider: conditional-level-of-authentication' '  requirement: REQUIRED' '  priority: 10' "  configAlias: c1-$sfx" '  config:' '    loa-condition-level: "1"' '    loa-max-age: "36000"'
+  lx $sfx pw l1-$sfx '  provider: auth-username-password-form' '  requirement: REQUIRED' '  priority: 20'
+  lx $sfx l2 forms-$sfx '  subFlow: true' "  alias: l2-$sfx" '  requirement: CONDITIONAL' '  priority: 20'
+  lx $sfx c2 l2-$sfx '  provider: conditional-level-of-authentication' '  requirement: REQUIRED' '  priority: 10' "  configAlias: c2-$sfx" '  config:' '    loa-condition-level: "2"' '    loa-max-age: "0"'
+  lx $sfx otp l2-$sfx '  provider: auth-otp-form' '  requirement: REQUIRED' '  priority: 20'
 }
 lbind() { # lbind KIND NAME ALIAS WAIT(1 or empty)
 if [ "$1" = realm ]; then
@@ -604,7 +604,8 @@ spec:
   type: browser
   flowAlias: $3
 ${4:+  waitFor:
-    executions: 1}
+    executions: 8
+    configured: 2}
 YAML
 else
 cat <<YAML
@@ -622,7 +623,8 @@ spec:
   type: browser
   flowAlias: $3
 ${4:+  waitFor:
-    executions: 1}
+    executions: 8
+    configured: 2}
 YAML
 fi
 }
@@ -650,7 +652,7 @@ lcase() {
     lbind $LKIND lb$n old$n "" | kc apply -f - >/dev/null
     until_cmd 90 5 cur_is old$n && echo "$name: the complete old flow is bound" || echo "$name: the old flow was NOT bound: $(reason lb$n)"
   fi
-  local WF=''; [ -n "$wait" ] && WF=',"waitFor":{"executions":1}'
+  local WF=''; [ -n "$wait" ] && WF=',"waitFor":{"executions":8,"configured":2}'
   lstart $client
   : > $SAMF; lsamp $LKIND >> $SAMF & LSP=$!
   sleep 2
@@ -668,8 +670,8 @@ lcase() {
   echo "$name: switched at $TSW"
   local TD; TD=$(date +%s.%N)
   kc -n $NS delete $KDB lb$n --timeout=300s >/dev/null
-  kc -n $NS delete keycloakauthenticationexecutions.keycloak.ogen.krateo.io lxn$n lxo$n --ignore-not-found --timeout=300s >/dev/null 2>&1
-  kc -n $NS delete keycloakauthenticationflows.keycloak.ogen.krateo.io lfn$n lfo$n --ignore-not-found --timeout=300s >/dev/null 2>&1
+  kc -n $NS delete keycloakauthenticationexecutions.keycloak.ogen.krateo.io -l "ladder in (n$n,o$n)" --timeout=300s >/dev/null 2>&1
+  kc -n $NS delete keycloakauthenticationflows.keycloak.ogen.krateo.io -l "ladder in (n$n,o$n)" --timeout=300s >/dev/null 2>&1
   sleep 4
   lstop
   read B A T < <(lcount $TSW)
