@@ -67,6 +67,24 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/config/" + .configId }'
       continueOnError: true
       errorKey: attachedError
+    # Keycloak's own description of the step's settings (GET .../authentication/config-description/{providerId}): which of them
+    # are secrets (a property flagged `secret`, or of type Password or Secret). Those values never reach the status (see the
+    # filter). Only an execution with an attached config is asked; a sub-flow has no provider and no config.
+    - name: description
+      dependsOn:
+        name: attached
+        iterator: >-
+          (.subFlow // false) as $sub
+          | (.provider // "") as $prov
+          | if $sub or ($prov == "") or (((.attached // null) | if type == "array" then (.[0] // null) else . end) == null)
+            then []
+            else [{realm: .realm, providerId: $prov}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/config-description/" + (.providerId|@uri) }'
+      continueOnError: true
+      errorKey: descriptionError
   filter: |-
     (.subFlow // false) as $sub
     | (.alias // "") as $alias
@@ -76,6 +94,13 @@ spec:
        | map(select(((.level // 0) == 0)
              and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
                   else (.providerId == $prov) end)))) as $m
+    # the live config values, and the names of the settings that are secrets: "*" stands for "the description could not be read, so no
+    # value is reported and none is compared" (fail closed: a secret is never put in the status because a lookup failed)
+    | ((((.attached // null) | if type == "array" then (.[0] // {}) else (. // {}) end).config // {})) as $live
+    | ((.description // null) | if type == "array" then (.[0] // null) else . end) as $d
+    | (if ($live | length) == 0 then []
+       elif $d == null then ["*"]
+       else (($d.properties // []) | map(select((.secret // false) == true or (((.type // "") | ascii_downcase) | IN("password", "secret"))) | .name)) end) as $secret
     | if ($m | length) == 0 then {found: false}
       else {found: true,
             id: $m[0].id,
@@ -84,7 +109,8 @@ spec:
             level: ($m[0].level // 0),
             priority: ($m[0].priority // -1),
             configured: (($m[0].authenticationConfig // null) != null),
-            configValues: ((((.attached // null) | if type == "array" then (.[0] // {}) else (. // {}) end).config // {}))}
+            configValues: (if ($secret | index("*")) != null then {} else ($live | with_entries(select(($secret | index(.key)) == null))) end),
+            configNotCompared: $secret}
       end
     | . + $ids
 ---

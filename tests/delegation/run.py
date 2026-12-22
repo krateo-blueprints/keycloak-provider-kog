@@ -131,11 +131,13 @@ def exec_ids(spec):
             "alias": spec.get("alias", ""), "subFlow": spec.get("subFlow", False)}
 
 
-def observe(spec, listing, attached=None):
+def observe(spec, listing, attached=None, description=None):
     d = extras(spec, include_spec=False)
     d["executions"] = listing              # 404-tolerant list stage output
     if attached is not None:
         d["attached"] = attached           # the `attached` stage's output: one GET .../authentication/config/{id} per iterator item
+    if description is not None:
+        d["description"] = description     # the `description` stage's output: GET .../authentication/config-description/{providerId}
     return jq(OBSERVE_FILTER, d)
 
 
@@ -229,8 +231,10 @@ check("upToDate=false when config declared but not attached ",
 # the VALUES of the attached config: a declared key whose value differs from what Keycloak holds is drift, an equal one is not,
 # and a key Keycloak holds that the CR does not declare is not compared
 CFG = {"id": "cfg-loa2", "alias": "loa2-condition", "config": {"loa-condition-level": "2", "loa-max-age": "0", "extra": "kept"}}
+DESC = {"name": "Condition - Level of Authentication", "providerId": "conditional-level-of-authentication",
+        "properties": [{"name": "loa-condition-level", "type": "String"}, {"name": "loa-max-age", "type": "String"}]}
 for shape, attached in (("one object", CFG), ("a list of one", [CFG])):
-    s = observe(LOA2COND, LOA2_LISTING, attached)
+    s = observe(LOA2COND, LOA2_LISTING, attached, DESC)
     check(f"observe composes the attached config's values ({shape})", s.get("configValues") == CFG["config"], s)
     check(f"upToDate=true when every declared config value equals Keycloak's, an undeclared live key ignored ({shape})", up_to_date(LOA2COND, s) is True, s)
     check(f"upToDate=false when a declared config value differs ({shape})",
@@ -241,6 +245,49 @@ s = observe(LOA2COND, LOA2_LISTING, [])
 check("an empty `attached` result composes configValues {} (a failed GET never raises)", s.get("configValues") == {} and s.get("configured") is True, s)
 check("upToDate=false when the config is attached but its values could not be read and values are declared", up_to_date(LOA2COND, s) is False)
 check("upToDate=true with no config declared, whatever Keycloak holds", up_to_date(COOKIE, observe(COOKIE, LISTING, CFG)) is True)
+
+# SECRET settings: Keycloak's description of the step says which settings are secrets (a property flagged secret, or of type
+# Password or Secret). Their values never reach the status; the names do, as configNotCompared; they are not compared. A setting the
+# description does not know is compared. When the description cannot be read at all, nothing is reported and nothing is compared.
+SECRET_CFG = {"id": "cfg-s", "alias": "loa2-condition",
+              "config": {"loa-condition-level": "2", "loa-max-age": "0", "api-key": "VALUE-A", "token": "VALUE-B", "flagged": "VALUE-C",
+                         "default.reference.value": "ref"}}
+SECRET_DESC = {"properties": [{"name": "loa-condition-level", "type": "String"}, {"name": "loa-max-age", "type": "String"},
+                              {"name": "api-key", "type": "Password"}, {"name": "token", "type": "secret"},
+                              {"name": "flagged", "type": "String", "secret": True}]}
+SECRET_SPEC = dict(LOA2COND, config={"loa-condition-level": "2", "loa-max-age": "0", "api-key": "VALUE-A", "default.reference.value": "ref"})
+for shape, d in (("one object", SECRET_DESC), ("a list of one", [SECRET_DESC])):
+    s = observe(LOA2COND, LOA2_LISTING, SECRET_CFG, d)
+    check(f"secret settings are not in the status, whatever the property's type or flag ({shape})",
+          sorted(s["configValues"]) == ["default.reference.value", "loa-condition-level", "loa-max-age"], s)
+    check(f"no secret VALUE appears anywhere in the composed status ({shape})", not any(v in json.dumps(s) for v in ("VALUE-A", "VALUE-B", "VALUE-C")), s)
+    check(f"configNotCompared names the secret settings ({shape})", sorted(s["configNotCompared"]) == ["api-key", "flagged", "token"], s)
+    check(f"upToDate=true: a declared secret is not compared, the other declared values are ({shape})", up_to_date(SECRET_SPEC, s) is True, s)
+    check(f"upToDate=false when a setting the description does not know differs ({shape})",
+          up_to_date(dict(SECRET_SPEC, config=dict(SECRET_SPEC["config"], **{"default.reference.value": "other"})), s) is False)
+    check(f"upToDate=false when a non-secret declared value differs although a secret is declared ({shape})",
+          up_to_date(dict(SECRET_SPEC, config=dict(SECRET_SPEC["config"], **{"loa-max-age": "5"})), s) is False)
+s = observe(LOA2COND, LOA2_LISTING, SECRET_CFG, [])
+check("description unreadable: no value reaches the status and every setting is not compared",
+      s["configValues"] == {} and s["configNotCompared"] == ["*"] and not any(v in json.dumps(s) for v in ("VALUE-A", "VALUE-B", "VALUE-C", "ref")), s)
+check("description unreadable: upToDate does not claim a drift it cannot see", up_to_date(SECRET_SPEC, s) is True, s)
+s = observe(LOA2COND, LOA2_LISTING, CFG, DESC)
+check("no secret setting: configNotCompared is empty", s["configNotCompared"] == [], s)
+
+# the `description` stage: ONE GET, only when the matched execution has an attached config that was read
+dit = OBSERVE_STAGES["description"]["dependsOn"]["iterator"]
+def description_items(spec, listing, attached):
+    d = extras(spec, include_spec=False)
+    d["executions"] = listing
+    if attached is not None:
+        d["attached"] = attached
+    return jq(dit, d)
+check("description stage: one item {realm, providerId} when a config is attached and was read",
+      description_items(LOA2COND, LOA2_LISTING, CFG) == [{"realm": "mfa-demo", "providerId": "conditional-level-of-authentication"}])
+check("description stage: nothing when no config could be read (a failed GET)", description_items(LOA2COND, LOA2_LISTING, None) == [])
+check("description stage: nothing for a sub-flow", description_items(FORMS, LOA2_LISTING, CFG) == [])
+check("the description GET addresses /authentication/config-description/{providerId}",
+      "/authentication/config-description/" in OBSERVE_STAGES["description"]["path"])
 
 # the `attached` stage: ONE GET, only for the matched execution, only when a config is attached
 it = OBSERVE_STAGES["attached"]["dependsOn"]["iterator"]

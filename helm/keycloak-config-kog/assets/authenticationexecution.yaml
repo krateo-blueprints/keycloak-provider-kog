@@ -139,7 +139,16 @@ components:
           additionalProperties:
             type: string
           description: Synthetic (observe RESTAction) - the values of the attached
-            authenticator config (empty when none is attached).
+            authenticator config (empty when none is attached), without the settings that
+            Keycloak describes as secret.
+        configNotCompared:
+          type: array
+          items:
+            type: string
+          description: Synthetic (observe RESTAction) - the names of the settings whose
+            values are not read and not compared because Keycloak describes them as secret
+            (GET .../authentication/config-description/{providerId}); "*" when that
+            description could not be read, which stands for every setting.
     AuthenticationExecutionRepresentation:
       type: object
       description: Single-execution representation (GET by server id). Used only by the
@@ -198,6 +207,12 @@ components:
             type: string
           description: Synthetic typing entry - the values of the attached authenticator
             config, composed by the observe RESTAction (GET .../authentication/config/{id}).
+        configNotCompared:
+          type: array
+          items:
+            type: string
+          description: Synthetic typing entry - the names of the secret settings, composed
+            by the observe RESTAction.
 paths:
   /admin/realms/{realm}/authentication/flows/{flowAlias}/executions/execution:
     post:

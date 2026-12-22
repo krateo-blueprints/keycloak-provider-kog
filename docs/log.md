@@ -24,10 +24,17 @@ the failure was swallowed by `continueOnError`, so the PUT never took effect.
 values into a new status field `configValues`; `upToDateExpr` adds: every key declared in `spec.config` equals the live value. Only declared keys are compared.
 The config PUT now addresses `/authentication/config/{id}`.
 
+**Secrets.** `status.configValues` never holds a secret value. The observe also reads Keycloak's description of the step's settings
+(`GET /authentication/config-description/{providerId}`); a setting flagged `secret`, or of type Password or Secret, is left out of `configValues`, its name is
+listed in the new status field `configNotCompared`, and it is not compared. A setting the description does not know (for example `default.reference.*`) is
+compared as before. When the description cannot be read, no value is reported and none is compared (`configNotCompared` is `["*"]`), so a failed lookup never
+puts a secret in the status. Consequence: a change of a secret's value alone in `spec.config` is not seen as drift; it is sent with the next update, which any
+change of a compared value (or the requirement) triggers, because the update sends every declared key.
+
 **Upgrading.** No new spec field. A CR that declares no `config` is unaffected. A CR whose declared config already matches Keycloak's is unchanged; one that
 differs (never applied before) is now updated once. oasgen-provider regenerates the CRD for the new status field; the delegation-wiring tests
 (`tests/delegation/run.py`) cover the composed status and the predicate, and `tests/execution-config/run.sh` proves it on a real Keycloak (workflow
-`execution-config`): adopt, a value-only change, repair of a change behind the controller's back, no flapping, requirement, orphan deletion.
+`execution-config`): adopt, a value-only change, repair of a change behind the controller's back, no flapping, requirement, orphan deletion, and a step with a secret setting (the registration form's reCAPTCHA step): no secret value in `.status`, no flapping, a compared change applied.
 ## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
 
 **Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist

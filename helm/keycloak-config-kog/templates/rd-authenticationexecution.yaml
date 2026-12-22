@@ -37,6 +37,7 @@ spec:
       - found
       - configured
       - configValues
+      - configNotCompared
     # The get verb's {executionId} path param is server-generated - resolved from
     # status.id via requestFieldMapping, never part of the spec.
     excludedSpecFields:
@@ -58,8 +59,9 @@ spec:
           - inPath: executionId
             inCustomResource: status.id
     # Observe: list the parent flow's executions, select this one (level 0 +
-    # provider / subflow alias), compose {found,id,requirement,index,level,priority,configured,configValues}
-    # (configValues: the values of the attached authenticator config, from GET .../authentication/config/{id}).
+    # provider / subflow alias), compose {found,id,requirement,index,level,priority,configured,configValues,configNotCompared}
+    # (configValues: the values of the attached authenticator config, from GET .../authentication/config/{id}, WITHOUT the settings Keycloak
+    # describes as secret (GET .../authentication/config-description/{providerId}); configNotCompared: the names of those settings).
     observeApiRef:
       name: {{ .Release.Name }}-authenticationexecution-observe
       namespace: {{ .Release.Namespace }}
@@ -70,14 +72,17 @@ spec:
       # Drift => update: requirement mismatch, priority mismatch (Keycloak's native
       # ordering weight, immutable post-create => the update RESTAction recreates), a
       # declared-but-missing authenticator config, or a declared config key whose value differs
-      # from what Keycloak holds. Only the DECLARED keys are compared: a key Keycloak holds that
+      # from what Keycloak holds. A secret setting (and every setting when Keycloak's description of the step cannot be read) is NOT compared:
+      # its value is never read into the status. Only the DECLARED keys are compared: a key Keycloak holds that
       # the CR does not declare is not drift (the update PUT, when it runs, sends the declared keys).
       upToDateExpr:
         inline: >-
           ((.status.requirement // "") == (.spec.requirement // "DISABLED"))
           and ((.spec.priority == null) or ((.status.priority // -1) == .spec.priority))
           and ((.spec.config == null) or (.status.configured // false))
-          and (((.status.configValues // {}) as $live | (.spec.config // {}) | to_entries | all(.value == $live[.key])))
+          and (((.status.configValues // {}) as $live | (.status.configNotCompared // []) as $skip
+                | (.spec.config // {}) | to_entries
+                | all(.value == $live[.key] or ($skip | index("*")) != null or ($skip | index(.key)) != null)))
     createApiRef:
       name: {{ .Release.Name }}-authenticationexecution-create
       namespace: {{ .Release.Namespace }}

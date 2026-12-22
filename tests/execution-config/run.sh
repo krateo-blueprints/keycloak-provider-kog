@@ -286,7 +286,7 @@ spec:
     name: keycloak-admin
     namespace: $NS
   realm: $REALM
-  flowAlias: reset credentials
+  flowAlias: ${FLOWALIAS:-reset credentials}
 YAML
   cat
 }
@@ -346,6 +346,39 @@ poll 60 sub_is CONDITIONAL && pass "e: Reset - Conditional OTP is CONDITIONAL ag
 step "f. orphan: deleting the CRs leaves the steps and the config in Keycloak"
 kc -n $NS delete $KD ex-email ex-otp --wait=true --timeout=180s >/dev/null 2>&1 && pass "f: both CRs deleted (finalizers released)" || fail "f: delete did not complete"
 [ "$(snap | jq -c '[.[] | {id, name}]')" = "$(echo "$BEFORE" | jq -c '[.[] | {id, name}]')" ] && force_is false && pass "f: every step of the flow is still there, with its config (orphan)" || fail "f: a step or the config is gone"
+
+step "g. secret: a step with a secret setting (the registration form's reCAPTCHA step) never shows the secret in the status, and is not compared"
+SFLOW='registration%20form'
+sapi() { api GET "/authentication/flows/$SFLOW/executions"; }
+scfg() { sapi | jq -r '[.[] | select(.providerId == "registration-recaptcha-action")][0].authenticationConfig // empty'; }
+sval() { local c; c=$(scfg); [ -n "$c" ] && api GET "/authentication/config/$c" | jq -r --arg k "$1" '.config[$k] // "unset"' || echo none; }
+captcha_cr() { # captcha_cr SITE-KEY SECRET
+  mkexec ex-captcha <<YAML
+  provider: registration-recaptcha-action
+  requirement: DISABLED
+  configAlias: ex-captcha-config
+  config:
+    site.key: "$1"
+    secret: "$2"
+YAML
+}
+FLOWALIAS="registration form" captcha_cr site-one example-secret-one | kc apply -f - >/dev/null
+site_is() { [ "$(sval site.key)" = "$1" ]; }
+poll 60 site_is site-one && pass "g: the step holds the declared site.key" || fail "g: site.key is $(sval site.key)"
+poll 60 ready_ex ex-captcha && pass "g: the CR is Ready" || fail "g: not Ready"
+ST=$(kc -n $NS get $KD ex-captcha -o json)
+[ "$(echo "$ST" | jq -r '.status.configValues["site.key"] // "unset"')" = site-one ] && pass "g: a setting that is not secret IS in status.configValues" || fail "g: site.key is not in status.configValues"
+[ "$(echo "$ST" | jq -c '.status.configValues | has("secret")')" = false ] && pass "g: the secret setting is NOT in status.configValues" || fail "g: status.configValues has the secret setting"
+[ "$(echo "$ST" | jq -c '.status.configNotCompared')" = '["secret"]' ] && pass "g: status.configNotCompared names it" || fail "g: configNotCompared is $(echo "$ST" | jq -c '.status.configNotCompared')"
+[ "$(echo "$ST" | jq '.status | tostring | contains("example-secret")')" = false ] && pass "g: no value of the secret appears anywhere in .status" || fail "g: the secret appears in .status"
+CAPID=$(scfg)
+sleep 90
+site_is site-one && [ "$(scfg)" = "$CAPID" ] && ready_ex ex-captcha && pass "g: after 90 s more nothing moved (a secret that is not compared does not flap)" || fail "g: the state moved"
+FLOWALIAS="registration form" captcha_cr site-two example-secret-two | kc apply -f - >/dev/null
+poll 60 site_is site-two && pass "g: a change of a setting that is compared (site.key) is applied" || fail "g: site.key stays $(sval site.key)"
+[ "$(scfg)" = "$CAPID" ] && pass "g: the config was updated in place" || fail "g: the config id changed"
+[ "$(kc -n $NS get $KD ex-captcha -o json | jq '.status | tostring | contains("example-secret")')" = false ] && pass "g: still no value of the secret in .status" || fail "g: the secret appears in .status"
+kc -n $NS delete $KD ex-captcha --wait=true --timeout=180s >/dev/null 2>&1 && pass "g: the CR is deleted" || fail "g: delete did not complete"
 
 echo; echo "SUMMARY fails=$FAILS keycloak=$KCVER oasgen=$OASGENV authn=$AUTHNV snowplow=$SNOWV keycloak-chart=$KCCHARTV"
 exit $FAILS
