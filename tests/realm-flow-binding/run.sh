@@ -575,19 +575,17 @@ kc -n $NS patch $KD mG --type merge -p '{"spec":{"flowAlias":"flow-dg"}}' >/dev/
 until_cmd 60 10 eval '[ "$(field $REALM browserFlow)" = flow-dg ]' && pass "the next reconcile completed the write (flow-dg)" || fail "browserFlow is '$(field $REALM browserFlow)'"
 until_cmd 30 5 eval '[ "$(claimann mG kog.krateo.io/bound)" = flow-dg ] && [ -z "$(claimann mG kog.krateo.io/next)" ]' && pass "the claim is confirmed again" || fail "claim bound '$(claimann mG kog.krateo.io/bound)' next '$(claimann mG kog.krateo.io/next)'"
 
-echo "--- M9 the claim is held by another LIVE binding (name and uid match an existing object): the binding writes nothing and says who holds it"
-bnd mX $REALM directGrant flow-dg | kc apply -f - >/dev/null
-sleep 5
-XUID=$(kc -n $NS get $KD mX -o jsonpath='{.metadata.uid}')
-kc -n $NS patch lease $CL --type merge -p '{"spec":{"holderIdentity":"'$XUID'"},"metadata":{"annotations":{"kog.krateo.io/holder-namespace":"'$NS'","kog.krateo.io/holder-name":"mX"}}}' >/dev/null
-kc -n $NS patch $KD mG --type merge -p '{"spec":{"flowAlias":"flow-a"}}' >/dev/null
-sleep 15; nudge mG; sleep 15
-[ "$(field $REALM browserFlow)" = flow-dg ] && pass "nothing was written while the holder is another live binding" || fail "browserFlow is '$(field $REALM browserFlow)'"
-ready $KD mG && fail "mG is Ready without the claim" || pass "mG is not Ready"
-[[ "$(reason mG)" == *"$NS/mX"* ]] && pass "the reason names the holder" || fail "reason: $(reason mG | cut -c1-200)"
-kc -n $NS delete $KD mX --timeout=300s >/dev/null
+echo "--- M9 the claim is held by another LIVE binding of the same slot: the second writes nothing and says who holds it"
+bnd mX $REALM browser flow-a | kc apply -f - >/dev/null
+sleep 45; nudge mX; sleep 15
+[ "$(field $REALM browserFlow)" = flow-dg ] && pass "nothing was written by the second binding" || fail "browserFlow is '$(field $REALM browserFlow)'"
+ready $KD mX && fail "mX is Ready without the claim" || pass "mX is not Ready"
+[[ "$(reason mX)" == *"$NS/mG"* ]] && pass "the reason names the holder" || fail "reason: $(reason mX | cut -c1-200)"
+kc -n $NS delete $KD mX --timeout=300s >/dev/null && pass "mX (non-holder) deleted" || fail "mX delete hung"
+[ "$(field $REALM browserFlow)" = flow-dg ] && pass "deleting the non-holder wrote nothing" || fail "browserFlow is '$(field $REALM browserFlow)'"
 echo "--- M10 the holder named in the claim is gone: the binding takes the claim over and writes"
-kc -n $NS patch lease $CL --type merge -p '{"metadata":{"annotations":{"kog.krateo.io/holder-name":"mG-vanished"}}}' >/dev/null
+kc -n $NS patch $KD mG --type merge -p '{"spec":{"flowAlias":"flow-a"}}' >/dev/null
+kc -n $NS patch lease $CL --type merge -p '{"spec":{"holderIdentity":"00000000-0000-0000-0000-000000000001"},"metadata":{"annotations":{"kog.krateo.io/holder-namespace":"'$NS'","kog.krateo.io/holder-name":"mG-vanished"}}}' >/dev/null
 until_cmd 60 10 eval '[ "$(field $REALM browserFlow)" = flow-a ]' && pass "the claim was taken over and flow-a bound" || fail "browserFlow is '$(field $REALM browserFlow)': $(reason mG | cut -c1-200)"
 until_cmd 30 5 ready $KD mG && pass "mG is Ready" || fail "mG: $(reason mG | cut -c1-200)"
 kc -n $NS delete $KD mG --timeout=300s >/dev/null && pass "mG deleted" || fail "mG delete hung"
@@ -615,6 +613,17 @@ until_cmd 60 10 eval '[ "$(claimholder mJ)" = "$(kc -n $NS get $KD mJ -o jsonpat
 [ "$(claimann mJ kog.krateo.io/bound)" = flow-a ] && pass "recorded what the realm holds" || fail "bound '$(claimann mJ kog.krateo.io/bound)'"
 kc -n $NS delete $KD mJ --timeout=300s >/dev/null && pass "mJ deleted" || fail "delete hung"
 [ "$(field $REALM browserFlow)" = browser ] && pass "the built-in flow is back" || { fail "browserFlow is '$(field $REALM browserFlow)'"; mreset; }
+echo "--- M13 two bindings of one slot, each with its own flow, deleted in ONE command, 20 times: always the built-in flow, no claim left, both gone"
+BADN=0
+for i in $(seq 1 20); do
+  bnd mK $REALM browser flow-a | kc apply -f - >/dev/null
+  bnd mL $REALM browser flow-dg | kc apply -f - >/dev/null
+  until_cmd 40 3 eval 'ready $KD mK || ready $KD mL' >/dev/null
+  kc -n $NS delete $KD mK mL --timeout=300s >/dev/null 2>&1 || { echo "round $i: delete hung"; BADN=$((BADN+1)); kc -n $NS patch $KD mK mL --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; }
+  F=$(field $REALM browserFlow); L=$(claimof | wc -l | tr -d ' ')
+  [ "$F" = browser ] && [ "$L" = 0 ] || { echo "round $i: browserFlow '$F', $L claims left"; BADN=$((BADN+1)); mreset; }
+done
+[ "$BADN" = 0 ] && pass "20 rounds: always the built-in flow, no claim left, both deleted" || fail "$BADN of 20 rounds ended wrong"
 [ "$(rest $REALM)" = "$REST_M0" ] && pass "the rest of the realm is identical to before section M" || fail "the realm changed beyond the flow field"
 
 fi
