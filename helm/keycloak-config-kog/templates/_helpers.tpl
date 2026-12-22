@@ -72,8 +72,10 @@ def holderbad: (claim != null) and ((ann("kog.krateo.io/holder-namespace") == ""
 def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad);
 def claimwhy: if clash then "cannot read the claim of this slot: it carries the name of another slot (a checksum clash)" elif holderbad then "cannot read the claim of this slot: it names no holder" else "cannot read the claim of this slot" end;
 def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));
-def holdergone: has404(.holderError) or (((.holderobj | type) == "object") and (((.holderobj.metadata.uid // "") != holder) or (holderslot | not)));
-def holderdel: ((.holderobj | type) == "object") and ((.holderobj.metadata.deletionTimestamp // "") != "") and (holdergone | not);
+def holderans: ((.holderobj | type) == "object") and ((.holderobj.metadata.uid // "") != "");
+def holdergone: has404(.holderError) or (holderans and (((.holderobj.metadata.uid // "") != holder) or (holderslot | not)));
+def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // "") != "") and (holdergone | not);
+def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not);
 def claimbody($key; $b; $n): {apiVersion: "coordination.k8s.io/v1", kind: "Lease",
   metadata: {name: lname($key), namespace: "{{ .Release.Namespace }}",
              annotations: {"kog.krateo.io/holder-namespace": .namespace, "kog.krateo.io/holder-name": .name, "kog.krateo.io/bound": $b, "kog.krateo.io/next": $n, "kog.krateo.io/slot": ($key | tojson)}},
@@ -86,6 +88,7 @@ def handoverbody($cl; $suid; $sns; $sname; $sb): $cl
   | .spec.holderIdentity = $suid
   | .metadata.annotations = ((.metadata.annotations // {}) + {"kog.krateo.io/holder-namespace": $sns, "kog.krateo.io/holder-name": $sname, "kog.krateo.io/bound": $sb, "kog.krateo.io/next": ""});
 def othermsg: "another binding holds the claim of this slot (\(holderref), the first to claim it); this one writes nothing";
+def holdermsg: if holderunread then "the holder of the claim (\(holderref)) cannot be read: nothing is written" else othermsg end;
 def gatew($w; $ex): if $w == null then {ok: true}
   else ([($ex // []) | arrays | .[] | select((.requirement // "") != "DISABLED")]) as $e
     | ($e | length) as $n
@@ -168,7 +171,7 @@ def decide:
        elif claim == null then {unknown: "the claim of this slot is not there after it was created"}
        elif (mine | not) then
          (if holdergone then {unknown: "the holder of the claim (\(holderref)) no longer exists: the claim is being taken over"}
-          elif hard(.holderError) then {unknown: "the holder of the claim (\(holderref)) cannot be read"}
+          elif holderunread then {unknown: "the holder of the claim (\(holderref)) cannot be read"}
           elif holderdel then {unknown: "the holder of the claim (\(holderref)) is being deleted too: this binding waits for it"}
           else {release: false, write: false} end)
        elif $pl == null then {unknown: "the list of bindings cannot be read completely"}
@@ -203,7 +206,7 @@ def decide:
        elif claim == null then {unknown: "the claim of this slot is not there after it was created"}
        elif (mine | not) then
          (if holdergone then {unknown: "the holder of the claim (\(holderref)) no longer exists: the claim is being taken over"}
-          elif hard(.holderError) then {unknown: "the holder of the claim (\(holderref)) cannot be read"}
+          elif holderunread then {unknown: "the holder of the claim (\(holderref)) cannot be read"}
           elif holderdel then {unknown: "the holder of the claim (\(holderref)) is being deleted too: this binding waits for it"}
           else {release: false, write: false} end)
        elif $pl == null then {unknown: "the list of bindings cannot be read completely"}

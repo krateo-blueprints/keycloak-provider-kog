@@ -974,7 +974,7 @@ def ftable(label, stages_of, writes, baselines):
         if not [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], base)]:
             check(f"{label}: baseline {bname} writes something when everything is read", False); continue
         for stage in relevant:
-            for mname, vals in (("503", (None, [{"code": 503}])), ("403", (None, [{"code": 403}])), ("empty body", (None, None)), ("empty object", ({}, None)), ("empty string", ("", None))):
+            for mname, vals in (("503", (None, [{"code": 503}])), ("403", (None, [{"code": 403}])), ("empty body", (None, None)), ("empty object", ({}, None)), ("empty string", ("", None)), ("a Status object with 503 as the body", ({"kind": "Status", "status": "Failure", "code": 503, "message": "unavailable"}, None))):
                 d = json.loads(json.dumps(base)); d[stage] = vals[0]
                 d.pop(FKEYS[stage], None)
                 if vals[1] is not None:
@@ -983,7 +983,7 @@ def ftable(label, stages_of, writes, baselines):
                 ran = [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], d)]
                 if ran:
                     nbad += 1; print(f"  {label}: {bname}: {stage} -> {mname}: write stage(s) still run: {ran}")
-    check(f"{label}: {ncase} cases (every read stage x 503, 403, empty body, empty object, empty string): no write stage runs", nbad == 0 and ncase > 0)
+    check(f"{label}: {ncase} cases (every read stage x 503, 403, empty body, empty object, empty string, a Status body): no write stage runs", nbad == 0 and ncase > 0)
 FSW = fsucc("stepup-browser-2", wait=WAIT["waitFor"])
 ftable("client apply", FA, FWRITE_A, (
     ("needs a PUT", fx(client=FFX["client_unbound"], flows=FFX["flows"]), ("client", "flows", "kclients", "claimget")),
@@ -1694,7 +1694,7 @@ check("delete: the realm holds none of the flow, bound or next -> left alone (bu
       rbk(cur={"browserFlow": "set-by-hand"}, claimget=lease("u1", bound="my-flow-2")) == [] and len(jq(CDEL, rx(cur={"browserFlow": "set-by-hand"}))) == 1)
 check("delete: a NON-holder writes nothing: no rebind, no handover, no claim deletion; released",
       rbk(cur=HOLD, **OTHER) == [] and jq(HAND, rx(cur=HOLD, **OTHER)) == [] and jq(CDEL, rx(cur=HOLD, **OTHER)) == []
-      and jq(RDF, rx(cur=HOLD, **OTHER, verify=HOLD)) == {})
+      and jq(RDF, rx(cur=HOLD, **OTHER, holderobj=HOBJ, verify=HOLD)) == {})
 d = rx(cur=HOLD); d.pop("claimget"); d["claimGetError"] = [{"code": 404}]
 check("delete: the claim is taken first (POST, fresh GET), then one path for every case; a claim that is still not there raises and writes nothing",
       [x["name"] for x in RD_STAGES][:7] == ["rlm", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers"]
@@ -1720,6 +1720,9 @@ check("delete: a NON-holder whose holder is gone raises once (the claim is taken
       raises(RDF, rx(cur=HOLD, **OTHER, holderError=[{"code": 404}], verify=HOLD)) and len(jq(TO, rx(cur=HOLD, **OTHER, holderError=[{"code": 404}]))) == 1
       and raises(RDF, rx(cur=HOLD, **OTHER, holderError=[{"code": 503}], verify=HOLD)) and jq(TO, rx(cur=HOLD, **OTHER, holderError=[{"code": 503}])) == [])
 # E: the holder counts only while its spec still names this slot
+check("takeover: an answer for the holder WITHOUT a uid ({} or a Status object) is no answer: no takeover, and the apply says the holder cannot be read",
+      all(jq(TO, rx(**OTHER, holderobj=x_)) == [] and "cannot be read" in sh(["jq", "-c", RAF], input=json.dumps(rx(**OTHER, holderobj=x_))).stderr
+          and raises(RDF, rx(cur=HOLD, **OTHER, holderobj=x_, verify=HOLD)) for x_ in ({}, "", {"kind": "Status", "status": "Failure", "code": 503})))
 check("takeover: a holder that is alive but no longer names this slot (realm, type) is gone; same slot: not gone",
       len(jq(TO, rx(**OTHER, holderobj=dict(HOBJ, spec={"realm": "r1", "type": "directGrant"})))) == 1
       and len(jq(TO, rx(**OTHER, holderobj=dict(HOBJ, spec={"realm": "r2", "type": "browser"})))) == 1
@@ -1795,7 +1798,8 @@ BREAK = (("503", lambda d, k, e: (d.__setitem__(k, None), d.__setitem__(e, [{"co
          ("403", lambda d, k, e: (d.__setitem__(k, None), d.__setitem__(e, [{"code": 403}]))),
          ("empty body (nothing, no error)", lambda d, k, e: (d.__setitem__(k, None), d.pop(e, None))),
          ("empty object", lambda d, k, e: (d.__setitem__(k, {}), d.pop(e, None))),
-         ("empty string", lambda d, k, e: (d.__setitem__(k, ""), d.pop(e, None))))
+         ("empty string", lambda d, k, e: (d.__setitem__(k, ""), d.pop(e, None))),
+         ("a Status object with 503 as the body", lambda d, k, e: (d.__setitem__(k, {"kind": "Status", "status": "Failure", "code": 503, "message": "unavailable"}), d.pop(e, None))))
 STAGEKEYS = {"rlm": "realmError", "flows": "flowsError", "claimget": "claimGetError", "holderobj": "holderError", "peers": "peersError", "execs": "execsError"}
 def table(label, stages_of, writes, baselines):
     nbad = 0; ncase = 0
@@ -1810,7 +1814,7 @@ def table(label, stages_of, writes, baselines):
                 ran = [w for w in writes if jq(stages_of[w]["dependsOn"]["iterator"], d)]
                 if ran:
                     nbad += 1; print(f"  {label}: {bname}: {stage} -> {mname}: write stage(s) still run: {ran}")
-    check(f"{label}: {ncase} cases (every read stage x 503, 403, empty body, empty object, empty string): no write stage runs", nbad == 0 and ncase > 0)
+    check(f"{label}: {ncase} cases (every read stage x 503, 403, empty body, empty object, empty string, a Status body): no write stage runs", nbad == 0 and ncase > 0)
 SW2 = rb("c", "u2", "2026-12-22T11:00:00Z", alias="my-flow-2", wait=WAIT["waitFor"])
 table("realm apply", RA, RWRITE_A, (
     ("needs a PUT", rx(spec=SPEC_W, execs=EX_FULL), ("rlm", "flows", "claimget", "execs")),

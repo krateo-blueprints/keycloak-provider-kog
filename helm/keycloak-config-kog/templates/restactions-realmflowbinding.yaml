@@ -100,7 +100,7 @@ spec:
        reason: (if $r == null then "realm \($realm) not found"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
                 elif $cu then claimwhy + ": nothing is written"
-                elif $has and ($mine | not) then othermsg
+                elif $has and ($mine | not) then holdermsg
                 elif ($cur != $fa) and ($past | not) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
                 elif $cur != $fa then "binding of the \($t) flow to \($fa) not applied yet"
                 elif ($has | not) then "the claim of this slot is not taken yet"
@@ -237,7 +237,7 @@ spec:
       elif claimunknown then error(claimwhy + ": nothing was written, the binding is retried")
       elif claim == null then error("the claim of this slot is not there after it was created: nothing was written, the binding is retried")
       elif (mine | not) and holdergone then error("the holder of the claim (\(holderref)) no longer exists: the claim is being taken over, the binding is retried")
-      elif (mine | not) then error(othermsg)
+      elif (mine | not) then error(holdermsg)
       elif ($past | not) and ($g.ok | not) then error(gatemsgw($fa; .spec.waitFor // null; .execs))
       elif ((.intentError // []) | length) > 0 then error("the intention could not be written (the claim changed under this binding): nothing was written, the binding is retried")
       elif ((.bindError // []) | length) > 0 then error("the write to realm \($realm) did not complete: the binding is retried")
