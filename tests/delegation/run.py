@@ -700,6 +700,17 @@ def fixslot(d):
     return d
 
 
+def autosucc(d):
+    """What the successor GET answers by default: the oldest other binding of the slot in the list, as it is (found, same uid)."""
+    items = (d.get("peers") or {}).get("items") or []
+    oth = [x for x in items if x["spec"].get("realm") == d["realm"] and x["spec"].get("type") == d["type"]
+           and x["spec"].get("clientId") == d.get("clientId") and x["metadata"]["uid"] != d["uid"] and not x["metadata"].get("deletionTimestamp")]
+    oth.sort(key=lambda x: (x["metadata"]["creationTimestamp"], x["metadata"]["uid"]))
+    if oth:
+        d["succ"] = oth[0]
+    return d
+
+
 def lease(holder="u1", bound="", nxt="", ns="kogns", name="stepup-bind", rv="5", uid="L1"):
     """The claim of the slot as a fresh GET returns it."""
     return {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
@@ -716,6 +727,8 @@ def fx(**stages):
          "claimget": lease("u1"), "peers": {"items": []},  # default: this binding holds the claim of its slot
          "flows": FFX["flows"]}
     d.update(stages)
+    if "succ" not in stages:
+        autosucc(d)
     return fixslot(d)
 
 
@@ -875,7 +888,7 @@ check("bind: client or flow missing -> skipped (no-op)",
       jq(FA["intent"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
       and jq(FA["intent"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
 check("delete chain: client -> flows -> claimpost -> claimget -> holderobj -> takeover -> peers -> execs -> clear -> verify -> handover -> claimdel",
-      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers", "execs", "clear", "verify", "handover", "claimdel"]
+      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers", "succ", "execs", "clear", "verify", "handover", "claimdel"]
       and FD["verify"]["dependsOn"]["name"] == "clear" and "verb" not in FD["verify"])
 items = jq(FD["clear"]["dependsOn"]["iterator"], fx(client=FFX["client_bound"]))
 check("clear: one PUT that empties ONLY this key (client, flow and other keys untouched)",
@@ -914,7 +927,7 @@ FHOBJ = {"metadata": {"uid": "u9"}, "spec": {"realm": "krateo", "clientId": "ste
 FCL = dict(client=FFX["client_bound"], flows=FFX["flows"])
 FLP = jq(unwrap(FO["claimget"]["path"]).strip(), fx())
 check("client claim: read by name with a query; the name depends on realm, clientId and type",
-      FLP.startswith("/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-") and FLP.endswith("?pretty=false")
+      FLP.startswith("/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-") and "?pretty=false&owner=" in FLP
       and jq(unwrap(FO["claimget"]["path"]).strip(), fx(clientId="other")) != FLP and jq(unwrap(FO["claimget"]["path"]).strip(), fx(type="direct_grant")) != FLP, FLP)
 st = jq(FOF, fx(**FCL, **FOTHER))
 check("client claim: somebody else holds it -> not bound even though the override equals the flow; the reason names the holder",
@@ -967,6 +980,37 @@ check("client delete: a NON-holder whose holder is being deleted too waits (rais
 check("client delete: a failed handover or claim deletion (409) raises",
       raises(FDF, fx(**FCUR, verify=FFX["verify_cleared"], claimdelError=[{"code": 409}]))
       and raises(FDF, fx(**FCUR, peers={"items": [fsucc("stepup-browser")]}, handoverError=[{"code": 409}])))
+
+
+# The successor is confirmed by a GET of the binding by namespace and name before anything is written for it: found, the same uid, not being
+# deleted, the same slot. Anything else is "no successor": the key is cleared (the built-in way), the claim deleted, nothing handed over.
+FSU = FD["succ"]["dependsOn"]["iterator"]
+_s0 = fsucc("stepup-browser-2")
+FNOSUCC_CASES = (
+    ("found, same uid", {}, True),
+    ("an empty answer", dict(succ={}), False), ("an empty string", dict(succ=""), False), ("no answer at all", dict(succ=None), False),
+    ("a Status body", dict(succ={"kind": "Status", "status": "Failure", "code": 404, "reason": "NotFound"}), False),
+    ("another uid (recreated under the same name)", dict(succ=dict(_s0, metadata=dict(_s0["metadata"], uid="u7"))), False),
+    ("being deleted", dict(succ=dict(_s0, metadata=dict(_s0["metadata"], deletionTimestamp="2026-12-22T12:00:00Z"))), False),
+    ("another slot now", dict(succ=dict(_s0, spec=dict(_s0["spec"], clientId="other"))), False),
+)
+for what_, kw_, ok_ in FNOSUCC_CASES:
+    d_ = fx(**FCUR, peers={"items": [_s0]}, **kw_)
+    d_.pop("succ") if kw_.get("succ", 1) is None else None
+    hand_ = jq(FD["handover"]["dependsOn"]["iterator"], d_); cdel_ = jq(FD["claimdel"]["dependsOn"]["iterator"], d_); clr_ = jq(FD["clear"]["dependsOn"]["iterator"], d_)
+    check(f"client delete: the successor GET answers '{what_}': " + ("the successor is used (handover, its flow set)" if ok_ else "no successor (the key is cleared, the claim deleted, no handover)"),
+          (len(hand_) == 1 and cdel_ == [] and clr_ and clr_[0]["body"]["authenticationFlowBindingOverrides"] == {"browser": "f-step2"}) if ok_
+          else (hand_ == [] and len(cdel_) == 1 and clr_ == FCLR), (hand_, cdel_, clr_))
+items_ = jq(FSU, fx(**FCUR, peers={"items": [_s0, fsucc("later", uid="u5")]}))
+check("client delete: the successor GET asks for the oldest other binding only, by namespace and name, with this binding's uid as the owner query",
+      len(items_) == 1 and items_[0]["n"] == "s" and items_[0]["u"] == "u1"
+      and jq(unwrap(FD["succ"]["path"]), items_[0]) == "/apis/keycloak.ogen.krateo.io/v1/namespaces/kogns/keycloakclientflowbindings/s?pretty=false&owner=u1"
+      and FD["succ"]["errorKey"] == "succError" and FD["succ"]["continueOnError"] is True and FD["succ"]["dependsOn"]["name"] == "peers" and FD["execs"]["dependsOn"]["name"] == "succ", items_)
+check("client delete: no other binding -> no successor GET", jq(FSU, fx(**FCUR)) == [] and jq(FSU, fx(**FCUR, peers={"items": [fsucc("x", deleting=True)]})) == [])
+check("client claim reads carry the owner query: the claim, the holder and the peers (one read per object, never shared with another binding's)",
+      all("&owner=" in jq(unwrap(st_["path"]).strip(), dict(fx(**FCUR), **extra_)) for st_, extra_ in (
+          (FD["claimget"], {}), (FD["peers"], {}), (FD["holderobj"], dict(ns="n", n="m", u="u1")))))
+
 
 
 def client_names(**kw):
@@ -1498,6 +1542,8 @@ def rx(cur=None, peers=None, **stages):
     if cur is not None:
         d["rlm"] = dict(d["rlm"], **cur)
     d.update(stages)
+    if "succ" not in stages:
+        autosucc(d)
     return fixslot(d)
 
 
@@ -1585,7 +1631,7 @@ HAND = RD_["handover"]["dependsOn"]["iterator"]
 CDEL = RD_["claimdel"]["dependsOn"]["iterator"]
 LP = jq(unwrap(RO["claimget"]["path"]).strip(), rx())
 check("claim: the observe, apply and delete read the claim by NAME with a query (snowplow sends that to the API server, never to its copy)",
-      LP.startswith("/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-") and LP.endswith("?pretty=false")
+      LP.startswith("/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-") and "?pretty=false&owner=" in LP
       and jq(unwrap(RA["claimget"]["path"]).strip(), rx()) == LP and jq(unwrap(RD_["claimget"]["path"]).strip(), rx()) == LP, LP)
 check("claim: the name depends on realm and type (another slot, another claim), and is a valid DNS name",
       jq(unwrap(RO["claimget"]["path"]).strip(), rx(type="directGrant")) != LP and jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="r2")) != LP
@@ -1621,7 +1667,7 @@ check("claim: a claim with an empty holder namespace or name that is not mine is
 check("claim: realm and type cannot run into each other (the parts are encoded one by one and joined with a dash)",
       jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a-b", type="c")) != jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a", type="b-c"))
       and jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a|b", type="c")) != jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a", type="b|c")))
-check("claim: the peers list is read with a harmless query (always fresh) and NO limit: the API server cuts a list only when asked to", RD_["peers"]["path"].endswith("keycloakrealmflowbindings?pretty=false") and "limit" not in RD_["peers"]["path"])
+check("claim: the peers list is read with a harmless query (always fresh) and NO limit: the API server cuts a list only when asked to", "keycloakrealmflowbindings?pretty=false&owner=" in RD_["peers"]["path"] and "limit" not in RD_["peers"]["path"])
 check("claim: a POST creates it, holder = this binding's uid, with namespace and name as annotations, nothing bound",
       jq(CP, rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
       and jq(CP, rx())[0]["body"]["metadata"]["annotations"] == {"kog.krateo.io/holder-namespace": "kogns", "kog.krateo.io/holder-name": "b",
@@ -1723,7 +1769,7 @@ check("delete: a NON-holder writes nothing: no rebind, no handover, no claim del
       and jq(RDF, rx(cur=HOLD, **OTHER, holderobj=HOBJ, verify=HOLD)) == {})
 d = rx(cur=HOLD); d.pop("claimget"); d["claimGetError"] = [{"code": 404}]
 check("delete: the claim is taken first (POST, fresh GET), then one path for every case; a claim that is still not there raises and writes nothing",
-      [x["name"] for x in RD_STAGES][:7] == ["rlm", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers"]
+      [x["name"] for x in RD_STAGES][:8] == ["rlm", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers", "succ"]
       and jq(RD_["claimpost"]["dependsOn"]["iterator"], rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
       and raises(RDF, d) and jq(RB_, d) == [] and jq(CDEL, d) == [])
 # A: a failed READ never changes the flow
@@ -1790,6 +1836,36 @@ check("delete: the handover or the claim deletion failing (409: the claim change
 # --- the claim's NAME: the same slot -> the SAME name in every stage and from every binding; another slot -> another name ----------
 def lastseg(path):
     return path.split("?")[0].rsplit("/", 1)[1]
+
+# The successor is confirmed by a GET of the binding before anything is written for it (found, same uid, not being deleted, same slot).
+RSU = RD_["succ"]["dependsOn"]["iterator"]
+_r0 = rb("c", "u2", "2026-12-22T11:00:00Z", alias="my-flow-2")
+for what_, kw_, ok_ in (
+    ("found, same uid", {}, True),
+    ("an empty answer", dict(succ={}), False), ("an empty string", dict(succ=""), False), ("no answer at all", dict(succ=None), False),
+    ("a Status body", dict(succ={"kind": "Status", "status": "Failure", "code": 404, "reason": "NotFound"}), False),
+    ("another uid (recreated under the same name)", dict(succ=dict(_r0, metadata=dict(_r0["metadata"], uid="u7"))), False),
+    ("being deleted", dict(succ=dict(_r0, metadata=dict(_r0["metadata"], deletionTimestamp="2026-12-22T12:00:00Z"))), False),
+    ("another slot now", dict(succ=dict(_r0, spec=dict(_r0["spec"], realm="r9"))), False),
+):
+    d_ = rx(cur=HOLD, peers=[_r0], **kw_)
+    if kw_.get("succ", 1) is None:
+        d_.pop("succ")
+    hand_ = jq(HAND, d_); cdel_ = jq(CDEL, d_); rb2_ = jq(RB_, d_)
+    check(f"realm delete: the successor GET answers '{what_}': " + ("the successor is used (handover)" if ok_ else "no successor (built-in flow, the claim deleted, no handover)"),
+          (len(hand_) == 1 and cdel_ == [] and hand_[0]["body"]["spec"]["holderIdentity"] == "u2") if ok_
+          else (hand_ == [] and len(cdel_) == 1 and rb2_ == BUILTIN), (hand_, cdel_, rb2_))
+items_ = jq(RSU, rx(cur=HOLD, peers=[_r0, rb("later", "u5", "2026-12-22T12:00:00Z")]))
+check("realm delete: the successor GET asks for the oldest other binding only, by namespace and name, with this binding's uid as the owner query",
+      len(items_) == 1 and items_[0]["n"] == "c" and items_[0]["u"] == "u1"
+      and jq(unwrap(RD_["succ"]["path"]), items_[0]) == "/apis/keycloak.ogen.krateo.io/v1/namespaces/kogns/keycloakrealmflowbindings/c?pretty=false&owner=u1"
+      and RD_["succ"]["errorKey"] == "succError" and RD_["succ"]["continueOnError"] is True and RD_["succ"]["dependsOn"]["name"] == "peers" and RD_["execs"]["dependsOn"]["name"] == "succ", items_)
+check("realm delete: no other binding -> no successor GET", jq(RSU, rx(cur=HOLD)) == [] and jq(RSU, rx(cur=HOLD, peers=[rb("x", "u8", "2026-12-22T10:00:00Z", deleting=True)])) == [])
+check("realm claim reads carry the owner query: the claim, the holder and the peers (one read per object, never shared with another binding's)",
+      all("&owner=" in jq(unwrap(st_["path"]).strip(), dict(rx(cur=HOLD), **extra_)) for st_, extra_ in (
+          (RD_["claimget"], {}), (RD_["peers"], {}), (RD_["holderobj"], dict(ns="n", n="m", u="u1")))))
+
+
 
 def realm_names(**kw):
     """The claim name every stage of apply and delete computes, from its real (grown) input, for one binding of a slot."""

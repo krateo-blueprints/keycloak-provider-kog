@@ -58,7 +58,7 @@ spec:
         name: flows
       path: >-
         ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .type as $t | lpath(["realm", $realm, $t]) + "?pretty=false" }
+        .realm as $realm | .type as $t | lpath(["realm", $realm, $t]) + "?pretty=false&owner=" + (.uid | @uri) }
       continueOnError: true
       errorKey: claimGetError
     - name: execs
@@ -284,12 +284,22 @@ spec:
     - name: peers
       dependsOn:
         name: takeover
-      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings?pretty=false
+      path: '${ "/apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings?pretty=false&owner=" + (.uid | @uri) }'
       continueOnError: true
       errorKey: peersError
-    - name: execs
+    - name: succ
       dependsOn:
         name: peers
+        iterator: >-
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
+          {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
+          .uid as $uid | decide | if .cand != null then [{ns: .cand.ns, n: .cand.n, u: $uid}] else [] end
+      path: '${ "/apis/{{ .Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/keycloakrealmflowbindings/" + (.n | @uri) + "?pretty=false&owner=" + (.u | @uri) }'
+      continueOnError: true
+      errorKey: succError
+    - name: execs
+      dependsOn:
+        name: succ
         iterator: >-
           {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
           {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}

@@ -121,7 +121,7 @@ def gatemsgw($fa; $w; $ex): gatew($w; $ex) | "authentication flow \($fa) is not 
   path: >-
     ${ {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
     {{ .hdr }}
-    lpath({{ .key }}) + "?pretty=false" }
+    lpath({{ .key }}) + "?pretty=false&owner=" + (.uid | @uri) }
   continueOnError: true
   errorKey: claimGetError
 - name: holderobj
@@ -130,8 +130,8 @@ def gatemsgw($fa; $w; $ex): gatew($w; $ex) | "authentication flow \($fa) is not 
     iterator: >-
       {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
       if (claim != null) and (mine | not) and (holderbad | not) and (clash | not)
-      then [{ns: ann("kog.krateo.io/holder-namespace"), n: ann("kog.krateo.io/holder-name")}] else [] end
-  path: '${ "/apis/{{ $r.Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/{{ .plural }}/" + (.n | @uri) + "?pretty=false" }'
+      then [{ns: ann("kog.krateo.io/holder-namespace"), n: ann("kog.krateo.io/holder-name"), u: .uid}] else [] end
+  path: '${ "/apis/{{ $r.Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/{{ .plural }}/" + (.n | @uri) + "?pretty=false&owner=" + (.u | @uri) }'
   continueOnError: true
   errorKey: holderError
 - name: takeover
@@ -163,10 +163,11 @@ def decide:
   | cnext as $n
   | (.peers | if type == "object" and ((.items | type) == "array") and ((.metadata.continue // "") == "") then .items else null end) as $pl
   | (($pl // []) | map(select((.spec.realm == $realm) and (.spec.type == $t) and (.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))) | sort_by([.metadata.creationTimestamp, .metadata.uid])) as $others
-  | ($others[0]) as $s
+  | ($others[0]) as $s0
+  | (if ($s0 != null) and ((.succ | type) == "object") and ((.succ.metadata.uid // "") == ($s0.metadata.uid // "-")) and ((.succ.metadata.deletionTimestamp // "") == "") and ((.succ.spec.realm // null) == $s0.spec.realm) and ((.succ.spec.type // null) == $s0.spec.type) then $s0 else null end) as $s
   | ($s.spec.flowAlias // "") as $sa
   | ((([.flows // [] | arrays | .[] | select(.alias == $sa)])[0]) // null) as $sf
-  | {realm: $realm, type: $t, field: $field, sa: $sa, swait: ($s.spec.waitFor // null), suid: ($s.metadata.uid // ""), sns: ($s.metadata.namespace // ""), sname: ($s.metadata.name // "")}
+  | {cand: (if $s0 == null then null else {ns: $s0.metadata.namespace, n: $s0.metadata.name} end), realm: $realm, type: $t, field: $field, sa: $sa, swait: ($s.spec.waitFor // null), suid: ($s.metadata.uid // ""), sns: ($s.metadata.namespace // ""), sname: ($s.metadata.name // "")}
     + (if claimunknown then {unknown: claimwhy}
        elif claim == null then {unknown: "the claim of this slot is not there after it was created"}
        elif (mine | not) then
@@ -197,11 +198,12 @@ def decide:
   | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
   | (.peers | if type == "object" and ((.items | type) == "array") and ((.metadata.continue // "") == "") then .items else null end) as $pl
   | (($pl // []) | map(select((.spec.realm == $realm) and (.spec.clientId == $cid) and (.spec.type == $t) and (.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))) | sort_by([.metadata.creationTimestamp, .metadata.uid])) as $others
-  | ($others[0]) as $s
+  | ($others[0]) as $s0
+  | (if ($s0 != null) and ((.succ | type) == "object") and ((.succ.metadata.uid // "") == ($s0.metadata.uid // "-")) and ((.succ.metadata.deletionTimestamp // "") == "") and ((.succ.spec.realm // null) == $s0.spec.realm) and ((.succ.spec.type // null) == $s0.spec.type) and ((.succ.spec.clientId // null) == $s0.spec.clientId) then $s0 else null end) as $s
   | ($s.spec.flowAlias // "") as $sa
   | ((([.flows // [] | arrays | .[] | select(.alias == $sa)])[0]) // null) as $sf
   | ((($c.authenticationFlowBindingOverrides // {})[$t]) // "") as $cur
-  | {realm: $realm, type: $t, cid: $cid, cu: ($c.id // ""), sa: $sa, swait: ($s.spec.waitFor // null), suid: ($s.metadata.uid // ""), sns: ($s.metadata.namespace // ""), sname: ($s.metadata.name // "")}
+  | {cand: (if $s0 == null then null else {ns: $s0.metadata.namespace, n: $s0.metadata.name} end), realm: $realm, type: $t, cid: $cid, cu: ($c.id // ""), sa: $sa, swait: ($s.spec.waitFor // null), suid: ($s.metadata.uid // ""), sns: ($s.metadata.namespace // ""), sname: ($s.metadata.name // "")}
     + (if claimunknown then {unknown: claimwhy}
        elif claim == null then {unknown: "the claim of this slot is not there after it was created"}
        elif (mine | not) then

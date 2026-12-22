@@ -134,13 +134,15 @@ taken over only when its holder is really gone (a read of the holder by namespac
 any other error writes nothing. The claim keeps `bound` (the last flow confirmed written) and `next` (the intention, written BEFORE the write to
 Keycloak). Deleting the holder rebinds when Keycloak holds `bound` or `next` (so an edit of `flowAlias` followed by a delete cannot leave the earlier
 flow bound), and never leaves the built-in flow while a successor exists: the successor with the same alias finds the field as it is, one with another
-alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). The claim is then handed to the successor or
+alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). The successor is confirmed first by a read of that binding by namespace and name (found, the same uid, not being deleted, the same slot); if it
+cannot be confirmed it counts as no successor, and its own next poll claims the slot. Every read of the claim, the holder, the list and the successor
+carries an `owner` query of the reading binding's uid, so two bindings never share one request. The claim is then handed to the successor or
 deleted (with uid and resourceVersion as preconditions). Deleting a non-holder writes nothing. If the claim cannot be read, nothing is written and a
 delete waits. A binding made before the claim existed creates it at its next reconcile. `waitFor` holds back only the FIRST binding of an alias (not
 the alias in `bound` or `next`): a flow this binding bound before is repaired whatever the flow looks like now. The controller needs get, create, update and
 delete on leases of the release namespace and get/list of its own kind (the chart creates both, bound to that controller's identity only). Whoever can write leases in the release namespace can change owners, so keep that right to the controller. A list that comes back cut (a continue token), a holder that cannot be read, or a claim without a holder name is treated as unreadable: nothing is written. A binding being deleted while its holder is being deleted too waits for the holder.
 Before upgrading from a version that had no claim, tidy up bindings that share a slot (list them with `kubectl get keycloakrealmflowbindings -A -o json | jq -r '.items | group_by([.spec.realm,.spec.type]) | .[] | select(length>1) | map(.metadata.namespace+"/"+.metadata.name) | join(" ")'`; for client bindings group by `[.spec.realm,.spec.clientId,.spec.type]` on `keycloakclientflowbindings`).
-A write under way when the controller dies is repaired by the next poll. Two clusters managing the same realm are not covered.
+A write under way when the controller dies is repaired by the next poll. Two clusters managing the same realm are not covered. If somebody removes the finalizer of a binding by hand while its deletion is running, the protection does not hold (the claim may then be left with a holder that is gone; the next binding of the slot takes it over).
 
 Known limit: two objects of different kinds that write the same realm at the same moment (for example the bindings of two different types, or a
 binding and a `KeycloakRealm`) can still overwrite each other's field in Keycloak, issue 164. While they exist the next poll repairs it; after a delete nobody
