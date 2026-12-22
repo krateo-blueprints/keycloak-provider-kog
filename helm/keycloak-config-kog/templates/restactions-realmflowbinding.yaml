@@ -2,34 +2,30 @@
 {{- if $kogRD.realmflowbinding.enabled }}
 {{- /*
 Snowplow RESTActions backing the KeycloakRealmFlowBinding RestDefinition (observeApiRef / createApiRef + updateApiRef /
-deleteApiRef - see rd-realmflowbinding.yaml).
+deleteApiRef, see rd-realmflowbinding.yaml).
 
 ONE authentication flow, named by alias, bound to ONE realm as its `type` flow: browser -> browserFlow, directGrant ->
-directGrantFlow, resetCredentials -> resetCredentialsFlow. Keycloak returns the realm's flows by ALIAS and takes them by
-alias, so no id is resolved; the flow list is read only to tell "the flow does not exist yet" from "not applied yet".
+directGrantFlow, resetCredentials -> resetCredentialsFlow. Keycloak returns the realm's flows by ALIAS and takes them by alias.
 
-WRITER MODEL. The write is PUT /admin/realms/{realm} with a body of ONLY {<field>: <alias>}. Keycloak's realm update applies
-a representation field by field: a field absent from the body is left alone. So no read-modify-write of the realm is
-needed (none that could race a KeycloakRealm update) and nothing else of the realm is sent. Keycloak cannot unbind a realm
-flow (an empty or unknown alias is refused), so the delete REBINDS the field to the built-in flow of that type.
+WRITER MODEL. The write is PUT /admin/realms/{realm} with a body of ONLY {<field>: <alias>}: Keycloak applies a representation
+field by field, a field absent from the body is left alone. Keycloak cannot unbind a realm flow, so the delete REBINDS the field.
 
-Request context (extras): name, namespace, uid, the identifiers realm, type, flowAlias and the whole `spec`.
+OWNER MODEL (the claim is described in _helpers.tpl). The slot of a binding is (realm, type). Its owner is the holder of the
+CLAIM, a Lease with a fixed name that the API server makes unique (POST 201 = taken, 409 = somebody holds it). Only the holder
+writes; the others write nothing, are not Ready and name the holder. The claim remembers the last flow CONFIRMED bound (`bound`) and
+the flow about to be bound (`next`, written BEFORE the write to Keycloak): the apply writes `next` (PUT with the claim's
+resourceVersion), writes Keycloak, then writes `bound`. The delete releases the field only as the holder and when the realm holds
+spec.flowAlias OR `bound` OR `next`; it then hands the claim to a waiting successor (PUT with the resourceVersion) or deletes it
+(DELETE with uid and resourceVersion preconditions). A holder that is really gone (fresh GET by namespace and name: 404 or another
+uid) loses the claim to the next apply. The list of bindings is read (always fresh: `?limit`) only to find a successor, never to
+decide ownership. If the claim cannot be read, nothing is written and the message says so. A PUT already under way when the
+controller dies is repaired by the next poll; two clusters managing the same realm are not covered.
 
-OWNER MODEL. The slot of a binding is (realm, type). The `peers` stage lists the KeycloakRealmFlowBinding objects cluster-wide (the
-objects being deleted included while they have the finalizer) and the OLDEST of the slot, by creationTimestamp and then uid, is its
-owner (the shared jq definitions are in _helpers.tpl). Only the owner writes; every other binding writes nothing and says which one
-owns the slot. `status.boundFlow` is written only by an apply that made the write: it remembers what this binding bound, so that
-a delete finds the flow even after the spec was edited to another alias. The delete never leaves the field on the built-in flow
-while a successor exists: with the same alias it leaves the field, with another alias it binds the successor's flow if that flow
-exists and is complete, otherwise the built-in flow. A non-owner's delete writes nothing. If the list cannot be read, or does not
-contain this very object (a stale list), nothing is written and the message says so.
-
-FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so
-a stage failure alone never fails an observe or a delete. A FILTER that raises does: every stage records its failure
-(continueOnError + errorKey) and the filters raise on any failure that is not a 404, so an unknown never reads as
-"absent". A 404 on the realm means the realm is not there (yet): the observe composes bound:false with a reason that names
-it, and the apply writes nothing and raises the same message, which the CR's conditions show; the binding converges by
-itself once the realm and the flow exist. The delete never raises for a missing realm.
+FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
+failure alone never fails an observe or a delete. Every stage records its failure (continueOnError + errorKey) and the filters raise
+on any failure that is not a 404 (a 409 on the claim POST is the normal "somebody holds it"), so an unknown never reads as "absent".
+A 404 on the realm means the realm is not there (yet): the observe composes bound:false with a reason that names it, and the apply
+writes nothing and raises the same message. The delete never raises for a missing realm.
 */}}
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -57,15 +53,17 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: peers
+    - name: claimget
       dependsOn:
         name: flows
-      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings
+      path: >-
+        ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
+        .realm as $realm | .type as $t | lpath("realm|" + $realm + "|" + $t) + "?pretty=false" }
       continueOnError: true
-      errorKey: peersError
+      errorKey: claimGetError
     - name: execs
       dependsOn:
-        name: peers
+        name: claimget
         iterator: >-
           .flowAlias as $fa
           | if (.spec.waitFor // null) == null then []
@@ -77,8 +75,7 @@ spec:
       continueOnError: true
       errorKey: execsError
   filter: |-
-    {{- include "keycloak-config-kog.owner.defs" . | nindent 4 }}
-    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    {{- include "keycloak-config-kog.claim.defs" . | nindent 4 }}
     def field: {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type];
     if hard(.realmError) or hard(.flowsError) or hard(.execsError)
     then error("Keycloak lookup failed: the binding's state is unknown") else . end
@@ -90,21 +87,22 @@ spec:
     | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
     | (($r[$field]) // "") as $cur
-    | known((.spec.realm == $realm and .spec.type == $t)) as $kn
-    | (if $kn then amowner((.spec.realm == $realm and .spec.type == $t)) else false end) as $own
-    | (if $kn then ownername((.spec.realm == $realm and .spec.type == $t)) else "" end) as $ownername
-    | boundflow((.spec.realm == $realm and .spec.type == $t)) as $bf
+    | claimunknown as $cu
+    | mine as $mine
+    | (claim != null) as $has
     | (.spec.waitFor // null) as $w
     | gatew($w; .execs) as $g
-    | {bound: (($r != null) and ($f != null) and $kn and $own and ($cur == $fa)),
+    | ((cbound == $fa) or (cnext == $fa)) as $past
+    | {bound: (($r != null) and ($f != null) and $mine and ($cur == $fa)),
        flowId: ($f.id // ""),
        currentFlow: $cur,
        reason: (if $r == null then "realm \($realm) not found"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
-                elif ($kn | not) then pmsg
-                elif ($own | not) then "another binding owns the \($t) flow of realm \($realm) (\($ownername), the oldest); this one writes nothing"
-                elif ($cur != $fa) and ($bf != $fa) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
+                elif $cu then "cannot read the claim of this slot: nothing is written"
+                elif $has and ($mine | not) then othermsg
+                elif ($cur != $fa) and ($past | not) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
                 elif $cur != $fa then "binding of the \($t) flow to \($fa) not applied yet"
+                elif ($has | not) then "the claim of this slot is not taken yet"
                 else "" end)}
     | . + $ids
 ---
@@ -117,12 +115,11 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   api:
-    # EVERY stage before the write tolerates failure (continueOnError + errorKey), so the outcome is always decided by the
-    # FILTER below, which raises a message for anything but "realm and flow resolved, this binding is the owner, and the write
-    # made": a realm or flow that does not exist yet, a list that cannot be read, another owner, a flow that is not complete
-    # yet (only for the FIRST binding of this alias, never for the repair of a flow this binding bound before) and a failed
-    # write. The write is gated by the bind iterator, which emits nothing unless all of that holds. The call is always an
-    # UPDATE (the observe never reports not-found), whose error is simply retried.
+    # EVERY stage before the write tolerates failure (continueOnError + errorKey), so the outcome is always decided by the FILTER
+    # below, which raises for anything but "realm and flow resolved, this binding holds the claim, the intention was written, the
+    # realm was written and the write confirmed". The chain: POST the claim (409 = held) -> GET it fresh -> look at the holder when
+    # it is not me -> take over a holder that is gone -> gate -> intention (PUT claim with its resourceVersion) -> PUT realm ->
+    # confirm (PUT claim). Each stage that writes has an iterator that is empty unless everything before it holds.
     - name: rlm
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -140,42 +137,53 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: peers
-      dependsOn:
-        name: flows
-      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings
-      continueOnError: true
-      errorKey: peersError
+    {{- include "keycloak-config-kog.claim.take" (dict "root" . "after" "flows" "plural" "keycloakrealmflowbindings"
+          "hdr" `.flowAlias as $fa | .realm as $realm | .type as $t | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f |`
+          "key" `("realm|" + $realm + "|" + $t)`
+          "guard" `($r != null) and ($f != null)`) | nindent 4 }}
     - name: execs
       dependsOn:
-        name: peers
+        name: takeover
         iterator: >-
-          {{- include "keycloak-config-kog.owner.defs" . | nindent 10 }}
-          .flowAlias as $fa | .realm as $realm | .type as $t
-          | boundflow((.spec.realm == $realm and .spec.type == $t)) as $bf
-          | if ((.spec.waitFor // null) == null) or ($bf == $fa) then []
-            else [{realm: .realm, alias: $fa}] end
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
+          .flowAlias as $fa
+          | if mine and ((.spec.waitFor // null) != null) and (cbound != $fa) and (cnext != $fa)
+            then [{realm: .realm, alias: $fa}] else [] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.alias|@uri) + "/executions" }'
       continueOnError: true
       errorKey: execsError
-    - name: bind
+    - name: intent
       dependsOn:
         name: execs
         iterator: >-
-          {{- include "keycloak-config-kog.owner.defs" . | nindent 10 }}
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
           .flowAlias as $fa | .realm as $realm | .type as $t
           | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
           | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
           | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-          | known((.spec.realm == $realm and .spec.type == $t)) as $kn
-          | (if $kn then amowner((.spec.realm == $realm and .spec.type == $t)) else false end) as $own
-          | boundflow((.spec.realm == $realm and .spec.type == $t)) as $bf
+          | (($r[$field]) // "") as $cur
           | gatew(.spec.waitFor // null; .execs) as $g
-          | if ($r == null) or ($f == null) or ($kn | not) or ($own | not) or (($bf != $fa) and ($g.ok | not)) then []
-            else [{realm: .realm, body: {($field): $fa}}] end
+          | ((cbound == $fa) or (cnext == $fa)) as $past
+          | if mine and ($r != null) and ($f != null) and ($past or $g.ok) and ($cur != $fa)
+            then [{path: lpath("realm|" + $realm + "|" + $t), body: withann(claim; cbound; $fa)}] else [] end
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ .path }'
+      payload: '${ .body }'
+      continueOnError: true
+      errorKey: intentError
+    - name: bind
+      dependsOn:
+        name: intent
+        iterator: >-
+          .flowAlias as $fa
+          | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
+          | if ((.intent | type) == "object") and (.intent.kind == "Lease") and (((.intentError // []) | length) == 0)
+            then [{realm: .realm, body: {($field): $fa}}] else [] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
@@ -186,33 +194,53 @@ spec:
       payload: '${ .body }'
       continueOnError: true
       errorKey: bindError
-  # The observe composes bound:false for anything that stops the write, so the controller invokes this as an UPDATE; raising here
-  # puts the cause in the CR's conditions with the controller's normal retry backoff. Nothing was written unless the filter
-  # returns. What it returns is only status.boundFlow: the alias this binding just bound. (The delete path never goes through
-  # here, so a binding whose realm or flow is gone can still be deleted.)
+    - name: confirm
+      dependsOn:
+        name: bind
+        iterator: >-
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
+          .flowAlias as $fa | .realm as $realm | .type as $t
+          | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
+          | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
+          | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
+          | (($r[$field]) // "") as $cur
+          | gatew(.spec.waitFor // null; .execs) as $g
+          | ((cbound == $fa) or (cnext == $fa)) as $past
+          | (if ((.intent | type) == "object") and (.intent.kind == "Lease") then .intent else claim end) as $base
+          | if mine and ($r != null) and ($f != null) and ($past or $g.ok)
+               and (((.intentError // []) | length) == 0) and (((.bindError // []) | length) == 0)
+               and (($cur == $fa) or ((.intent | type) == "object"))
+            then [{path: lpath("realm|" + $realm + "|" + $t), body: withann($base; $fa; "")}] else [] end
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ .path }'
+      payload: '${ .body }'
+      continueOnError: true
+      errorKey: confirmError
   filter: |-
-    {{- include "keycloak-config-kog.owner.defs" . | nindent 4 }}
-    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    {{- include "keycloak-config-kog.claim.defs" . | nindent 4 }}
     .flowAlias as $fa
     | .realm as $realm
     | .type as $t
     | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-    | known((.spec.realm == $realm and .spec.type == $t)) as $kn
-    | (if $kn then amowner((.spec.realm == $realm and .spec.type == $t)) else false end) as $own
-    | (if $kn then ownername((.spec.realm == $realm and .spec.type == $t)) else "" end) as $ownername
-    | boundflow((.spec.realm == $realm and .spec.type == $t)) as $bf
     | gatew(.spec.waitFor // null; .execs) as $g
+    | ((cbound == $fa) or (cnext == $fa)) as $past
     | if hard(.realmError) or hard(.flowsError) or hard(.execsError)
       then error("Keycloak lookup failed: nothing was written, the binding is retried")
       elif $r == null then error("realm \($realm) not found")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
-      elif ($kn | not) then error(pmsg)
-      elif ($own | not) then error("another binding owns the \($t) flow of realm \($realm) (\($ownername), the oldest); this one writes nothing")
-      elif ($bf != $fa) and ($g.ok | not) then error(gatemsgw($fa; .spec.waitFor // null; .execs))
-      elif hard(.bindError)
-      then error("the write to realm \($realm) did not complete; the binding is retried")
-      else {boundFlow: $fa} end
+      elif hardp(.claimPostError) then error("cannot create the claim of this slot: nothing was written, the binding is retried")
+      elif claimunknown then error("cannot read the claim of this slot: nothing was written, the binding is retried")
+      elif claim == null then error("the claim of this slot is not there after it was created: nothing was written, the binding is retried")
+      elif (mine | not) and holdergone then error("the holder of the claim (\(holderref)) no longer exists: the claim is being taken over, the binding is retried")
+      elif (mine | not) then error(othermsg)
+      elif ($past | not) and ($g.ok | not) then error(gatemsgw($fa; .spec.waitFor // null; .execs))
+      elif ((.intentError // []) | length) > 0 then error("the intention could not be written (the claim changed under this binding): nothing was written, the binding is retried")
+      elif ((.bindError // []) | length) > 0 then error("the write to realm \($realm) did not complete: the binding is retried")
+      elif ((.confirmError // []) | length) > 0 then error("the write to realm \($realm) was made but not recorded in the claim: the binding is retried")
+      else {} end
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -223,13 +251,13 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   api:
-    # Release the field this binding holds, so the flow it named can be deleted afterwards (a realm flow cannot be unbound: the
-    # field goes to a flow, never to nothing). It is this binding's to release when the realm holds spec.flowAlias OR
-    # status.boundFlow (what an earlier apply bound, also after the spec was edited to another alias); a different flow (set by
-    # hand, or by another writer) is not. Only the owner of the slot writes, and it never leaves the field on the built-in flow
-    # while a successor exists: the successor with the same alias leaves it alone, with another alias its flow is bound if it
-    # exists and is complete, otherwise the built-in flow. A non-owner's delete writes nothing. A realm that is a proven 404 is
-    # gone and the delete is a no-op; a list that cannot be read, or that lacks this object, writes nothing and raises.
+    # Release what this binding holds: the field (a realm flow cannot be unbound, it goes to a flow) and then the claim. Only the
+    # HOLDER of the claim writes (a non-holder's delete writes nothing; when no claim exists and no other binding of the slot does, the
+    # binding is its own owner, as bindings made before the claim existed are). The field is released when the realm holds
+    # spec.flowAlias OR the claim's `bound` OR `next`; it never goes to the built-in flow while a successor exists: a successor with
+    # the same alias leaves it, with another alias its flow is bound when it exists and is complete, else the built-in flow. Then the
+    # claim is handed to the successor (PUT) or deleted (DELETE with uid and resourceVersion). A claim that cannot be read writes
+    # nothing and raises (the finalizer is kept). A realm that is a proven 404 is gone: nothing to do but the claim.
     - name: rlm
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -247,21 +275,27 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: peers
+    - name: claimget
       dependsOn:
         name: flows
-      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings
+      path: >-
+        ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
+        .realm as $realm | .type as $t | lpath("realm|" + $realm + "|" + $t) + "?pretty=false" }
+      continueOnError: true
+      errorKey: claimGetError
+    - name: peers
+      dependsOn:
+        name: claimget
+      path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings?limit=500
       continueOnError: true
       errorKey: peersError
     - name: execs
       dependsOn:
         name: peers
         iterator: >-
-          {{- include "keycloak-config-kog.owner.defs" . | nindent 10 }}
-          .realm as $realm | .type as $t | .uid as $u
-          | ((slotof((.spec.realm == $realm and .spec.type == $t)) | map(select((.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))))[0]) as $s
-          | if ($s == null) or (($s.spec.waitFor // null) == null) then []
-            else [{realm: .realm, alias: $s.spec.flowAlias}] end
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
+          {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
+          decide | if (.sa != "") and (.swait != null) then [{realm: .realm, alias: .sa}] else [] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
@@ -272,7 +306,7 @@ spec:
       dependsOn:
         name: execs
         iterator: >-
-          {{- include "keycloak-config-kog.owner.defs" . | nindent 10 }}
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
           {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
           decide | if .write == true then [{realm: .realm, body: {(.field): .target}}] else [] end
       endpointRef:
@@ -296,19 +330,50 @@ spec:
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true
       errorKey: verifyError
+    - name: handover
+      dependsOn:
+        name: verify
+        iterator: >-
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
+          {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
+          claim as $cl | mine as $m
+          | decide | if ($cl != null) and $m and (.release == true) and (.sa != "")
+            then [{path: lpath("realm|" + .realm + "|" + .type), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ .path }'
+      payload: '${ .body }'
+      continueOnError: true
+      errorKey: handoverError
+    - name: claimdel
+      dependsOn:
+        name: handover
+        iterator: >-
+          {{- include "keycloak-config-kog.claim.defs" . | nindent 10 }}
+          {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
+          claim as $cl | mine as $m
+          | decide | if ($cl != null) and $m and (.release == true) and (.sa == "")
+            then [{path: lpath("realm|" + .realm + "|" + .type),
+                   body: {preconditions: {uid: $cl.metadata.uid, resourceVersion: $cl.metadata.resourceVersion}}}] else [] end
+      verb: DELETE
+      headers:
+        - "Content-Type: application/json"
+      path: '${ .path }'
+      payload: '${ .body }'
+      continueOnError: true
+      errorKey: claimdelError
   filter: |-
-    {{- include "keycloak-config-kog.owner.defs" . | nindent 4 }}
+    {{- include "keycloak-config-kog.claim.defs" . | nindent 4 }}
     {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 4 }}
-    def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
-    def has404($e): ([($e // []) | .[] | select((type == "object") and (.code == 404))] | length) > 0;
-    . as $in
-    | decide as $d
+    decide as $d
     | if hard(.realmError) then error("Keycloak lookup failed: the binding is not confirmed released")
-      elif $d.gone == true then (if has404(.realmError) then {} else error("the realm lookup returned no realm and no 404: the binding is not confirmed released") end)
-      elif $d.unknown == true then error(pmsg)
-      elif $d.write != true then {}
-      elif hard(.rebindError) or hard(.verifyError) then error("Keycloak call failed: the binding is not confirmed released")
-      elif (.verify | type) != "object" then (if has404(.verifyError) then {} else error("the realm could not be read back: the binding is not confirmed released") end)
-      elif ((.verify[$d.field] // "") != $d.target) then error("the realm's \(.type) flow is \(.verify[$d.field] // ""), not \($d.target): the binding is not confirmed released")
+      elif $d.unknown != null then error("cannot release this binding: \($d.unknown); nothing was written, the binding is retried")
+      elif ($d.gone == true) and (has404(.realmError) | not) then error("the realm lookup returned no realm and no 404: the binding is not confirmed released")
+      elif ($d.write == true) and (hard(.rebindError) or hard(.verifyError)) then error("Keycloak call failed: the binding is not confirmed released")
+      elif ($d.write == true) and ((.verify | type) != "object") then (if has404(.verifyError) then {} else error("the realm could not be read back: the binding is not confirmed released") end)
+      elif ($d.write == true) and (((.verify[$d.field]) // "") != $d.target) then error("the realm's \(.type) flow is \(.verify[$d.field] // ""), not \($d.target): the binding is not confirmed released")
+      elif ((.handoverError // []) | length) > 0 then error("the claim could not be handed to the next binding (it changed under this one): the binding is retried")
+      elif hard(.claimdelError) or has409(.claimdelError) then error("the claim could not be deleted (it changed under this binding): the binding is retried")
       else {} end
 {{- end }}

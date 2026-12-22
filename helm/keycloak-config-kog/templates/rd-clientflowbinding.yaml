@@ -28,7 +28,6 @@ spec:
       - flowId
       - currentFlowId
       - reason
-      - boundFlow
     # Server-generated path param, resolved by the RESTActions: never part of the spec.
     excludedSpecFields:
       - clientUuid
@@ -64,7 +63,6 @@ spec:
         flowId: string
         currentFlowId: string
         reason: string
-        boundFlow: string
       upToDateExpr:
         inline: '.status.bound // false'
     createApiRef:

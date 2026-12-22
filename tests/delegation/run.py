@@ -686,27 +686,20 @@ FA = {s["name"]: s for s in fras["apply"]["spec"]["api"]}
 FD = {s["name"]: s for s in fras["delete"]["spec"]["api"]}
 
 
-def cb(name, uid, created, alias="stepup-browser", bound="", deleting=False, wait=None, type_="browser", client="stepup-test", realm="krateo"):
-    """One KeycloakClientFlowBinding object as the cluster-wide list returns it."""
-    spec = {"realm": realm, "clientId": client, "type": type_, "flowAlias": alias}
-    if wait:
-        spec["waitFor"] = wait
-    md = {"name": name, "namespace": "kogns", "uid": uid, "creationTimestamp": created}
-    if deleting:
-        md["deletionTimestamp"] = "2026-12-22T12:00:00Z"
-    return {"metadata": md, "spec": spec, "status": ({"boundFlow": bound} if bound else {})}
+def lease(holder="u1", bound="", nxt="", ns="kogns", name="stepup-bind", rv="5", uid="L1"):
+    """The claim of the slot as a fresh GET returns it."""
+    return {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+            "metadata": {"name": "kogflow-x", "namespace": "kogns", "uid": uid, "resourceVersion": rv,
+                         "annotations": {"kog.krateo.io/holder-namespace": ns, "kog.krateo.io/holder-name": name,
+                                         "kog.krateo.io/bound": bound, "kog.krateo.io/next": nxt}},
+            "spec": {"holderIdentity": holder}}
 
 
-FME = cb("stepup-bind", "u1", "2026-12-22T10:00:00Z")
-
-
-def fx(peers=None, **stages):
+def fx(**stages):
     d = {"name": "stepup-bind", "namespace": "kogns", "uid": "u1", "realm": "krateo", "clientId": "stepup-test", "type": "browser",
          "flowAlias": "stepup-browser", "spec": FSPEC,
          "kclients": {"items": []},  # default: the list succeeded and found nothing (a known answer)
-         "peers": {"items": [cb("stepup-bind", "u1", "2026-12-22T10:00:00Z", alias=stages.get("flowAlias", "stepup-browser"),
-                                type_=stages.get("type", "browser"), client=stages.get("clientId", "stepup-test"))]
-                   if peers is None else peers}}  # default: this binding is the only one of its slot
+         "claimget": lease("u1"), "peers": {"items": []}}  # default: this binding holds the claim of its slot
     d.update(stages)
     return d
 
@@ -753,31 +746,31 @@ for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], flows=F
     check(f"observe: {desc} -> raises, never absent", raises(FOF, fx(**kw)))
 FAF = fras["apply"]["spec"]["filter"]
 check("apply: every stage before the write tolerates failure, so the filter always decides (definite outcome)",
-      all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients", "peers", "execs", "bind")))
+      all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients", "claimpost", "claimget", "holderobj", "takeover", "execs", "intent", "bind", "confirm")))
 for desc, kw in (("realm missing (404 on both lookups)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}])),
                  ("client lookup 404 only", dict(clientError=[{"code": 404}], flows=FFX["flows"]))):
     check(f"apply: {desc} -> raises 'not found', and the bind stage emits nothing",
           raises(FAF, fx(**kw)) and "not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
-          and jq(FA["bind"]["dependsOn"]["iterator"], fx(**kw)) == [])
+          and jq(FA["intent"]["dependsOn"]["iterator"], fx(**kw)) == [])
 for desc, kw in (("client lookup 503", dict(clientError=[{"code": 503}], flows=FFX["flows"])),
                  ("flows lookup 401", dict(client=FFX["client_unbound"], flowsError=[{"code": 401}])),
                  ("a transport failure as plain text", dict(clientError=["dial tcp: refused"]))):
     check(f"apply: {desc} -> raises (retried), and nothing is written",
           raises(FAF, fx(**kw)) and "lookup failed" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
-          and jq(FA["bind"]["dependsOn"]["iterator"], fx(**kw)) == [])
-items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"]))
-check("bind: one PUT of ONLY clientId and the one override key, to the resolved client",
+          and jq(FA["intent"]["dependsOn"]["iterator"], fx(**kw)) == [])
+items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], intent=lease("u1", nxt="stepup-browser")))
+check("bind: one PUT of ONLY clientId and the one override key, to the resolved client (sent only after the intention)",
       items == [{"realm": "krateo", "cu": "c-step",
                  "body": {"clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": "f-step"}}}]
       and FA["bind"].get("verb") == "PUT" and unwrap(FA["bind"]["payload"]) == ".body"
       and jq(unwrap(FA["bind"]["path"]), items[0]) == "/admin/realms/krateo/clients/c-step", items)
-items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], type="direct_grant"))
+items = jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], type="direct_grant", intent=lease("u1", nxt="stepup-browser")))
 check("bind: the key is the declared type", items[0]["body"]["authenticationFlowBindingOverrides"] == {"direct_grant": "f-step"}, items)
 check("bind: a re-created flow (new id) is what gets written",
-      jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_stale"], flows=[{"id": "f-new", "alias": "stepup-browser"}]))[0]
+      jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_stale"], flows=[{"id": "f-new", "alias": "stepup-browser"}], intent=lease("u1", nxt="stepup-browser")))[0]
       ["body"]["authenticationFlowBindingOverrides"] == {"browser": "f-new"})
 FAF = fras["apply"]["spec"]["filter"]
-check("apply: both resolved -> only what it bound (status.boundFlow)", jq(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"])) == {"boundFlow": "stepup-browser"})
+check("apply: both resolved and the claim held -> {}", jq(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"])) == {})
 check("apply: a failed write raises", raises(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], bindError=[{"code": 500}])))
 check("apply: a flow alias that does not exist -> raises, and the message names it",
       raises(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))
@@ -797,7 +790,7 @@ for where, ns in (("another namespace than the binding's", "other-ns"), ("the bi
     st = jq(FOF, fx(**both_f, kclients=kl))
     check(f"second writer in {where} (cluster-wide list, no namespace filter) -> bound:false, the reason names it",
           st["bound"] is False and "KeycloakClient rival also declares" in st["reason"], st)
-    check(f"bind: second writer in {where} -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=kl)) == [])
+    check(f"bind: second writer in {where} -> nothing is written", jq(FA["intent"]["dependsOn"]["iterator"], fx(**both_f, kclients=kl)) == [])
     check(f"apply: second writer in {where} -> raises", raises(FAF, fx(**both_f, kclients=kl)))
 st = jq(FOF, fx(**both_f, kclients=FFX["kclients_rival"]))
 check("second writer: a KeycloakClient of the same client declaring the same key -> bound:false, the reason names it",
@@ -817,7 +810,7 @@ for desc, kw in (("403 Forbidden", dict(kclients=None, kclientsError=[{"code": 4
           st["bound"] is False and st["reason"].startswith(KFAIL) and "not applied yet" not in st["reason"], st)
     st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], **kw))
     check(f"second writer unknown ({desc}) -> not bound even when the override already equals the flow", st["bound"] is False, st)
-    check(f"bind: second writer unknown ({desc}) -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, **kw)) == [])
+    check(f"bind: second writer unknown ({desc}) -> nothing is written", jq(FA["intent"]["dependsOn"]["iterator"], fx(**both_f, **kw)) == [])
     r = sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, **kw)))
     check(f"apply: second writer unknown ({desc}) -> raises the same message", r.returncode != 0 and KFAIL in r.stderr, r.stderr)
 st = jq(FOF, fx(client=FFX["client_bound"], flows=FFX["flows"], kclients=None, kclientsError=[{"code": 403, "status": "Forbidden"}]))
@@ -825,14 +818,14 @@ check("the reason carries the failure's code and status", "403 Forbidden" in st[
 st = jq(FOF, fx(client=FFX["client_unbound"], flows=FFX["flows"], kclients={"items": []}))
 check("positive control: an empty list is a KNOWN answer (no rival) -> not wedged, reason is 'not applied yet'",
       st["bound"] is False and "not applied yet" in st["reason"], st)
-check("apply: an empty list -> the PUT ran", jq(FAF, fx(**both_f, kclients={"items": []})) == {"boundFlow": "stepup-browser"})
+check("apply: an empty list -> the PUT ran", jq(FAF, fx(**both_f, kclients={"items": []})) == {})
 st = jq(FOF, fx(client=[], flows=FFX["flows"], kclients=None, kclientsError=[{"code": 403}]))
 check("a missing client is still reported first (nothing can be written, the list is moot)", "client stepup-test not found" in st["reason"], st)
 check("delete: does not depend on the kclients list (it clears only this key)",
       "kclients" not in FD and all(x.get("dependsOn", {}).get("name") != "kclients" for x in fras["delete"]["spec"]["api"])
       and "kclients" not in fras["delete"]["spec"]["filter"])
-check("bind: a second writer -> nothing is written", jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_rival"])) == [])
-check("bind: no second writer -> one PUT", len(jq(FA["bind"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_clean"]))) == 1)
+check("bind: a second writer -> nothing is written", jq(FA["intent"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_rival"])) == [])
+check("bind: no second writer -> one PUT", len(jq(FA["intent"]["dependsOn"]["iterator"], fx(**both_f, kclients=FFX["kclients_clean"]))) == 1)
 check("apply: a second writer -> raises, naming the KeycloakClient",
       raises(FAF, fx(**both_f, kclients=FFX["kclients_rival"]))
       and "KeycloakClient stepup-test also declares" in sh(["jq", "-c", FAF], input=json.dumps(fx(**both_f, kclients=FFX["kclients_rival"]))).stderr)
@@ -854,10 +847,10 @@ for desc, extra in (("executionIdentity.enabled=false", ["--set", "executionIden
     off = [d for d in yaml.safe_load_all(rr.stdout) if d and "clientflowbinding-list-clients" in d.get("metadata", {}).get("name", "")]
     check(f"RBAC: the cluster-wide list grant is absent when {desc}", rr.returncode == 0 and off == [], rr.stderr or off)
 check("bind: client or flow missing -> skipped (no-op)",
-      jq(FA["bind"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
-      and jq(FA["bind"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
-check("delete chain: client -> peers -> flows -> execs -> clear -> verify",
-      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "peers", "flows", "execs", "clear", "verify"]
+      jq(FA["intent"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
+      and jq(FA["intent"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
+check("delete chain: client -> flows -> claimget -> peers -> execs -> clear -> verify -> handover -> claimdel",
+      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "flows", "claimget", "peers", "execs", "clear", "verify", "handover", "claimdel"]
       and FD["verify"]["dependsOn"]["name"] == "clear" and "verb" not in FD["verify"])
 items = jq(FD["clear"]["dependsOn"]["iterator"], fx(client=FFX["client_bound"]))
 check("clear: one PUT that empties ONLY this key (client, flow and other keys untouched)",
@@ -884,12 +877,63 @@ for desc, kw in (("realm gone (404)", dict(clientError=[{"code": 404}])), ("clie
 check("status is typed by statusSchema, covering exactly the composed fields",
       fres["observeApiRef"].get("statusSchema") == {"realm": "string", "clientId": "string", "type": "string",
                                                     "flowAlias": "string", "bound": "boolean", "clientUuid": "string",
-                                                    "flowId": "string", "currentFlowId": "string", "reason": "string", "boundFlow": "string"}
+                                                    "flowId": "string", "currentFlowId": "string", "reason": "string"}
       and sorted(fres["identifiers"] + fres["additionalStatusFields"]) == sorted(fres["observeApiRef"]["statusSchema"]))
 check("the KeycloakClient update still merges authenticationFlowBindingOverrides (partialFields), "
       "so a client edit never drops a key it does not declare",
       "authenticationFlowBindingOverrides" in next(v for v in next(d for d in docs if d.get("kind") == "RestDefinition"
           and d["metadata"]["name"].endswith("-client"))["spec"]["resource"]["verbsDescription"] if v["action"] == "update")["partialFields"])
+
+FOTHER = dict(claimget=lease("u9", ns="kogns", name="a"))
+FCL = dict(client=FFX["client_bound"], flows=FFX["flows"])
+FLP = jq(unwrap(FO["claimget"]["path"]).strip(), fx())
+check("client claim: read by name with a query; the name depends on realm, clientId and type",
+      FLP.startswith("/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-") and FLP.endswith("?pretty=false")
+      and jq(unwrap(FO["claimget"]["path"]).strip(), fx(clientId="other")) != FLP and jq(unwrap(FO["claimget"]["path"]).strip(), fx(type="direct_grant")) != FLP, FLP)
+st = jq(FOF, fx(**FCL, **FOTHER))
+check("client claim: somebody else holds it -> not bound even though the override equals the flow; the reason names the holder",
+      st["bound"] is False and "kogns/a" in st["reason"], st)
+check("client claim: somebody else's -> no intention, no PUT; the apply raises naming the holder",
+      jq(FA["intent"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], **FOTHER)) == []
+      and "kogns/a" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=FFX["client_unbound"], flows=FFX["flows"], **FOTHER, holderobj={"metadata": {"uid": "u9"}}))).stderr)
+check("client claim: holder gone (404) -> taken over with the resourceVersion; alive -> not",
+      len(jq(FA["takeover"]["dependsOn"]["iterator"], fx(**FCL, **FOTHER, holderError=[{"code": 404}]))) == 1
+      and jq(FA["takeover"]["dependsOn"]["iterator"], fx(**FCL, **FOTHER, holderobj={"metadata": {"uid": "u9"}})) == [])
+st = jq(FOF, fx(**FCL, claimget=None, claimGetError=[{"code": 403}]))
+check("client claim: unreadable -> not bound, nothing written", st["bound"] is False and "cannot read the claim" in st["reason"], st)
+check("client intent: `next` is written before the PUT, `bound` after; the second writer guard still holds",
+      jq(FA["intent"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"]))[0]["body"]["metadata"]["annotations"]["kog.krateo.io/next"] == "stepup-browser"
+      and jq(FA["intent"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], kclients=FFX["kclients_rival"])) == []
+      and jq(FA["confirm"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], intent=lease("u1", nxt="stepup-browser", rv="6")))[0]["body"]["metadata"]["annotations"]["kog.krateo.io/bound"] == "stepup-browser")
+FCUR = dict(client=FFX["client_bound"], flows=FFX["flows"])
+FCLR = [{"realm": "krateo", "cu": "c-step", "body": {"clientId": "stepup-test", "authenticationFlowBindingOverrides": {"browser": ""}}}]
+def fsucc(alias, uid="u2", deleting=False, wait=None):
+    sp = {"realm": "krateo", "clientId": "stepup-test", "type": "browser", "flowAlias": alias}
+    if wait:
+        sp["waitFor"] = wait
+    md = {"name": "s", "namespace": "kogns", "uid": uid, "creationTimestamp": "2026-12-22T11:00:00Z"}
+    if deleting:
+        md["deletionTimestamp"] = "2026-12-22T12:00:00Z"
+    return {"metadata": md, "spec": sp, "status": {}}
+check("client delete: the holder alone clears the key, then deletes the claim with preconditions",
+      jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR)) == FCLR
+      and jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR))[0]["body"] == {"preconditions": {"uid": "L1", "resourceVersion": "5"}} and FD["claimdel"]["verb"] == "DELETE")
+check("client delete: a NON-holder writes nothing", jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER)) == []
+      and jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER)) == [] and jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER)) == [])
+check("client delete: a successor naming the same flow leaves the key, the claim is handed over",
+      jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [fsucc("stepup-browser")]})) == []
+      and jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [fsucc("stepup-browser")]}))[0]["body"]["spec"]["holderIdentity"] == "u2")
+check("client delete: a successor naming another flow that exists gets its flow set, never an empty key; a missing one clears",
+      jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [fsucc("stepup-browser-2")]}))[0]["body"]["authenticationFlowBindingOverrides"] == {"browser": "f-step2"}
+      and jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [fsucc("nope")]})) == FCLR)
+check("client delete: a successor being deleted is no successor", jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [fsucc("stepup-browser-2", deleting=True)]})) == FCLR)
+check("client delete: an unreadable claim raises and writes nothing", raises(FDF, fx(**FCUR, claimget=None, claimGetError=[{"code": 403}])) and jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, claimget=None, claimGetError=[{"code": 403}])) == [])
+check("client delete: no claim and the list unreadable raises; no claim and alone is its own owner",
+      raises(FDF, fx(**FCUR, claimget=None, claimGetError=[{"code": 404}], peers=None, peersError=[{"code": 403}]))
+      and jq(FD["clear"]["dependsOn"]["iterator"], fx(**FCUR, claimget=None, claimGetError=[{"code": 404}])) == FCLR)
+check("client delete: a failed handover or claim deletion (409) raises",
+      raises(FDF, fx(**FCUR, verify=FFX["verify_cleared"], claimdelError=[{"code": 409}]))
+      and raises(FDF, fx(**FCUR, peers={"items": [fsucc("stepup-browser")]}, handoverError=[{"code": 409}])))
 
 
 # ===========================================================================
@@ -1347,10 +1391,19 @@ def rb(name, uid, created, alias="my-flow", bound="", deleting=False, wait=None,
 ME = rb("b", "u1", "2026-12-22T10:00:00Z")
 
 
+def lease(holder="u1", bound="", nxt="", ns="kogns", name="b", rv="5", uid="L1"):
+    """The claim of the slot as a fresh GET returns it."""
+    return {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+            "metadata": {"name": "kogflow-x", "namespace": "kogns", "uid": uid, "resourceVersion": rv,
+                         "annotations": {"kog.krateo.io/holder-namespace": ns, "kog.krateo.io/holder-name": name,
+                                         "kog.krateo.io/bound": bound, "kog.krateo.io/next": nxt}},
+            "spec": {"holderIdentity": holder}}
+
+
 def rx(cur=None, peers=None, **stages):
     d = {"name": "b", "namespace": "kogns", "uid": "u1", "realm": "r1", "type": "browser", "flowAlias": "my-flow", "spec": RSPEC,
          "rlm": {"realm": "r1", "browserFlow": "browser", "directGrantFlow": "direct grant", "resetCredentialsFlow": "reset credentials"},
-         "flows": RFLOWS, "peers": {"items": [ME] if peers is None else peers}}
+         "flows": RFLOWS, "claimget": lease("u1"), "peers": {"items": [] if peers is None else peers}}
     if cur is not None:
         d["rlm"] = dict(d["rlm"], **cur)
     d.update(stages)
@@ -1380,7 +1433,7 @@ for desc, kw in (("realm lookup 401", dict(realmError=[{"code": 401}])), ("flows
                  ("transport failure as text", dict(realmError=["dial tcp: refused"]))):
     check(f"observe: {desc} -> raises, never absent", raises(ROF, rx(**kw)))
 check("apply: every stage before the write tolerates failure, the filter decides",
-      all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows", "peers", "execs", "bind")))
+      all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows", "claimpost", "claimget", "holderobj", "takeover", "execs", "intent", "bind", "confirm")))
 for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
                       ("flow missing", dict(flowAlias="nope"), "alias nope not found in realm r1"),
                       ("lookup 503", dict(rlm=[], realmError=[{"code": 503}]), "lookup failed")):
@@ -1388,11 +1441,11 @@ for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}],
           raises(RAF, rx(**kw)) and msg in sh(["jq", "-c", RAF], input=json.dumps(rx(**kw))).stderr
           and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])
 for t_, field_ in (("browser", "browserFlow"), ("directGrant", "directGrantFlow"), ("resetCredentials", "resetCredentialsFlow")):
-    items = jq(RA["bind"]["dependsOn"]["iterator"], rx(type=t_, peers=[rb("b", "u1", "2026-12-22T10:00:00Z", type_=t_)]))
+    items = jq(RA["bind"]["dependsOn"]["iterator"], rx(type=t_, intent=lease("u1", nxt="my-flow")))
     check(f"bind {t_}: one PUT of ONLY the one field",
           items == [{"realm": "r1", "body": {field_: "my-flow"}}] and RA["bind"].get("verb") == "PUT"
           and unwrap(RA["bind"]["payload"]) == ".body" and jq(unwrap(RA["bind"]["path"]), items[0]) == "/admin/realms/r1", items)
-check("apply succeeds when both resolved, and returns only what it bound (status.boundFlow)", jq(RAF, rx()) == {"boundFlow": "my-flow"})
+check("apply succeeds with an empty object when both resolved and the claim is held", jq(RAF, rx()) == {})
 check("apply: a failed write raises, nothing is claimed as bound", raises(RAF, rx(bindError=[{"code": 500}])))
 EX_PARTIAL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "DISABLED"}, {"requirement": "REQUIRED"}]
 EX_FULL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "ALTERNATIVE", "authenticationFlow": True}, {"requirement": "REQUIRED"}]
@@ -1408,7 +1461,7 @@ check("waitFor: an incomplete flow is not bound, and the message says how far it
 W = rx(spec=dict(RSPEC, **WAIT), execs=EX_PARTIAL[:1] + [{"requirement": "REQUIRED"}, {"requirement": "REQUIRED"}])
 check("waitFor: counted but not configured -> still waiting", jq(RA["bind"]["dependsOn"]["iterator"], dict(W, execs=[{"requirement": "REQUIRED"}] * 3)) == [])
 W = rx(spec=dict(RSPEC, **WAIT), execs=EX_FULL)
-check("waitFor: a complete flow is bound", len(jq(RA["bind"]["dependsOn"]["iterator"], W)) == 1 and jq(RAF, W) == {"boundFlow": "my-flow"})
+check("waitFor: a complete flow gets its intention written, and the apply succeeds", len(jq(RA["intent"]["dependsOn"]["iterator"], W)) == 1 and jq(RAF, W) == {})
 check("waitFor: a failed executions listing raises", raises(RAF, rx(spec=dict(RSPEC, **WAIT), execsError=[{"code": 500}])))
 for t_, field_, builtin in (("browser", "browserFlow", "browser"), ("directGrant", "directGrantFlow", "direct grant"),
                             ("resetCredentials", "resetCredentialsFlow", "reset credentials")):
@@ -1427,72 +1480,154 @@ check("delete: a failed rebind write -> raises", raises(RDF, rx(cur=HOLD, rebind
 check("delete: the verification did not return the realm (no object, no 404) -> raises", raises(RDF, rx(cur=HOLD, verify=[])))
 check("delete: a realm lookup that returns nothing and no 404 -> raises, never 'gone'", raises(RDF, rx(rlm=[])))
 
-# --- KeycloakRealmFlowBinding: ONE OWNER per (realm, type) -----------------------------------------------------------------
-OLDER = rb("a", "u0", "2026-12-22T09:00:00Z")
-YOUNGER = rb("c", "u2", "2026-12-22T11:00:00Z")
-SPEC_W = dict(RSPEC, **WAIT)
+# --- KeycloakRealmFlowBinding: the CLAIM -----------------------------------------------------------------------------------
+KEY_R = "realm|r1|browser"
+CP = RA["claimpost"]["dependsOn"]["iterator"]
+IN = RA["intent"]["dependsOn"]["iterator"]
 BI = RA["bind"]["dependsOn"]["iterator"]
+CF = RA["confirm"]["dependsOn"]["iterator"]
+HO = RA["holderobj"]["dependsOn"]["iterator"]
+TO = RA["takeover"]["dependsOn"]["iterator"]
 RB_ = RD_["rebind"]["dependsOn"]["iterator"]
-st = jq(ROF, rx(cur=HOLD, peers=[ME, YOUNGER]))
-check("owner: the oldest binding of the slot is bound and up to date", st["bound"] is True and st["reason"] == "", st)
-st = jq(ROF, rx(cur=HOLD, peers=[OLDER, ME]))
-check("owner: a younger binding is NOT bound even if the field holds its flow; the reason names the owner",
-      st["bound"] is False and "owns the browser flow of realm r1 (kogns/a, the oldest)" in st["reason"] and jq(R_UP, {"spec": RSPEC, "status": st}) is False, st)
-check("owner: the younger binding writes nothing and raises, naming the owner",
-      jq(BI, rx(peers=[OLDER, ME])) == [] and raises(RAF, rx(peers=[OLDER, ME])) and "kogns/a" in sh(["jq", "-c", RAF], input=json.dumps(rx(peers=[OLDER, ME]))).stderr)
-check("owner: the oldest writes, whatever the order of the list", len(jq(BI, rx(peers=[YOUNGER, ME, rb("z", "u9", "2026-12-22T12:00:00Z")]))) == 1)
-TIE_A = rb("a", "u0", "2026-12-22T10:00:00Z"); TIE_Z = rb("z", "uz", "2026-12-22T10:00:00Z")
-check("owner: the same creationTimestamp is decided by uid (u0 < u1)", jq(BI, rx(peers=[ME, TIE_A])) == [] and len(jq(BI, rx(peers=[ME, TIE_Z]))) == 1)
-check("owner: another type or another realm is another slot",
-      len(jq(BI, rx(peers=[rb("a", "u0", "2026-12-22T09:00:00Z", type_="directGrant"), rb("d", "u3", "2026-12-22T09:00:00Z", realm="r2"), ME]))) == 1)
-check("owner: an object being deleted still counts as the owner while it has the finalizer",
-      jq(BI, rx(peers=[rb("a", "u0", "2026-12-22T09:00:00Z", deleting=True), ME])) == [])
-for desc, how in (("the list failed", lambda d: d.update(peers={"items": []}, peersError=[{"code": 403}])),
-                  ("no list was returned", lambda d: d.pop("peers")),
-                  ("this very object is not in the list (a stale list)", lambda d: d.update(peers={"items": [OLDER, YOUNGER]}))):
-    d = rx(cur=HOLD)
-    how(d)
+HAND = RD_["handover"]["dependsOn"]["iterator"]
+CDEL = RD_["claimdel"]["dependsOn"]["iterator"]
+LP = jq(unwrap(RO["claimget"]["path"]).strip(), rx())
+check("claim: the observe, apply and delete read the claim by NAME with a query (snowplow sends that to the API server, never to its copy)",
+      LP.startswith("/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-") and LP.endswith("?pretty=false")
+      and jq(unwrap(RA["claimget"]["path"]).strip(), rx()) == LP and jq(unwrap(RD_["claimget"]["path"]).strip(), rx()) == LP, LP)
+check("claim: the name depends on realm and type (another slot, another claim), and is a valid DNS name",
+      jq(unwrap(RO["claimget"]["path"]).strip(), rx(type="directGrant")) != LP and jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="r2")) != LP
+      and re.fullmatch(r"[a-z0-9-]+", LP.rsplit("/", 1)[1].split("?")[0]) is not None, LP)
+check("claim: the peers list is a hint read with ?limit (always fresh)", RD_["peers"]["path"].endswith("keycloakrealmflowbindings?limit=500"))
+check("claim: a POST creates it, holder = this binding's uid, with namespace and name as annotations, nothing bound",
+      jq(CP, rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
+      and jq(CP, rx())[0]["body"]["metadata"]["annotations"] == {"kog.krateo.io/holder-namespace": "kogns", "kog.krateo.io/holder-name": "b",
+                                                                 "kog.krateo.io/bound": "", "kog.krateo.io/next": ""}
+      and RA["claimpost"]["verb"] == "POST" and RA["claimpost"]["errorKey"] == "claimPostError")
+check("claim: no POST while the realm or the flow is missing", jq(CP, rx(flowAlias="nope")) == [] and jq(CP, rx(rlm=[])) == [])
+check("claim: the PUT to Keycloak hangs on the intention, never on the POST (a stage whose dependsOn failed is not sent)",
+      RA["bind"]["dependsOn"]["name"] == "intent" and RA["intent"]["dependsOn"]["name"] == "execs" and RA["claimget"]["dependsOn"]["name"] == "claimpost")
+# holder is me: 409 and mine = success
+check("claim: 409 on the POST and the holder is me -> success", jq(RAF, rx(claimPostError=[{"code": 409}])) == {})
+check("claim: another error on the POST raises", raises(RAF, rx(claimPostError=[{"code": 500}])) and raises(RAF, rx(claimPostError=[{"code": 403}])))
+# somebody else's
+OTHER = dict(claimget=lease("u9", ns="kogns", name="a"))
+st = jq(ROF, rx(cur=HOLD, **OTHER))
+check("claim: somebody else holds it -> not bound even if the field holds this binding's flow; the reason names the holder",
+      st["bound"] is False and "kogns/a" in st["reason"] and jq(R_UP, {"spec": RSPEC, "status": st}) is False, st)
+check("claim: somebody else's -> nothing is written (no intention, no PUT, no confirmation) and the apply raises, naming the holder",
+      IN and jq(IN, rx(**OTHER, holderobj={"metadata": {"uid": "u9"}})) == [] and jq(BI, rx(**OTHER)) == [] and jq(CF, rx(**OTHER)) == []
+      and "kogns/a" in sh(["jq", "-c", RAF], input=json.dumps(rx(**OTHER, holderobj={"metadata": {"uid": "u9"}}))).stderr)
+st = jq(ROF, rx(cur=HOLD))
+check("claim: mine -> bound", st["bound"] is True and st["reason"] == "", st)
+d = rx(cur=HOLD); d.pop("claimget"); d["claimGetError"] = [{"code": 404}]
+st = jq(ROF, d)
+check("claim: no claim yet but the realm already holds the flow -> not bound yet (it is claimed first), the reason says so; 404 is a known answer",
+      st["bound"] is False and "claim of this slot is not taken yet" in st["reason"], st)
+# holder gone / holder unreadable
+check("takeover: nothing is taken while the holder is alive (GET by name: same uid)",
+      jq(HO, rx(**OTHER)) == [{"ns": "kogns", "n": "a"}] and jq(TO, rx(**OTHER, holderobj={"metadata": {"uid": "u9"}})) == [])
+check("takeover: a holder that is 404 is gone -> the claim is taken over with a PUT carrying its resourceVersion",
+      jq(TO, rx(**OTHER, holderError=[{"code": 404}]))[0]["body"]["spec"]["holderIdentity"] == "u1"
+      and jq(TO, rx(**OTHER, holderError=[{"code": 404}]))[0]["body"]["metadata"]["resourceVersion"] == "5")
+check("takeover: a holder with another uid under the same name is gone", len(jq(TO, rx(**OTHER, holderobj={"metadata": {"uid": "other"}}))) == 1)
+check("takeover: a holder that is being deleted is NOT gone", jq(TO, rx(**OTHER, holderobj={"metadata": {"uid": "u9", "deletionTimestamp": "2026-12-22T12:00:00Z"}})) == [])
+check("takeover: any other error reading the holder -> nothing is taken", jq(TO, rx(**OTHER, holderError=[{"code": 500}])) == [])
+check("takeover: the apply raises once (retried), the next one finds itself the holder",
+      raises(RAF, rx(**OTHER, holderError=[{"code": 404}])) and "no longer exists" in sh(["jq", "-c", RAF], input=json.dumps(rx(**OTHER, holderError=[{"code": 404}]))).stderr)
+# claim unreadable
+for desc, kw in (("403", dict(claimGetError=[{"code": 403}])), ("no answer at all", dict(claimGetError=[{"code": 500}]))):
+    d = rx(cur=HOLD, **kw); d.pop("claimget")
     st = jq(ROF, d)
-    check(f"owner unknown ({desc}): observe not bound with a reason, apply raises, nothing written",
-          st["bound"] is False and "cannot determine which binding owns this slot" in st["reason"] and raises(RAF, d) and jq(BI, d) == [], st)
-    check(f"owner unknown ({desc}): the delete writes nothing and raises", raises(RDF, d) and jq(RB_, d) == [])
-# waitFor holds back only the FIRST binding of an alias
-INC = EX_PARTIAL
-check("waitFor: first binding (nothing bound before) with an incomplete flow waits",
-      jq(BI, rx(spec=SPEC_W, execs=INC)) == [] and jq(RA["execs"]["dependsOn"]["iterator"], rx(spec=SPEC_W)) != [])
-ME_B = rb("b", "u1", "2026-12-22T10:00:00Z", bound="my-flow", wait=WAIT["waitFor"])
-check("waitFor: a flow this binding bound before is repaired even when the flow is incomplete now (and no executions listing is asked for)",
-      len(jq(BI, rx(spec=SPEC_W, execs=INC, peers=[ME_B]))) == 1 and jq(RA["execs"]["dependsOn"]["iterator"], rx(spec=SPEC_W, peers=[ME_B])) == [])
-ME_OLD = rb("b", "u1", "2026-12-22T10:00:00Z", bound="my-flow-2", wait=WAIT["waitFor"])
-check("waitFor: a CHANGED alias is a first binding again: incomplete -> waits, the message says how far",
-      jq(BI, rx(spec=SPEC_W, execs=INC, peers=[ME_OLD])) == [] and "is not complete: 2 of 3 steps" in sh(["jq", "-c", RAF], input=json.dumps(rx(spec=SPEC_W, execs=INC, peers=[ME_OLD]))).stderr)
-st = jq(ROF, rx(spec=SPEC_W, execs=INC, peers=[ME_OLD]))
+    check(f"claim unreadable ({desc}): observe not bound with a reason, apply raises, nothing written, the delete raises",
+          st["bound"] is False and "cannot read the claim" in st["reason"] and raises(RAF, d) and jq(IN, d) == [] and raises(RDF, d), st)
+# the intention before the PUT, then confirm
+INT = rx(intent=lease("u1", nxt="my-flow", rv="6"))
+check("intent: the flow is written down as `next` BEFORE the PUT, with the claim's resourceVersion as the precondition",
+      jq(IN, rx())[0]["body"]["metadata"]["annotations"]["kog.krateo.io/next"] == "my-flow"
+      and jq(IN, rx())[0]["body"]["metadata"]["resourceVersion"] == "5" and jq(IN, rx())[0]["body"]["metadata"]["annotations"]["kog.krateo.io/bound"] == ""
+      and RA["intent"]["verb"] == "PUT")
+check("intent: the last CONFIRMED flow is kept while the next one is written",
+      jq(IN, rx(claimget=lease("u1", bound="old")))[0]["body"]["metadata"]["annotations"]["kog.krateo.io/bound"] == "old")
+check("intent: nothing when the realm already holds the flow (no write needed)", jq(IN, rx(cur=HOLD)) == [])
+check("bind: the PUT is sent only after the intention succeeded", jq(BI, rx()) == [] and len(jq(BI, INT)) == 1
+      and jq(BI, dict(INT, intentError=[{"code": 409}])) == [])
+check("confirm: after the PUT the flow is recorded as `bound`, `next` is cleared, with the intention's resourceVersion",
+      jq(CF, INT)[0]["body"]["metadata"]["annotations"]["kog.krateo.io/bound"] == "my-flow"
+      and jq(CF, INT)[0]["body"]["metadata"]["annotations"]["kog.krateo.io/next"] == ""
+      and jq(CF, INT)[0]["body"]["metadata"]["resourceVersion"] == "6")
+check("confirm: not when the PUT failed", jq(CF, dict(INT, bindError=[{"code": 500}])) == [])
+check("confirm: adoption: the realm already holds the flow and the claim is mine -> recorded without a write to Keycloak",
+      len(jq(CF, rx(cur=HOLD))) == 1 and jq(IN, rx(cur=HOLD)) == [])
+check("apply: a lost intention (claim changed under it, 409) raises and nothing else is sent",
+      raises(RAF, dict(rx(), intentError=[{"code": 409}])) and jq(BI, dict(INT, intentError=[{"code": 409}])) == [])
+check("apply: the PUT failing raises (not claimed bound); the confirmation failing raises (retried)",
+      raises(RAF, dict(INT, bindError=[{"code": 500}])) and raises(RAF, dict(INT, confirmError=[{"code": 409}])))
+# waitFor only for the first binding of an alias
+SPEC_W = dict(RSPEC, **WAIT)
+check("waitFor: first binding (nothing bound before) with an incomplete flow waits: no intention, the message says how far",
+      jq(IN, rx(spec=SPEC_W, execs=EX_PARTIAL)) == [] and raises(RAF, rx(spec=SPEC_W, execs=EX_PARTIAL))
+      and "is not complete: 2 of 3 steps" in sh(["jq", "-c", RAF], input=json.dumps(rx(spec=SPEC_W, execs=EX_PARTIAL))).stderr
+      and len(jq(RA["execs"]["dependsOn"]["iterator"], rx(spec=SPEC_W))) == 1)
+check("waitFor: a flow this binding bound before (claim bound == alias) is repaired whatever the flow looks like now, no executions listing is asked for",
+      len(jq(IN, rx(spec=SPEC_W, execs=EX_PARTIAL, claimget=lease("u1", bound="my-flow")))) == 1
+      and jq(RA["execs"]["dependsOn"]["iterator"], rx(spec=SPEC_W, claimget=lease("u1", bound="my-flow"))) == []
+      and jq(RAF, rx(spec=SPEC_W, execs=EX_PARTIAL, claimget=lease("u1", bound="my-flow"))) == {})
+check("waitFor: an intention already written (next == alias) is not held back again", len(jq(IN, rx(spec=SPEC_W, execs=EX_PARTIAL, claimget=lease("u1", nxt="my-flow")))) == 1)
+check("waitFor: a CHANGED alias is a first binding again", jq(IN, rx(spec=SPEC_W, execs=EX_PARTIAL, claimget=lease("u1", bound="my-flow-2"))) == [])
+st = jq(ROF, rx(spec=SPEC_W, execs=EX_PARTIAL, claimget=lease("u1", bound="my-flow-2")))
 check("waitFor: the progress is also in status.reason (when the controller hands the spec to the observe)", "is not complete: 2 of 3 steps, 1 of 1 configured" in st["reason"], st)
 # delete
 def rbk(**kw):
     return jq(RB_, rx(**kw))
-check("delete: remembers what was bound: spec edited to another alias, the realm still holds the old one (boundFlow) -> rebound to the built-in",
-      rbk(cur={"browserFlow": "my-flow-2"}, peers=[rb("b", "u1", "2026-12-22T10:00:00Z", bound="my-flow-2")]) == [{"realm": "r1", "body": {"browserFlow": "browser"}}])
-check("delete: edited alias and the realm holds neither the new alias nor boundFlow -> left alone",
-      rbk(cur={"browserFlow": "set-by-hand"}, peers=[rb("b", "u1", "2026-12-22T10:00:00Z", bound="my-flow-2")]) == [])
-check("delete: the owner alone -> the built-in flow", rbk(cur=HOLD) == [{"realm": "r1", "body": {"browserFlow": "browser"}}])
-check("delete: a non-owner writes NOTHING", rbk(cur=HOLD, peers=[OLDER, ME]) == [] and jq(RDF, rx(cur=HOLD, peers=[OLDER, ME], verify=HOLD)) == {})
-check("delete: the owner with a successor that names the SAME alias leaves the field (never the built-in flow in between)",
-      rbk(cur=HOLD, peers=[ME, YOUNGER]) == [] and jq(RDF, rx(cur=HOLD, peers=[ME, YOUNGER], verify=HOLD)) == {})
+BUILTIN = [{"realm": "r1", "body": {"browserFlow": "browser"}}]
+check("delete: the holder alone, the realm holds the flow -> the built-in flow, then the claim is deleted with uid and resourceVersion preconditions",
+      rbk(cur=HOLD) == BUILTIN
+      and jq(CDEL, rx(cur=HOLD)) == [{"path": LP.split("?")[0], "body": {"preconditions": {"uid": "L1", "resourceVersion": "5"}}}]
+      and RD_["claimdel"]["verb"] == "DELETE" and jq(HAND, rx(cur=HOLD)) == [])
+check("delete: remembers what was bound: the spec was edited to another alias, the realm still holds `bound` -> the built-in flow",
+      rbk(cur={"browserFlow": "my-flow-2"}, claimget=lease("u1", bound="my-flow-2")) == BUILTIN)
+check("delete: ... or `next` (the controller died between the intention and the PUT)",
+      rbk(cur={"browserFlow": "my-flow-2"}, claimget=lease("u1", bound="old", nxt="my-flow-2")) == BUILTIN)
+check("delete: the realm holds none of the flow, bound or next -> left alone (but the claim is released)",
+      rbk(cur={"browserFlow": "set-by-hand"}, claimget=lease("u1", bound="my-flow-2")) == [] and len(jq(CDEL, rx(cur={"browserFlow": "set-by-hand"}))) == 1)
+check("delete: a NON-holder writes nothing: no rebind, no handover, no claim deletion; released",
+      rbk(cur=HOLD, **OTHER) == [] and jq(HAND, rx(cur=HOLD, **OTHER)) == [] and jq(CDEL, rx(cur=HOLD, **OTHER)) == []
+      and jq(RDF, rx(cur=HOLD, **OTHER, verify=HOLD)) == {})
+d = rx(cur=HOLD); d.pop("claimget"); d["claimGetError"] = [{"code": 404}]
+check("delete: no claim (a binding made before the claim existed) and no other binding of the slot -> it is its own owner",
+      jq(RB_, d) == BUILTIN and jq(CDEL, d) == [])
+check("delete: no claim and another live binding of the slot -> not the owner, writes nothing",
+      jq(RB_, dict(d, peers={"items": [rb("c", "u2", "2026-12-22T11:00:00Z")]})) == [])
+check("delete: no claim and the list unreadable -> raises (nothing is written)", raises(RDF, dict(d, peers=None, peersError=[{"code": 403}])))
+SUCC_SAME = rb("c", "u2", "2026-12-22T11:00:00Z")
+check("delete: a successor naming the SAME alias: the field is left as it is (never the built-in flow), the claim is handed over",
+      rbk(cur=HOLD, peers=[SUCC_SAME]) == []
+      and jq(HAND, rx(cur=HOLD, peers=[SUCC_SAME]))[0]["body"]["spec"]["holderIdentity"] == "u2"
+      and jq(HAND, rx(cur=HOLD, peers=[SUCC_SAME]))[0]["body"]["metadata"]["annotations"]["kog.krateo.io/bound"] == "my-flow"
+      and jq(HAND, rx(cur=HOLD, peers=[SUCC_SAME]))[0]["body"]["metadata"]["resourceVersion"] == "5"
+      and jq(CDEL, rx(cur=HOLD, peers=[SUCC_SAME])) == [] and RD_["handover"]["verb"] == "PUT"
+      and jq(RDF, rx(cur=HOLD, peers=[SUCC_SAME], verify=HOLD)) == {})
 SUCC2 = rb("c", "u2", "2026-12-22T11:00:00Z", alias="my-flow-2")
-check("delete: the owner with a successor that names ANOTHER alias that exists binds the successor's flow",
-      rbk(cur=HOLD, peers=[ME, SUCC2]) == [{"realm": "r1", "body": {"browserFlow": "my-flow-2"}}]
-      and jq(RDF, rx(cur=HOLD, peers=[ME, SUCC2], verify={"browserFlow": "my-flow-2"})) == {}
-      and raises(RDF, rx(cur=HOLD, peers=[ME, SUCC2], verify={"browserFlow": "browser"})))
-check("delete: ... but the successor's flow is not there -> the built-in flow",
-      rbk(cur=HOLD, peers=[ME, rb("c", "u2", "2026-12-22T11:00:00Z", alias="nope")]) == [{"realm": "r1", "body": {"browserFlow": "browser"}}])
+check("delete: a successor naming ANOTHER alias that exists binds the successor's flow; the built-in flow is never written",
+      rbk(cur=HOLD, peers=[SUCC2]) == [{"realm": "r1", "body": {"browserFlow": "my-flow-2"}}]
+      and jq(RDF, rx(cur=HOLD, peers=[SUCC2], verify={"browserFlow": "my-flow-2"})) == {}
+      and raises(RDF, rx(cur=HOLD, peers=[SUCC2], verify={"browserFlow": "browser"})))
+check("delete: ... the successor's flow is not there -> the built-in flow, the claim is still handed over",
+      rbk(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", alias="nope")]) == BUILTIN
+      and len(jq(HAND, rx(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", alias="nope")]))) == 1)
 SUCC_W = rb("c", "u2", "2026-12-22T11:00:00Z", alias="my-flow-2", wait=WAIT["waitFor"])
 check("delete: ... or not complete -> the built-in flow; complete -> the successor's flow",
-      rbk(cur=HOLD, peers=[ME, SUCC_W], execs=INC) == [{"realm": "r1", "body": {"browserFlow": "browser"}}]
-      and rbk(cur=HOLD, peers=[ME, SUCC_W], execs=EX_FULL) == [{"realm": "r1", "body": {"browserFlow": "my-flow-2"}}]
-      and jq(RD_["execs"]["dependsOn"]["iterator"], rx(cur=HOLD, peers=[ME, SUCC_W])) == [{"realm": "r1", "alias": "my-flow-2"}])
-check("delete: a successor that is itself being deleted is no successor",
-      rbk(cur=HOLD, peers=[ME, rb("c", "u2", "2026-12-22T11:00:00Z", deleting=True)]) == [{"realm": "r1", "body": {"browserFlow": "browser"}}])
+      rbk(cur=HOLD, peers=[SUCC_W], execs=EX_PARTIAL) == BUILTIN
+      and rbk(cur=HOLD, peers=[SUCC_W], execs=EX_FULL) == [{"realm": "r1", "body": {"browserFlow": "my-flow-2"}}]
+      and jq(RD_["execs"]["dependsOn"]["iterator"], rx(cur=HOLD, peers=[SUCC_W])) == [{"realm": "r1", "alias": "my-flow-2"}])
+check("delete: a successor that is itself being deleted is no successor; the oldest live one is chosen",
+      rbk(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", deleting=True)]) == BUILTIN
+      and jq(HAND, rx(cur=HOLD, peers=[rb("z", "u3", "2026-12-22T13:00:00Z"), rb("y", "u4", "2026-12-22T12:00:00Z")]))[0]["body"]["spec"]["holderIdentity"] == "u4")
+check("delete: the handover or the claim deletion failing (409: the claim changed under it) raises; deleting an already-deleted claim (404) does not",
+      raises(RDF, rx(cur=HOLD, verify={"browserFlow": "browser"}, claimdelError=[{"code": 409}]))
+      and raises(RDF, rx(cur=HOLD, peers=[SUCC_SAME], verify=HOLD, handoverError=[{"code": 409}]))
+      and jq(RDF, rx(cur=HOLD, verify={"browserFlow": "browser"}, claimdelError=[{"code": 404}])) == {})
 
 # ---------------------------------------------------------------------------
 print()

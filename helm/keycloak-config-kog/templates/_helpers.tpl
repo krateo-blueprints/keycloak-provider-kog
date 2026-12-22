@@ -36,25 +36,47 @@ in baseUrl, e.g. /keycloak, is carried over). */ -}}
 {{- end -}}
 
 {{- /*
-jq definitions shared by the flow-binding RESTActions (realm and client kind): WHICH binding owns a slot.
-A slot is what one binding writes: (realm, type) for KeycloakRealmFlowBinding, (realm, clientId, type) for KeycloakClientFlowBinding.
-The caller passes `slot` as a filter over one binding object of the list (`.spec...`), written in terms of variables it has bound.
-The list is the cluster-wide list of the kind's own objects (stage `peers`), the objects being deleted included while they still
-have the finalizer. The owner is the OLDEST of them by creationTimestamp, then uid. Only the owner writes.
-Input of every definition: the RESTAction's root (extras: uid, name, namespace, ...; stage results: peers, peersError).
-An unreadable list, or a list that does not contain this very object (a stale list), is UNKNOWN, never "no other binding".
+The CLAIM of a flow-binding slot (shared by KeycloakRealmFlowBinding and KeycloakClientFlowBinding).
+A slot is what one binding writes: (realm, type) for the realm kind, (realm, clientId, type) for the client kind. Its owner is whoever
+holds the CLAIM: one coordination.k8s.io Lease in the release namespace with a FIXED name derived from the slot (and from the Keycloak
+address), so that the API server, not a list, makes the owner unique: POST creates it (201), 409 means somebody holds it.
+holderIdentity is the holder's uid; annotations carry the holder's namespace and name, and what the holder bound:
+  kog.krateo.io/bound = the last flow CONFIRMED bound, kog.krateo.io/next = the flow about to be bound (written BEFORE the write to
+  Keycloak), so a delete finds the flow whatever happened in between. Every read of the claim and of the holder is a GET by name with a
+  query (?pretty=false), which snowplow always sends to the API server (never to its copy). Writes carry the claim's resourceVersion.
 */ -}}
-{{- define "keycloak-config-kog.owner.defs" -}}
-def perrs: (.peersError // []) | if type == "array" then . else [.] end;
-def plist: if (perrs | length) > 0 or ((.peers | type) != "object") or ((.peers.items | type) != "array") then null else .peers.items end;
-def slotof(f): ((plist // []) | map(select(f))) | sort_by([.metadata.creationTimestamp, .metadata.uid]);
-def me(f): .uid as $u | (slotof(f) | map(select(.metadata.uid == $u)))[0];
-def ownerof(f): slotof(f)[0];
-def known(f): (plist != null) and (me(f) != null);
-def amowner(f): .uid as $u | ownerof(f).metadata.uid == $u;
-def ownername(f): ownerof(f) | "\(.metadata.namespace)/\(.metadata.name)";
-def boundflow(f): me(f).status.boundFlow // "";
-def pmsg: if plist == null then "cannot determine which binding owns this slot: listing the bindings failed" else "cannot determine which binding owns this slot: this object is not in the list yet" end;
+{{- define "keycloak-config-kog.claim.prefix" -}}
+{{- .Values.keycloak.baseUrl | sha256sum | trunc 10 -}}
+{{- end -}}
+{{- define "keycloak-config-kog.claim.defs" -}}
+def enc: "0123456789abcdefghijklmnopqrstuvwxyz" as $d | explode | map(if . < 1296 then ($d[(. / 36 | floor):((. / 36 | floor) + 1)] + $d[(. % 36):((. % 36) + 1)]) else error("a character of this slot's name cannot be used in the name of its claim") end) | join("");
+def lname($key): "kogflow-{{ include "keycloak-config-kog.claim.prefix" . }}-" + ($key | enc);
+def lpath($key): "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + lname($key);
+def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+def has404($e): ([($e // []) | .[] | select((type == "object") and (.code == 404))] | length) > 0;
+def has409($e): ([($e // []) | .[] | select((type == "object") and (.code == 409))] | length) > 0;
+def hardp($e): ([($e // []) | .[] | select((type != "object") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0;
+def claim: (.claimget | if type == "object" and .kind == "Lease" then . else null end);
+def holder: claim.spec.holderIdentity // "";
+def ann($k): (claim.metadata.annotations // {})[$k] // "";
+def cbound: ann("kog.krateo.io/bound");
+def cnext: ann("kog.krateo.io/next");
+def holderref: (ann("kog.krateo.io/holder-namespace") + "/" + ann("kog.krateo.io/holder-name"));
+def mine: (claim != null) and (holder == .uid);
+def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not));
+def holdergone: has404(.holderError) or (((.holderobj | type) == "object") and ((.holderobj.metadata.uid // "") != holder));
+def claimbody($key; $b; $n): {apiVersion: "coordination.k8s.io/v1", kind: "Lease",
+  metadata: {name: lname($key), namespace: "{{ .Release.Namespace }}",
+             annotations: {"kog.krateo.io/holder-namespace": .namespace, "kog.krateo.io/holder-name": .name, "kog.krateo.io/bound": $b, "kog.krateo.io/next": $n}},
+  spec: {holderIdentity: .uid}};
+def withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {"kog.krateo.io/bound": $b, "kog.krateo.io/next": $n});
+def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim
+  | .spec.holderIdentity = $u
+  | .metadata.annotations = ((.metadata.annotations // {}) + {"kog.krateo.io/holder-namespace": $ns, "kog.krateo.io/holder-name": $nm});
+def handoverbody($cl; $suid; $sns; $sname; $sb): $cl
+  | .spec.holderIdentity = $suid
+  | .metadata.annotations = ((.metadata.annotations // {}) + {"kog.krateo.io/holder-namespace": $sns, "kog.krateo.io/holder-name": $sname, "kog.krateo.io/bound": $sb, "kog.krateo.io/next": ""});
+def othermsg: "another binding holds the claim of this slot (\(holderref), the first to claim it); this one writes nothing";
 def gatew($w; $ex): if $w == null then {ok: true}
   else ([($ex // []) | arrays | .[] | select((.requirement // "") != "DISABLED")]) as $e
     | ($e | length) as $n
@@ -63,8 +85,61 @@ def gatew($w; $ex): if $w == null then {ok: true}
     | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
 def gatemsgw($fa; $w; $ex): gatew($w; $ex) | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
 {{- end -}}
+{{- /* The four claim stages of an APPLY (POST claim, GET it fresh, GET the holder, take over a holder that is gone). Params: root, after, hdr, key, guard, plural. */ -}}
+{{- define "keycloak-config-kog.claim.take" -}}
+{{- $r := .root }}
+- name: claimpost
+  dependsOn:
+    name: {{ .after }}
+    iterator: >-
+      {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
+      {{ .hdr }}
+      {{ .key }} as $key
+      | if {{ .guard }} then [{body: claimbody($key; ""; "")}] else [] end
+  verb: POST
+  headers:
+    - "Content-Type: application/json"
+  path: /apis/coordination.k8s.io/v1/namespaces/{{ $r.Release.Namespace }}/leases
+  payload: '${ .body }'
+  continueOnError: true
+  errorKey: claimPostError
+- name: claimget
+  dependsOn:
+    name: claimpost
+  path: >-
+    ${ {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
+    {{ .hdr }}
+    lpath({{ .key }}) + "?pretty=false" }
+  continueOnError: true
+  errorKey: claimGetError
+- name: holderobj
+  dependsOn:
+    name: claimget
+    iterator: >-
+      {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
+      if (claim != null) and (mine | not)
+      then [{ns: ann("kog.krateo.io/holder-namespace"), n: ann("kog.krateo.io/holder-name")}] else [] end
+  path: '${ "/apis/{{ $r.Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/{{ .plural }}/" + (.n | @uri) + "?pretty=false" }'
+  continueOnError: true
+  errorKey: holderError
+- name: takeover
+  dependsOn:
+    name: holderobj
+    iterator: >-
+      {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
+      {{ .hdr }}
+      {{ .key }} as $key
+      | if (claim != null) and (mine | not) and holdergone then [{path: lpath($key), body: takeoverbody}] else [] end
+  verb: PUT
+  headers:
+    - "Content-Type: application/json"
+  path: '${ .path }'
+  payload: '${ .body }'
+  continueOnError: true
+  errorKey: takeoverError
+{{- end -}}
 
-{{- /* The delete decision of KeycloakRealmFlowBinding (used by the iterator of the rebind stage and by the filter): see restactions-realmflowbinding.yaml. */ -}}
+{{- /* The delete decision of KeycloakRealmFlowBinding (the execs, rebind, handover and claimdel iterators and the filter share it): see restactions-realmflowbinding.yaml. */ -}}
 {{- define "keycloak-config-kog.realmflowbinding.decide" -}}
 def decide:
   .flowAlias as $fa | .realm as $realm | .type as $t | .uid as $u
@@ -72,41 +147,50 @@ def decide:
   | {browser: "browser", directGrant: "direct grant", resetCredentials: "reset credentials"}[.type] as $builtin
   | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
   | (($r[$field]) // "") as $cur
-  | boundflow((.spec.realm == $realm and .spec.type == $t)) as $bf
-  | known((.spec.realm == $realm and .spec.type == $t)) as $kn
-  | (if $kn then amowner((.spec.realm == $realm and .spec.type == $t)) else false end) as $own
-  | ((slotof((.spec.realm == $realm and .spec.type == $t)) | map(select((.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))))[0]) as $s
+  | cbound as $b
+  | cnext as $n
+  | (.peers | if type == "object" and ((.items | type) == "array") then .items else null end) as $pl
+  | (($pl // []) | map(select((.spec.realm == $realm) and (.spec.type == $t) and (.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))) | sort_by([.metadata.creationTimestamp, .metadata.uid])) as $others
+  | ($others[0]) as $s
   | ($s.spec.flowAlias // "") as $sa
   | ((([.flows // [] | arrays | .[] | select(.alias == $sa)])[0]) // null) as $sf
-  | {realm: $realm, field: $field, flow: $fa} + (
-      if $r == null then {gone: true}
-      elif ($cur != $fa) and (($bf == "") or ($cur != $bf)) then {write: false}
-      elif ($kn | not) then {unknown: true}
-      elif ($own | not) then {write: false}
-      elif $s == null then {write: true, target: $builtin}
-      elif $sa == $cur then {write: false}
-      elif ($sf != null) and (gatew($s.spec.waitFor // null; .execs).ok) then {write: true, target: $sa}
-      else {write: true, target: $builtin} end);
+  | has404(.claimGetError) as $noclaim
+  | {realm: $realm, type: $t, field: $field, sa: $sa, swait: ($s.spec.waitFor // null), suid: ($s.metadata.uid // ""), sns: ($s.metadata.namespace // ""), sname: ($s.metadata.name // "")}
+    + (if $r == null then {gone: true, release: true, sbound: ""}
+       elif claimunknown then {unknown: "the claim of this slot cannot be read"}
+       elif ($noclaim | not) and (mine | not) then {release: false, write: false}
+       elif $noclaim and ($pl == null) then {unknown: "the list of bindings cannot be read and no claim exists"}
+       elif $noclaim and (($others | length) > 0) then {release: false, write: false}
+       else (($cur == $fa) or (($b != "") and ($cur == $b)) or (($n != "") and ($cur == $n))) as $holds
+         | if ($holds | not) then {release: true, write: false, sbound: (if ($sa != "") and ($cur == $sa) then $sa else "" end)}
+           elif $s == null then {release: true, write: true, target: $builtin, sbound: ""}
+           elif $sa == $cur then {release: true, write: false, sbound: $sa}
+           elif ($sf != null) and (gatew($s.spec.waitFor // null; .execs).ok) then {release: true, write: true, target: $sa, sbound: $sa}
+           else {release: true, write: true, target: $builtin, sbound: ""} end
+       end);
 {{- end -}}
 
-{{- /* The delete decision of KeycloakClientFlowBinding (used by the iterator of the clear stage and by the filter): see restactions-clientflowbinding.yaml. */ -}}
+{{- /* The delete decision of KeycloakClientFlowBinding (the execs, clear, handover and claimdel iterators and the filter share it): see restactions-clientflowbinding.yaml. */ -}}
 {{- define "keycloak-config-kog.clientflowbinding.decide" -}}
 def decide:
-  .clientId as $cid | .realm as $realm | .type as $t | .uid as $u | .flowAlias as $fa
+  .flowAlias as $fa | .realm as $realm | .clientId as $cid | .type as $t | .uid as $u
   | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
-  | known((.spec.realm == $realm and .spec.clientId == $cid and .spec.type == $t)) as $kn
-  | (if $kn then amowner((.spec.realm == $realm and .spec.clientId == $cid and .spec.type == $t)) else false end) as $own
-  | ((slotof((.spec.realm == $realm and .spec.clientId == $cid and .spec.type == $t)) | map(select((.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))))[0]) as $s
+  | (.peers | if type == "object" and ((.items | type) == "array") then .items else null end) as $pl
+  | (($pl // []) | map(select((.spec.realm == $realm) and (.spec.clientId == $cid) and (.spec.type == $t) and (.metadata.uid != $u) and ((.metadata.deletionTimestamp // "") == ""))) | sort_by([.metadata.creationTimestamp, .metadata.uid])) as $others
+  | ($others[0]) as $s
   | ($s.spec.flowAlias // "") as $sa
   | ((([.flows // [] | arrays | .[] | select(.alias == $sa)])[0]) // null) as $sf
   | ((($c.authenticationFlowBindingOverrides // {})[$t]) // "") as $cur
-  | {realm: $realm, type: $t, cid: $cid} + (
-      if $c == null then {gone: true}
-      elif ((($c.authenticationFlowBindingOverrides // {}) | has($t)) | not) then {write: false}
-      elif ($kn | not) then {unknown: true}
-      elif ($own | not) then {write: false}
-      elif $s == null then {write: true, target: "", cu: $c.id}
-      elif ($sf != null) and ($sf.id == $cur) then {write: false}
-      elif ($sf != null) and (gatew($s.spec.waitFor // null; .execs).ok) then {write: true, target: $sf.id, cu: $c.id}
-      else {write: true, target: "", cu: $c.id} end);
+  | has404(.claimGetError) as $noclaim
+  | {realm: $realm, type: $t, cid: $cid, cu: ($c.id // ""), sa: $sa, swait: ($s.spec.waitFor // null), suid: ($s.metadata.uid // ""), sns: ($s.metadata.namespace // ""), sname: ($s.metadata.name // "")}
+    + (if $c == null then {gone: true, release: true, sbound: ""}
+       elif claimunknown then {unknown: "the claim of this slot cannot be read"}
+       elif ($noclaim | not) and (mine | not) then {release: false, write: false}
+       elif $noclaim and ($pl == null) then {unknown: "the list of bindings cannot be read and no claim exists"}
+       elif $noclaim and (($others | length) > 0) then {release: false, write: false}
+       elif ((($c.authenticationFlowBindingOverrides // {}) | has($t)) | not) then {release: true, write: false, sbound: ""}
+       elif $s == null then {release: true, write: true, target: "", sbound: ""}
+       elif ($sf != null) and ($sf.id == $cur) then {release: true, write: false, sbound: $sa}
+       elif ($sf != null) and (gatew($s.spec.waitFor // null; .execs).ok) then {release: true, write: true, target: $sf.id, sbound: $sa}
+       else {release: true, write: true, target: "", sbound: ""} end);
 {{- end -}}
