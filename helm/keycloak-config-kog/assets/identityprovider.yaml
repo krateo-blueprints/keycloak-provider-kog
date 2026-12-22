@@ -45,6 +45,13 @@ components:
           type: boolean
         firstBrokerLoginFlowAlias:
           type: string
+        postBrokerLoginFlowAlias:
+          type: string
+          description: Alias of the authentication flow that runs after every sign-in through this provider, once
+            the user is linked or created. The flow must exist (Keycloak refuses an unknown alias). Keycloak reads
+            an absent or empty alias on an update as "no flow", so the provider's flow is exactly what its custom
+            resource names at the time of an update; to remove the flow, set the field to an empty string or
+            remove it, then delete the flow itself (Keycloak refuses to delete a flow a provider still uses).
         config:
           type: object
           description: Provider settings (clientId, authorizationUrl, ...). Do NOT put clientSecret

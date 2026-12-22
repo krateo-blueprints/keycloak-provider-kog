@@ -344,6 +344,12 @@ components:
         directGrantFlow:
           type: string
           description: Alias of the realm direct-grant flow.
+        resetCredentialsFlow:
+          type: string
+          description: Alias of the realm reset-credentials ("Forgot password?") flow. The flow must exist when
+            the realm is created or updated (Keycloak refuses an unknown alias). A realm whose CR omits this field
+            keeps the flow it has; Keycloak has no way to unbind a realm flow, so to stop using a flow, name another
+            flow (for example the built-in `reset credentials`), then delete the first.
         attributes:
           type: object
           additionalProperties:
