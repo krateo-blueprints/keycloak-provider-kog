@@ -1618,7 +1618,8 @@ check("claim: the peers list is read with a harmless query (always fresh) and NO
 check("claim: a POST creates it, holder = this binding's uid, with namespace and name as annotations, nothing bound",
       jq(CP, rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
       and jq(CP, rx())[0]["body"]["metadata"]["annotations"] == {"kog.krateo.io/holder-namespace": "kogns", "kog.krateo.io/holder-name": "b",
-                                                                 "kog.krateo.io/bound": "", "kog.krateo.io/next": ""}
+                                                                 "kog.krateo.io/bound": "", "kog.krateo.io/next": "",
+                                                                 "kog.krateo.io/slot": '["realm","r1","browser"]'}
       and RA["claimpost"]["verb"] == "POST" and RA["claimpost"]["errorKey"] == "claimPostError")
 check("claim: no POST while the realm or the flow is missing", jq(CP, rx(flowAlias="nope")) == [] and jq(CP, rx(rlm=[])) == [])
 check("claim: the PUT to Keycloak hangs on the intention, never on the POST (a stage whose dependsOn failed is not sent)",

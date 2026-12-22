@@ -94,7 +94,7 @@ spec:
     | (.spec.waitFor // null) as $w
     | gatew($w; .execs) as $g
     | ((cbound == $fa) or (cnext == $fa)) as $past
-    | {bound: (($r != null) and ($f != null) and $mine and ($cur == $fa)),
+    | {bound: (($r != null) and ($f != null) and $mine and ($cu | not) and ($cur == $fa)),
        flowId: ($f.id // ""),
        currentFlow: $cur,
        reason: (if $r == null then "realm \($realm) not found"

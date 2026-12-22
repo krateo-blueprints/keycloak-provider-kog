@@ -116,7 +116,7 @@ spec:
     | (.spec.waitFor // null) as $w
     | gatew($w; .execs) as $g
     | ((cbound == $fa) or (cnext == $fa)) as $past
-    | {bound: (($rivals | length) == 0 and ($ku | not) and ($c != null) and ($f != null) and $mine and ($cur == $f.id)),
+    | {bound: (($rivals | length) == 0 and ($ku | not) and ($c != null) and ($f != null) and $mine and ($cu | not) and ($cur == $f.id)),
        clientUuid: ($c.id // ""),
        flowId: ($f.id // ""),
        currentFlowId: $cur,
