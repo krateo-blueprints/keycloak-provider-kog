@@ -23,8 +23,8 @@
 #            back through the admin API, then the browser flow is asserted: 89 days signs in, 91 days is sent to update-password (the password
 #            grant does not evaluate it). If Keycloak does not keep createdDate the run says so and asserts the stored policy only
 #   (e)      session caps (ssoSessionMaxLifespan 120, ssoSessionIdleTimeout 60 declared on a KeycloakRealm): a session refreshed every 10 s is
-#            refused after the max lifespan plus Keycloak's window (measured worst case printed), a never-refreshed session is refused after
-#            the idle timeout plus the window (probes at 30..215 s), and a refresh at 30 s gets 200
+#            refused at the max lifespan (measured seconds printed), a never-refreshed session is refused after
+#            the idle timeout (probes at 30..215 s), and a refresh at 30 s gets 200
 # Needs kind, kubectl, helm, jq, curl, python3 with pyyaml, openssl, docker. Every credential is generated inside the run and handed to
 # the cluster through a Secret; none is printed. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -561,11 +561,11 @@ while :; do
   [ "$el" -gt 330 ] && break
   sleep 2
 done
-[ -n "$contfail" ] && [ "$contfail" -le 280 ] && pass "(e) max lifespan: a session refreshed every 10 s was refused after $contfail s (MEASURED worst case; cap 120 s plus Keycloak's 120 s window = 240 s allowed, 280 s asserted)" || fail "(e) max lifespan: continuous session refused at '${contfail:-never}' s"
+[ -n "$contfail" ] && [ "$contfail" -le 150 ] && pass "(e) max lifespan: a session refreshed every 10 s was refused after $contfail s (MEASURED; limit 120 s, at most 150 s asserted)" || fail "(e) max lifespan: continuous session refused at '${contfail:-never}' s"
 [ "$contrefs" -ge 6 ] && pass "(e) control: the continuous session was refreshed $contrefs times, past the 60 s idle limit, before the max lifespan cut it" || fail "(e) control: only $contrefs refreshes accepted"
 [ "${pr[30]:-}" = 200 ] && pass "(e) control: a refresh at 30 s (before either limit) gets 200" || fail "(e) control: refresh at 30 s HTTP ${pr[30]:-none}"
 first=; for t in $PROBES; do [ "${pr[$t]:-}" != 200 ] && { first=$t; break; }; done
-[ "${pr[215]:-}" != 200 ] && [ -n "${pr[215]:-}" ] && pass "(e) idle: a session never refreshed was first refused at the ${first}s probe (idle 60 s plus Keycloak's 120 s window = 180 s; refused at 215 s asserted)" || fail "(e) idle: the 215 s probe HTTP '${pr[215]:-none}'"
+[ -n "$first" ] && [ -n "${pr[$first]:-}" ] && [ "$first" -le 100 ] && pass "(e) idle: a session never refreshed was first refused at the ${first}s probe (limit 60 s; by the 100 s probe asserted)" || fail "(e) idle: the 215 s probe HTTP '${pr[215]:-none}'"
 
 step "cleanup"
 REALM=master
