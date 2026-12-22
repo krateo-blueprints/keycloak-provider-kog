@@ -45,6 +45,28 @@ spec:
       # the reconcile converges once it does.
       continueOnError: true
       errorKey: executionsError
+    # The VALUES of the authenticator config attached to this execution (GET .../authentication/config/{id}), so that the
+    # drift check compares what Keycloak holds with what the CR declares (a value-only change is then an update). The
+    # iterator is empty when the execution is absent or has no config: the stage does not apply.
+    - name: attached
+      dependsOn:
+        name: executions
+        iterator: >-
+          (.subFlow // false) as $sub
+          | (.alias // "") as $alias
+          | (.provider // "") as $prov
+          | ((((.executions // [])
+               | map(select(((.level // 0) == 0)
+                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
+                          else (.providerId == $prov) end))))[0]) // null) as $e
+          | if ($e == null) or (($e.authenticationConfig // null) == null) then []
+            else [{realm: .realm, configId: $e.authenticationConfig}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/config/" + .configId }'
+      continueOnError: true
+      errorKey: attachedError
   filter: |-
     (.subFlow // false) as $sub
     | (.alias // "") as $alias
@@ -61,7 +83,8 @@ spec:
             index: ($m[0].index // 0),
             level: ($m[0].level // 0),
             priority: ($m[0].priority // -1),
-            configured: (($m[0].authenticationConfig // null) != null)}
+            configured: (($m[0].authenticationConfig // null) != null),
+            configValues: ((((.attached // null) | if type == "array" then (.[0] // {}) else (. // {}) end).config // {}))}
       end
     | . + $ids
 ---
@@ -255,7 +278,7 @@ spec:
       payload: '${ {alias: .alias, config: .config} }'
       continueOnError: true
       errorKey: configCreateError
-    # ...and PUT .../authenticator-config/{id} (idempotent re-apply of the desired
+    # ...and PUT .../authentication/config/{id} (idempotent re-apply of the desired
     # values) when one is already attached.
     - name: configupdate
       dependsOn:
@@ -278,7 +301,7 @@ spec:
       verb: PUT
       headers:
         - "Content-Type: application/json"
-      path: '${ "/admin/realms/" + .realm + "/authenticator-config/" + .configId }'
+      path: '${ "/admin/realms/" + .realm + "/authentication/config/" + .configId }'
       payload: '${ {id: .configId, alias: .alias, config: .config} }'
       continueOnError: true
       errorKey: configUpdateError

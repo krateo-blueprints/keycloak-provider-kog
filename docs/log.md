@@ -11,6 +11,24 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
+
+**Why.** The execution kind adopts the steps of a realm's built-in flows (for example `reset-credential-email` of "reset credentials") and sets an
+authenticator config on them. Drift detection of that config was presence-only: once a config was attached, changing a value in `spec.config` (say
+`force-login` `"true"` to `"false"`) changed nothing, because the requirement was unchanged and so no update ran; a change made in Keycloak behind the
+controller's back was never repaired either. Writing a setting back to Keycloak's original value was therefore impossible. Also, the update
+stage that PUTs a config used `/admin/realms/{realm}/authenticator-config/{id}`, which Keycloak does not serve (its path is `/authentication/config/{id}`);
+the failure was swallowed by `continueOnError`, so the PUT never took effect.
+
+**What.** The observe RESTAction reads the attached config (`GET /authentication/config/{id}`, only when the matched execution has one) and composes its
+values into a new status field `configValues`; `upToDateExpr` adds: every key declared in `spec.config` equals the live value. Only declared keys are compared.
+The config PUT now addresses `/authentication/config/{id}`.
+
+**Upgrading.** No new spec field. A CR that declares no `config` is unaffected. A CR whose declared config already matches Keycloak's is unchanged; one that
+differs (never applied before) is now updated once. oasgen-provider regenerates the CRD for the new status field; the delegation-wiring tests
+(`tests/delegation/run.py`) cover the composed status and the predicate, and `tests/execution-config/run.sh` proves it on a real Keycloak (workflow
+`execution-config`): adopt, a value-only change, repair of a change behind the controller's back, no flapping, requirement, orphan deletion.
+
 ## 2026-12-20 — KeycloakSubGroup
 
 **Why.** Nothing declared a subgroup: `KeycloakGroup` posts to `/groups`, which only creates top-level groups, so subgroups such as `/tenants/team-a`

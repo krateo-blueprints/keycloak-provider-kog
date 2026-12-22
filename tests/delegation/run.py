@@ -12,7 +12,7 @@
 # What is asserted (the four wiring behaviours called out in review):
 #   1. observe select/compose  — the observe filter picks the level-0 entry by
 #      provider (execution) / displayName (subflow) and composes
-#      {found,id,requirement,index,level,priority,configured}; a 404/empty
+#      {found,id,requirement,index,level,priority,configured,configValues}; a 404/empty
 #      listing composes {found:false}.
 #   2. create fan-out (self-gating) — the create iterator emits exactly ONE POST
 #      body when the execution is absent (correct verb-kind + priority), and an
@@ -100,6 +100,7 @@ OBSERVE_FILTER = ras["observe"]["spec"]["filter"]
 CREATE_STAGES = {s["name"]: s for s in ras["create"]["spec"]["api"]}
 UPDATE_STAGES = {s["name"]: s for s in ras["update"]["spec"]["api"]}
 DELETE_STAGES = {s["name"]: s for s in ras["delete"]["spec"]["api"]}
+OBSERVE_STAGES = {s["name"]: s for s in ras["observe"]["spec"]["api"]}
 
 print(f"extracted from rendered chart: observe filter, "
       f"{len(CREATE_STAGES)} create / {len(UPDATE_STAGES)} update / {len(DELETE_STAGES)} delete stages, "
@@ -130,9 +131,11 @@ def exec_ids(spec):
             "alias": spec.get("alias", ""), "subFlow": spec.get("subFlow", False)}
 
 
-def observe(spec, listing):
+def observe(spec, listing, attached=None):
     d = extras(spec, include_spec=False)
     d["executions"] = listing              # 404-tolerant list stage output
+    if attached is not None:
+        d["attached"] = attached           # the `attached` stage's output: one GET .../authentication/config/{id} per iterator item
     return jq(OBSERVE_FILTER, d)
 
 
@@ -163,7 +166,7 @@ print("\n== observe: select level-0 entry + compose status ==")
 s = observe(COOKIE, LISTING)
 check("execution match composes found+id+requirement+priority",
       s == {"found": True, "id": "exec-cookie", "requirement": "ALTERNATIVE",
-            "index": 0, "level": 0, "priority": 10, "configured": False, **exec_ids(COOKIE)}, s)
+            "index": 0, "level": 0, "priority": 10, "configured": False, "configValues": {}, **exec_ids(COOKIE)}, s)
 
 s = observe(FORMS, LISTING)
 check("subflow matched by authenticationFlow+displayName (not providerId)",
@@ -220,8 +223,37 @@ check("upToDate=false on requirement drift",
       up_to_date(dict(COOKIE, requirement="REQUIRED"), observe(COOKIE, LISTING)) is False)
 check("upToDate=false on priority drift",
       up_to_date(dict(COOKIE, priority=99), observe(COOKIE, LISTING)) is False)
-check("upToDate=false when config declared but not attached (presence-only)",
+check("upToDate=false when config declared but not attached ",
       up_to_date(dict(COOKIE, config={"x": "y"}), observe(COOKIE, LISTING)) is False)
+
+# the VALUES of the attached config: a declared key whose value differs from what Keycloak holds is drift, an equal one is not,
+# and a key Keycloak holds that the CR does not declare is not compared
+CFG = {"id": "cfg-loa2", "alias": "loa2-condition", "config": {"loa-condition-level": "2", "loa-max-age": "0", "extra": "kept"}}
+for shape, attached in (("one object", CFG), ("a list of one", [CFG])):
+    s = observe(LOA2COND, LOA2_LISTING, attached)
+    check(f"observe composes the attached config's values ({shape})", s.get("configValues") == CFG["config"], s)
+    check(f"upToDate=true when every declared config value equals Keycloak's, an undeclared live key ignored ({shape})", up_to_date(LOA2COND, s) is True, s)
+    check(f"upToDate=false when a declared config value differs ({shape})",
+          up_to_date(dict(LOA2COND, config={"loa-condition-level": "2", "loa-max-age": "5"}), s) is False)
+    check(f"upToDate=false when a declared config key is missing in Keycloak's ({shape})",
+          up_to_date(dict(LOA2COND, config={"loa-condition-level": "2", "new-key": "x"}), s) is False)
+s = observe(LOA2COND, LOA2_LISTING, [])
+check("an empty `attached` result composes configValues {} (a failed GET never raises)", s.get("configValues") == {} and s.get("configured") is True, s)
+check("upToDate=false when the config is attached but its values could not be read and values are declared", up_to_date(LOA2COND, s) is False)
+check("upToDate=true with no config declared, whatever Keycloak holds", up_to_date(COOKIE, observe(COOKIE, LISTING, CFG)) is True)
+
+# the `attached` stage: ONE GET, only for the matched execution, only when a config is attached
+it = OBSERVE_STAGES["attached"]["dependsOn"]["iterator"]
+def attached_items(spec, listing):
+    d = extras(spec, include_spec=False)
+    d["executions"] = listing
+    return jq(it, d)
+check("attached stage: one item {realm, configId} when the matched execution has a config",
+      attached_items(LOA2COND, LOA2_LISTING) == [{"realm": "mfa-demo", "configId": next(e["authenticationConfig"] for e in LOA2_LISTING if e["id"] == "exec-loa2-condition")}])
+check("attached stage: nothing when the execution has no config", attached_items(COOKIE, LISTING) == [])
+check("attached stage: nothing when the execution is absent", attached_items(NOPE, LISTING) == [] and attached_items(COOKIE, []) == [])
+check("the config PUT addresses /authentication/config/{id} (a path Keycloak serves)",
+      "/authentication/config/" in UPDATE_STAGES["configupdate"]["path"] and "authenticator-config" not in UPDATE_STAGES["configupdate"]["path"])
 
 
 # ===========================================================================

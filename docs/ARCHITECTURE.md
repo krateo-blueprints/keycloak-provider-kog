@@ -105,8 +105,8 @@ are realm-unique). Natural key: `(realm, flowAlias, provider)` for executions,
   executions, selects this one among the **level-0** entries and composes
   `.status` (`{found, id, requirement, index, level, priority, configured}`).
   Its `notFoundExpr` (gojq over `{spec,status}`) reports absence ⇒ **create**;
-  `upToDateExpr` reports requirement / priority / config-presence
-  drift ⇒ **update**.
+  `upToDateExpr` reports requirement / priority / config drift (a declared
+  config key missing in Keycloak's attached config, or holding another value) ⇒ **update**.
 - **`createApiRef`** POSTs `.../executions/execution` (`{provider, priority?}`)
   or `.../executions/flow` (`{alias, type, priority?}`) — `priority` is
   Keycloak's native ordering weight, so the child lands in the right position
@@ -118,7 +118,7 @@ are realm-unique). Natural key: `(realm, flowAlias, provider)` for executions,
   two iterator stages gated on the same drift condition — an empty iterator
   array is the "does not apply" case), and applies the authenticator `config`
   (POST `.../executions/{id}/config` when none is attached, idempotent PUT
-  `.../authenticator-config/{id}` otherwise).
+  `.../authentication/config/{id}` otherwise).
 - **`deleteApiRef`** re-lists and DELETEs by id, tolerating an already-gone
   parent flow (the iterator emits nothing and the finalizer is released). The
   RestDefinition also declares a plain **get verb** on
@@ -184,8 +184,7 @@ Operational findings from that run (wire these into any real deployment):
 converged by recreate — the recreated execution lands `DISABLED` (and a
 recreated **subflow** lands empty; its children CRs re-create themselves on
 their following reconciles), so requirement/config settle one-two resyncs later;
-config drift is **presence-only** (a value-only change is re-applied on the next
-requirement/priority drift, not by itself); duplicate providers under the same
+config drift covers the DECLARED keys only (the observe also reads the attached config; a key Keycloak holds that the CR does not declare is not compared, and the update PUT sends the declared keys); duplicate providers under the same
 parent are not distinguishable (declare one CR per `(flowAlias, provider)`);
 the **natural-key fields are create-only** — editing `provider`/`flowAlias`/
 `alias`/`subFlow` on a live CR re-targets the reconcile at a *new* execution and
