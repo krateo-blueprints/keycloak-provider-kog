@@ -1352,7 +1352,7 @@ check("apply: every stage before the write tolerates failure, the filter decides
       all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows")) and not RA["bind"].get("continueOnError"))
 for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
                       ("flow missing", dict(flowAlias="nope"), "alias nope not found in realm r1"),
-                      ("lookup 503", dict(realmError=[{"code": 503}]), "lookup failed")):
+                      ("lookup 503", dict(rlm=[], realmError=[{"code": 503}]), "lookup failed")):
     check(f"apply: {desc} -> raises, and the bind stage emits nothing",
           raises(RAF, rx(**kw)) and msg in sh(["jq", "-c", RAF], input=json.dumps(rx(**kw))).stderr
           and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])

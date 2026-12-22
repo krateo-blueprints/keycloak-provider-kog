@@ -20,7 +20,9 @@ before the realm), and a realm flow can only be rebound, never unbound.
 (`browser`, `directGrant`, `resetCredentials`) + `flowAlias`. The write is a `PUT` on the realm carrying only that one field; the whole realm is
 compared before and after in the test. A missing realm or flow is a waiting state that converges by itself; drift is put back; deleting rebinds the
 built-in flow before the finalizer is released (policy `orphan`: nothing changes). The only new values key is `restDefinitions.realmflowbinding.{enabled,kind}`.
-Proven by the `realm-flow-binding` workflow.
+Both flow bindings (realm and client) take an optional `spec.waitFor` (`executions`, `configured`): the flow is bound only once it has that many steps (and configs),
+so a flow applied together with its steps is never live half-built; without it the behaviour is as before. Proven by the `realm-flow-binding` workflow, including a sign-in loop
+that sees no failed sign-in while flow, steps and binding are applied and deleted.
 
 ## 2026-12-20 — KeycloakSubGroup
 

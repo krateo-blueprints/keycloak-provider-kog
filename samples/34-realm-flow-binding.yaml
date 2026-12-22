@@ -31,3 +31,7 @@ spec:
   realm: mfa-demo
   type: browser
   flowAlias: browser-mfa
+  # Bind only once the flow has all its steps (counted over the whole tree, requirement not DISABLED) and configs:
+  waitFor:
+    executions: 6
+    configured: 2
