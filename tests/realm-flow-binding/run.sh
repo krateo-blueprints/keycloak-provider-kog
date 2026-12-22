@@ -424,9 +424,27 @@ kc -n $NS delete $KD b-browser --timeout=300s >/dev/null && pass "b-browser dele
 [ "$(field $REALM browserFlow)" = browser ] && pass "browserFlow is the built-in 'browser' again" || fail "browserFlow is '$(field $REALM browserFlow)'"
 CODE=$(R DELETE $REALM "/authentication/flows/$(fid $REALM flow-b)" -o /dev/null -w '%{http_code}')
 [ "$CODE" = 204 ] && pass "flow-b deleted afterwards (204)" || fail "flow-b delete answered $CODE"
-kc -n $NS delete $KD b-dg b-rc --timeout=300s >/dev/null
+kc -n $NS delete $KD b-dg --timeout=300s >/dev/null
+kc -n $NS delete $KD b-rc --timeout=300s >/dev/null
 [ "$(field $REALM directGrantFlow)" = "direct grant" ] && [ "$(field $REALM resetCredentialsFlow)" = "reset credentials" ] && pass "directGrant and resetCredentials are the built-ins again" || fail "got '$(field $REALM directGrantFlow)' / '$(field $REALM resetCredentialsFlow)'"
 diff <(cat $WK/before.json) <(rest $REALM) >/dev/null && pass "after create, change, drift and delete the rest of the realm is still identical to the start" || fail "the realm changed over the run"
+
+step "H2. MEASURED, never a failure: two bindings of one realm deleted at the same moment (Keycloak writes the whole realm: the commit that lands second can write back the other one's old value)"
+LEFT=0; ROUNDS=5
+for i in $(seq 1 $ROUNDS); do
+  bnd b-dg $REALM directGrant flow-dg | kc apply -f - >/dev/null
+  bnd b-rc $REALM resetCredentials flow-rc | kc apply -f - >/dev/null
+  until_cmd 90 10 eval '[ "$(field $REALM directGrantFlow)" = flow-dg ] && [ "$(field $REALM resetCredentialsFlow)" = flow-rc ]' >/dev/null
+  kc -n $NS delete $KD b-dg b-rc --timeout=300s >/dev/null
+  d=$(field $REALM directGrantFlow); r=$(field $REALM resetCredentialsFlow); m=""
+  [ "$d" != "direct grant" ] && m="directGrant stayed at '$d'"
+  [ "$r" != "reset credentials" ] && m="$m resetCredentials stayed at '$r'"
+  if [ -n "$m" ]; then LEFT=$((LEFT + 1)); echo "  round $i: a field stayed behind: $m"; else echo "  round $i: both built-ins are back"; fi
+  # put the built-ins back by hand so that the next round and the later sections start clean
+  [ "$d" != "direct grant" ] && R PUT $REALM "" -d '{"directGrantFlow":"direct grant"}' -o /dev/null
+  [ "$r" != "reset credentials" ] && R PUT $REALM "" -d '{"resetCredentialsFlow":"reset credentials"}' -o /dev/null
+done
+echo "MEASURED two bindings of one realm deleted at the same moment: a field stayed behind in $LEFT of $ROUNDS rounds"
 
 step "I. delete with the deletion policy orphan: nothing changes"
 bnd o-browser $REALM browser flow-a 'krateo.io/deletion-policy: orphan' | kc apply -f - >/dev/null

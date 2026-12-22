@@ -124,6 +124,8 @@ realm and cannot exist before it, so Keycloak answers 500) and because a realm f
 One writer per key: do not name the same flow in `KeycloakRealm.spec.browserFlow`, `directGrantFlow` or `resetCredentialsFlow` for a realm that
 has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and type: two bindings (or a binding and a `KeycloakRealm`) naming different flows for the same field overwrite each other at each poll, and the guard that the client binding has against a `KeycloakClient` does not exist for realms.
 
+Two objects that write the same realm at the same moment can overwrite each other in Keycloak: it writes the whole realm, so the change that is stored last can bring back the other one's old value. While the objects exist, the next poll repairs it. When deleting several bindings of a realm, delete them one after the other and check the realm's flows afterwards: after a delete nobody repairs it, because the object is gone.
+
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI
 (`hack/audit-status-fields-live.py`, job `status-fields`) checks every declared field against a real
