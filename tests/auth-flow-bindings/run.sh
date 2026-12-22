@@ -243,9 +243,10 @@ upd_count() { # upd_count DEPLOY-SUFFIX NAME SINCE: update calls the controller 
 sync_wait() { sleep $(( iv * 5 / 2 )); }   # 2.5 poll intervals: long enough for two reconciles to have looked
 
 step "custom resources"
+for cfgk in KeycloakRealmConfiguration KeycloakIdentityProviderConfiguration KeycloakAuthenticationFlowConfiguration; do
 kc apply -f - >/dev/null <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1alpha1
-kind: KeycloakRealmConfiguration
+kind: $cfgk
 metadata:
   name: keycloak-admin
   namespace: $NS
@@ -257,6 +258,7 @@ spec:
         namespace: $NS
         key: token
 YAML
+done
 realm_cr() { # realm_cr NAME DISPLAYNAME [RESETFLOW]: the flow field is omitted entirely when not given
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
@@ -323,7 +325,8 @@ for k in keycloakrealms keycloakidentityproviders keycloakauthenticationflows; d
 done
 kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties | (.resetCredentialsFlow.type == "string") and (.browserFlow.type == "string")' >/dev/null \
   && pass "the generated realm CRD types spec.resetCredentialsFlow and spec.browserFlow as strings" || fail "spec.resetCredentialsFlow is not in the generated realm CRD"
-kc get crd $KI -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.postBrokerLoginFlowAlias.type == "string"' >/dev/null \
+crd_has_idp_field() { kc get crd $KI -o json | jq -e '[.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.postBrokerLoginFlowAlias.type] | any(. == "string")' >/dev/null; }
+waitfor 24 crd_has_idp_field \
   && pass "the generated provider CRD types spec.postBrokerLoginFlowAlias as a string" || fail "spec.postBrokerLoginFlowAlias is not in the generated provider CRD"
 
 step "create: a custom flow cannot be named at create (the realm has none yet); a built-in one can"
