@@ -239,6 +239,9 @@ cat > $WK/realm-values.yaml <<YAML
 realm:
   name: $RELEASE_REALM
   displayName: Compat
+  adminEvents:
+    enabled: true
+    includeRepresentation: true
 configuration:
   name: keycloak-admin
 oidcConfig:
@@ -276,9 +279,9 @@ CRDN=$(kc get crd -o name | grep -c keycloak.ogen.krateo.io)
 echo "CRDs of the group: $CRDN"
 [ "$CRDN" -ge "$RDN" ] && pass "every RestDefinition generated its CRD ($CRDN CRDs for $RDN RestDefinitions, Configuration CRDs included)" || fail "CRDs $CRDN < RestDefinitions $RDN"
 
-step "admin events of realm $RELEASE_REALM: recorded from now on"
-c=$(curl -sS -X PUT -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' "$LOCAL/admin/realms/$RELEASE_REALM" -d '{"adminEventsEnabled":true,"adminEventsDetailsEnabled":true}' -o /dev/null -w '%{http_code}')
-[ "$c" = 204 ] && pass "admin events switched on for $RELEASE_REALM" || fail "admin events: HTTP $c"
+step "admin events of realm $RELEASE_REALM: declared by the chart's values, so nothing is changed behind the controller's back"
+ev=$(curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$RELEASE_REALM" | jq -r '"\(.adminEventsEnabled) \(.adminEventsDetailsEnabled)"')
+[ "$ev" = "true true" ] && pass "admin events and their details are on, from the chart's values" || fail "admin events: $ev"
 evrep() { # what each UPDATE REALM event wrote: time and the scalar fields of its representation (names matching secret|password|key|token|smtp left out)
   curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$RELEASE_REALM/admin-events?max=5000&resourceTypes=REALM&operationTypes=UPDATE" | jq -r 'if type=="array" then .[] | "  UPDATE REALM at \(.time/1000|floor|todate): \((.representation // "{}") | fromjson? // {} | to_entries | map(select((.value|type)!="object" and (.value|type)!="array" and (.key|test("secret|password|key|token|smtp";"i")|not))) | map("\(.key)=\(.value|tostring|.[0:40])") | join(" "))" else "unreadable" end'
 }
