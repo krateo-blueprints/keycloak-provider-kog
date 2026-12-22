@@ -26,6 +26,17 @@ Both flow bindings (realm and client) take an optional `spec.waitFor` (`executio
 so a flow applied together with its steps is never live half-built; without it the behaviour is as before. Proven by the `realm-flow-binding` workflow, including a sign-in loop
 that sees no failed sign-in while flow, steps and binding are applied and deleted.
 
+## 2026-12-22 — unreleased: `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
+
+**Why.** Requiring a second factor at every sign-in route needs the flow that runs after a sign-in through an identity provider to be declared, as
+`firstBrokerLoginFlowAlias` already is.
+
+**What.** One optional string field, declared like its siblings in `assets/identityprovider.yaml`; a CR without it is unchanged. It is listed in
+`requirePresentFields`, so a flow removed in Keycloak is put back at the next poll instead of reading as up to date. Measured on a real Keycloak
+(26.8.3 among them) by the `auth-flow-bindings` workflow, and written down in [api.md](api.md): set, change and drift repair work; removing the field or `""`
+removes the flow, and **any update that does not name the flow removes one set by hand**; an unknown alias leaves Keycloak as it was and shows on the CR
+(`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first.
+
 ## 2026-12-20 — KeycloakSubGroup
 
 **Why.** Nothing declared a subgroup: `KeycloakGroup` posts to `/groups`, which only creates top-level groups, so subgroups such as `/tenants/team-a`

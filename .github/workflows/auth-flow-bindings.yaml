@@ -1,0 +1,81 @@
+name: auth-flow-bindings
+
+# Proves on a throwaway kind cluster with a real Keycloak that KeycloakIdentityProvider.postBrokerLoginFlowAlias is set, changed,
+# drift-repaired (also when the flow is removed in Keycloak) and removed as documented, that an unknown alias is reported on the
+# custom resource, and what happens to a flow set by hand: see tests/auth-flow-bindings/run.sh.
+# oasgen-provider / rest-dynamic-controller 1.16.0, on the blueprint chart default and on Keycloak 26.8.3. The run is long on
+# purpose: the proof waits whole poll intervals (the controller compares at every poll), so it takes about an hour.
+# No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "helm/keycloak-config-kog/assets/realm.yaml"
+      - "helm/keycloak-config-kog/assets/identityprovider.yaml"
+      - "helm/keycloak-config-kog/assets/authenticationflow.yaml"
+      - "helm/keycloak-config-kog/templates/rd-realm.yaml"
+      - "helm/keycloak-config-kog/templates/rd-identityprovider.yaml"
+      - "helm/keycloak-config-kog/templates/rd-authenticationflow.yaml"
+      - "tests/auth-flow-bindings/**"
+      - ".github/workflows/auth-flow-bindings.yaml"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that PR's older in-progress runs, which frees slots in the org's shared
+# concurrent-job cap. Every non-PR run (push to main, schedule, dispatch) gets its own group keyed on run_id, so it
+# never queues behind or cancels another run: a shared group would let a third quick push cancel the pending one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prove:
+    name: oasgen ${{ matrix.oasgen }}${{ matrix.keycloak && format(', Keycloak {0}', matrix.keycloak) || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - oasgen: "1.16.0"
+          - oasgen: "1.16.0"
+            keycloak: "26.8.3"
+            chart_version: "0.10.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # Installs the kind binary only; tests/auth-flow-bindings/run.sh creates its own cluster with an explicit kubeconfig.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Install pyyaml
+        run: python3 -m pip install --quiet pyyaml
+
+      - name: Prove
+        env:
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          # Empty = the script default (the published blueprint chart 0.4.2, Keycloak 26.6.3); 0.10.0 carries operator and server 26.8.3.
+          KC_CHART_VERSION: ${{ matrix.chart_version }}
+          OUT: ${{ runner.temp }}/out
+        run: tests/auth-flow-bindings/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### oasgen ${{ matrix.oasgen }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |poll interval|^SUMMARY|controller ' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: auth-flow-bindings-oasgen-${{ matrix.oasgen }}${{ matrix.keycloak && format('-kc{0}', matrix.keycloak) || '' }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn

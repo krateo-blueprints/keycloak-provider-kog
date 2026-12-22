@@ -22,6 +22,12 @@ spec:
     # {realm} parent path param auto-surfaces as a spec field.
     excludedSpecFields:
       - internalId
+    # A declared flow alias MISSING from Keycloak's object is drift (oasgen-provider `requirePresentFields`; the default skips a spec
+    # key the observed object lacks). Keycloak omits `postBrokerLoginFlowAlias` from GET while the provider has no post-login flow, so
+    # without this a flow removed in Keycloak read Ready/Synced and was never put back, which silently drops a step that every
+    # sign-in through the provider must go through. A spec that leaves the field out is not affected: only a path the CR declares is compared.
+    requirePresentFields:
+      - postBrokerLoginFlowAlias
     verbsDescription:
       # The IdP CLIENT SECRET is secret-sourced via RDC secretRef: the CR carries only
       # clientSecretRef {name,key}, and the controller writes the Secret's value into
