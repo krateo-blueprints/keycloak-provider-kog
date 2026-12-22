@@ -58,7 +58,7 @@ spec:
         name: flows
       path: >-
         ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .type as $t | lpath("realm|" + $realm + "|" + $t) + "?pretty=false" }
+        .realm as $realm | .type as $t | lpath(["realm", $realm, $t]) + "?pretty=false" }
       continueOnError: true
       errorKey: claimGetError
     - name: execs
@@ -98,6 +98,7 @@ spec:
        currentFlow: $cur,
        reason: (if $r == null then "realm \($realm) not found"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
+                elif keybad(["realm", $realm, $t]) then keymsg
                 elif $cu then "cannot read the claim of this slot: nothing is written"
                 elif $has and ($mine | not) then othermsg
                 elif ($cur != $fa) and ($past | not) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
@@ -139,7 +140,7 @@ spec:
       errorKey: flowsError
     {{- include "keycloak-config-kog.claim.take" (dict "root" . "after" "flows" "plural" "keycloakrealmflowbindings"
           "hdr" `.flowAlias as $fa | .realm as $realm | .type as $t | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f |`
-          "key" `("realm|" + $realm + "|" + $t)`
+          "key" `(["realm", $realm, $t])`
           "guard" `($r != null) and ($f != null)`) | nindent 4 }}
     - name: execs
       dependsOn:
@@ -168,7 +169,7 @@ spec:
           | gatew(.spec.waitFor // null; .execs) as $g
           | ((cbound == $fa) or (cnext == $fa)) as $past
           | if mine and ($r != null) and ($f != null) and ($past or $g.ok) and ($cur != $fa)
-            then [{path: lpath("realm|" + $realm + "|" + $t), body: withann(claim; cbound; $fa)}] else [] end
+            then [{path: lpath(["realm", $realm, $t]), body: withann(claim; cbound; $fa)}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
@@ -210,7 +211,7 @@ spec:
           | if mine and ($r != null) and ($f != null) and ($past or $g.ok)
                and (((.intentError // []) | length) == 0) and (((.bindError // []) | length) == 0)
                and (($cur == $fa) or ((.intent | type) == "object"))
-            then [{path: lpath("realm|" + $realm + "|" + $t), body: withann($base; $fa; "")}] else [] end
+            then [{path: lpath(["realm", $realm, $t]), body: withann($base; $fa; "")}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
@@ -231,6 +232,7 @@ spec:
       then error("Keycloak lookup failed: nothing was written, the binding is retried")
       elif $r == null then error("realm \($realm) not found")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
+      elif keybad(["realm", $realm, $t]) then error(keymsg)
       elif hardp(.claimPostError) then error("cannot create the claim of this slot: nothing was written, the binding is retried")
       elif claimunknown then error("cannot read the claim of this slot: nothing was written, the binding is retried")
       elif claim == null then error("the claim of this slot is not there after it was created: nothing was written, the binding is retried")
@@ -280,7 +282,7 @@ spec:
         name: flows
       path: >-
         ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .type as $t | lpath("realm|" + $realm + "|" + $t) + "?pretty=false" }
+        .realm as $realm | .type as $t | lpath(["realm", $realm, $t]) + "?pretty=false" }
       continueOnError: true
       errorKey: claimGetError
     - name: peers
@@ -338,7 +340,7 @@ spec:
           {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
           claim as $cl | mine as $m
           | decide | if ($cl != null) and $m and (.release == true) and (.sa != "")
-            then [{path: lpath("realm|" + .realm + "|" + .type), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
+            then [{path: lpath(["realm", .realm, .type]), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
@@ -354,7 +356,7 @@ spec:
           {{- include "keycloak-config-kog.realmflowbinding.decide" . | nindent 10 }}
           claim as $cl | mine as $m
           | decide | if ($cl != null) and $m and (.release == true) and (.sa == "")
-            then [{path: lpath("realm|" + .realm + "|" + .type),
+            then [{path: lpath(["realm", .realm, .type]),
                    body: {preconditions: {uid: $cl.metadata.uid, resourceVersion: $cl.metadata.resourceVersion}}}] else [] end
       verb: DELETE
       headers:

@@ -71,7 +71,7 @@ spec:
         name: kclients
       path: >-
         ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .clientId as $cid | .type as $t | lpath("client|" + $realm + "|" + $cid + "|" + $t) + "?pretty=false" }
+        .realm as $realm | .clientId as $cid | .type as $t | lpath(["client", $realm, $cid, $t]) + "?pretty=false" }
       continueOnError: true
       errorKey: claimGetError
     - name: execs
@@ -124,6 +124,7 @@ spec:
                 elif $c == null then "client \($cid) not found in realm \($realm)"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
                 elif $ku then kmsg
+                elif keybad(["client", $realm, $cid, $t]) then keymsg
                 elif $cu then "cannot read the claim of this slot: nothing is written"
                 elif $has and ($mine | not) then othermsg
                 elif ($cur != $f.id) and ($past | not) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
@@ -170,7 +171,7 @@ spec:
       errorKey: kclientsError
     {{- include "keycloak-config-kog.claim.take" (dict "root" . "after" "kclients" "plural" "keycloakclientflowbindings"
           "hdr" `.flowAlias as $fa | .realm as $realm | .clientId as $cid | .type as $t | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f |`
-          "key" `("client|" + $realm + "|" + $cid + "|" + $t)`
+          "key" `(["client", $realm, $cid, $t])`
           "guard" `($c != null) and ($f != null)`) | nindent 4 }}
     - name: execs
       dependsOn:
@@ -206,7 +207,7 @@ spec:
           | ((cbound == $fa) or (cnext == $fa)) as $past
           | (rivals($cid; $realm; $t) | length) as $nr
           | if mine and ($c != null) and ($f != null) and ($nr == 0) and (kunknown | not) and ($past or $g.ok) and ($cur != $f.id)
-            then [{path: lpath("client|" + $realm + "|" + $cid + "|" + $t), body: withann(claim; cbound; $fa)}] else [] end
+            then [{path: lpath(["client", $realm, $cid, $t]), body: withann(claim; cbound; $fa)}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
@@ -256,7 +257,7 @@ spec:
           | if mine and ($c != null) and ($f != null) and ($nr == 0) and (kunknown | not) and ($past or $g.ok)
                and (((.intentError // []) | length) == 0) and (((.bindError // []) | length) == 0)
                and (($cur == $f.id) or ((.intent | type) == "object"))
-            then [{path: lpath("client|" + $realm + "|" + $cid + "|" + $t), body: withann($base; $fa; "")}] else [] end
+            then [{path: lpath(["client", $realm, $cid, $t]), body: withann($base; $fa; "")}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
@@ -290,6 +291,7 @@ spec:
       elif $c == null then error("client \($cid) not found in realm \($realm)")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
       elif kunknown then error(kmsg)
+      elif keybad(["client", $realm, $cid, $t]) then error(keymsg)
       elif hardp(.claimPostError) then error("cannot create the claim of this slot: nothing was written, the binding is retried")
       elif claimunknown then error("cannot read the claim of this slot: nothing was written, the binding is retried")
       elif claim == null then error("the claim of this slot is not there after it was created: nothing was written, the binding is retried")
@@ -338,7 +340,7 @@ spec:
         name: flows
       path: >-
         ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .clientId as $cid | .type as $t | lpath("client|" + $realm + "|" + $cid + "|" + $t) + "?pretty=false" }
+        .realm as $realm | .clientId as $cid | .type as $t | lpath(["client", $realm, $cid, $t]) + "?pretty=false" }
       continueOnError: true
       errorKey: claimGetError
     - name: peers
@@ -398,7 +400,7 @@ spec:
           {{- include "keycloak-config-kog.clientflowbinding.decide" . | nindent 10 }}
           claim as $cl | mine as $m
           | decide | if ($cl != null) and $m and (.release == true) and (.sa != "")
-            then [{path: lpath("client|" + .realm + "|" + .cid + "|" + .type), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
+            then [{path: lpath(["client", .realm, .cid, .type]), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
@@ -414,7 +416,7 @@ spec:
           {{- include "keycloak-config-kog.clientflowbinding.decide" . | nindent 10 }}
           claim as $cl | mine as $m
           | decide | if ($cl != null) and $m and (.release == true) and (.sa == "")
-            then [{path: lpath("client|" + .realm + "|" + .cid + "|" + .type),
+            then [{path: lpath(["client", .realm, .cid, .type]),
                    body: {preconditions: {uid: $cl.metadata.uid, resourceVersion: $cl.metadata.resourceVersion}}}] else [] end
       verb: DELETE
       headers:

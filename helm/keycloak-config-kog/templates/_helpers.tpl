@@ -49,8 +49,11 @@ holderIdentity is the holder's uid; annotations carry the holder's namespace and
 {{- .Values.keycloak.baseUrl | sha256sum | trunc 10 -}}
 {{- end -}}
 {{- define "keycloak-config-kog.claim.defs" -}}
-def enc: "0123456789abcdefghijklmnopqrstuvwxyz" as $d | explode | map(if . < 1296 then ($d[(. / 36 | floor):((. / 36 | floor) + 1)] + $d[(. % 36):((. % 36) + 1)]) else error("a character of this slot's name cannot be used in the name of its claim") end) | join("");
-def lname($key): "kogflow-{{ include "keycloak-config-kog.claim.prefix" . }}-" + ($key | enc);
+def encok: all(explode[]; . < 1296);
+def enc: "0123456789abcdefghijklmnopqrstuvwxyz" as $d | explode | map(if . < 1296 then ($d[(. / 36 | floor):((. / 36 | floor) + 1)] + $d[(. % 36):((. % 36) + 1)]) else "zz" end) | join("");
+def lname($key): "kogflow-{{ include "keycloak-config-kog.claim.prefix" . }}-" + ($key | map(enc) | join("-"));
+def keybad($key): (($key | all(.[]; encok)) | not) or ((lname($key) | length) > 253);
+def keymsg: "the names of this binding cannot be turned into the name of its claim (a character outside the supported range, or the names are too long: at most about 100 characters in all): nothing is written";
 def lpath($key): "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + lname($key);
 def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
 def has404($e): ([($e // []) | .[] | select((type == "object") and (.code == 404))] | length) > 0;
@@ -95,7 +98,7 @@ def gatemsgw($fa; $w; $ex): gatew($w; $ex) | "authentication flow \($fa) is not 
       {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
       {{ .hdr }}
       {{ .key }} as $key
-      | if {{ .guard }} then [{body: claimbody($key; ""; "")}] else [] end
+      | if ({{ .guard }}) and (keybad($key) | not) then [{body: claimbody($key; ""; "")}] else [] end
   verb: POST
   headers:
     - "Content-Type: application/json"

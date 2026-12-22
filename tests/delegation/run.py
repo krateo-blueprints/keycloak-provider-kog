@@ -1498,6 +1498,14 @@ check("claim: the observe, apply and delete read the claim by NAME with a query 
 check("claim: the name depends on realm and type (another slot, another claim), and is a valid DNS name",
       jq(unwrap(RO["claimget"]["path"]).strip(), rx(type="directGrant")) != LP and jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="r2")) != LP
       and re.fullmatch(r"[a-z0-9-]+", LP.rsplit("/", 1)[1].split("?")[0]) is not None, LP)
+LONG = "r" * 150
+check("claim: names that cannot make a claim name (too long, or a character beyond the encoding) end in a readable reason, with no POST and no write",
+      jq(CP, rx(realm=LONG)) == [] and "cannot be turned into the name of its claim" in jq(ROF, rx(realm=LONG))["reason"]
+      and "cannot be turned into the name of its claim" in sh(["jq", "-c", RAF], input=json.dumps(rx(realm=LONG))).stderr
+      and "cannot be turned" in jq(ROF, rx(realm="r\u4e2d"))["reason"], "")
+check("claim: realm and type cannot run into each other (the parts are encoded one by one and joined with a dash)",
+      jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a-b", type="c")) != jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a", type="b-c"))
+      and jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a|b", type="c")) != jq(unwrap(RO["claimget"]["path"]).strip(), rx(realm="a", type="b|c")))
 check("claim: the peers list is a hint read with ?limit (always fresh)", RD_["peers"]["path"].endswith("keycloakrealmflowbindings?limit=500"))
 check("claim: a POST creates it, holder = this binding's uid, with namespace and name as annotations, nothing bound",
       jq(CP, rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
