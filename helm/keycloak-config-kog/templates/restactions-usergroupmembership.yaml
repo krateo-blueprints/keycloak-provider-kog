@@ -27,8 +27,14 @@ failure alone never fails an observe or a delete. A FILTER that raises does: the
 "absent") and holds the finalizer on a delete. So the observe and delete stages record their failures (continueOnError + errorKey) and
 the filters raise on any failure that is not a 404; only a 404 means "absent". The delete also RE-READS the user's groups and raises
 while the group is still held: Keycloak's DELETE answers 204 whether or not it removed anything.
-status.member is true when the user is in the group. status.reason is composed by the observe alone: "user not found in realm <realm>: <username>", "group not found in realm <realm>: <path>"
+status.member is true when the user is in the group. status.reason is composed by the observe alone: "user id mismatch in realm <realm>: <username>", "user not found in realm <realm>: <username>", "group not found in realm <realm>: <path>"
 or "".
+
+EXPECTED USER ID (spec.expectedUserId, optional). The user is looked up by NAME, and a name can later belong to somebody else (the account was deleted and the
+name taken again). When the field is set, the account found under the name counts only if its id is exactly that id; any other id is a MISMATCH: the
+observe says member false with the reason above (the two ids never appear in it), the apply sends no PUT, and the delete sends no DELETE and verifies
+nothing - the object just goes, leaving the stranger's own membership alone. The rule is written ONCE (the define "keycloak-config-kog.membershipUser" in
+_helpers.tpl) and every stage that picks the user ($usr) uses it. No account under the name is "not found", as before. Field unset: the stages behave as before.
 */}}
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -62,7 +68,7 @@ spec:
         name: grp
         iterator: >-
           .username as $u
-          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | {{ include "keycloak-config-kog.membershipUser" . }}
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -77,9 +83,10 @@ spec:
     | .username as $u
     | .group as $gp
     | {realm: .realm, username: $u, group: $gp} as $ids
-    | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+    | {{ include "keycloak-config-kog.membershipUser" . }}
     | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
-    | (if $usr == null then "user not found in realm \(.realm): \($u)"
+    | (if $mismatch then "user id mismatch in realm \(.realm): \($u)"
+       elif $usr == null then "user not found in realm \(.realm): \($u)"
        elif $g == null then "group not found in realm \(.realm): \($gp)"
        else "" end) as $reason
     | if ($usr == null) or ($g == null) or ((.memberof | type) != "array")
@@ -114,7 +121,7 @@ spec:
         name: user
         iterator: >-
           .username as $u
-          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | {{ include "keycloak-config-kog.membershipUser" . }}
           | if $usr == null then [] else [{realm: .realm, group: .group}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -125,7 +132,7 @@ spec:
         name: grp
         iterator: >-
           .username as $u
-          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | {{ include "keycloak-config-kog.membershipUser" . }}
           | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
           | if ($usr == null) or ($g == null) then [] else [{realm: .realm, uid: $usr.id, gid: $g.id}] end
       endpointRef:
@@ -168,7 +175,7 @@ spec:
         name: grp
         iterator: >-
           .username as $u
-          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | {{ include "keycloak-config-kog.membershipUser" . }}
           | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
           | if ($usr == null) or ($g == null) then [] else [{realm: .realm, uid: $usr.id, gid: $g.id}] end
       endpointRef:
@@ -183,7 +190,7 @@ spec:
         name: leave
         iterator: >-
           .username as $u
-          | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
+          | {{ include "keycloak-config-kog.membershipUser" . }}
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}

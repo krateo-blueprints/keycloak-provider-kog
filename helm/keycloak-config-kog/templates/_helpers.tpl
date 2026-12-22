@@ -34,3 +34,16 @@ in baseUrl, e.g. /keycloak, is carried over). */ -}}
 {{- printf "%s/realms/master/protocol/openid-connect/token" (.Values.keycloak.baseUrl | trimSuffix "/") -}}
 {{- end -}}
 {{- end -}}
+
+{{- /*
+The account a KeycloakUserGroupMembership stage acts on, as jq text to splice into a filter or an iterator that has $u
+(the username) and the lookup answer in .user. It binds $found (the account under the name, case-insensitively, or
+null), $mismatch (spec.expectedUserId is set and $found has another id) and $usr (what the stage acts on: $found, or
+null on a mismatch, which every stage reads as "nothing to act on"). Written once so that no stage can pick the user
+by name alone. spec.expectedUserId unset or empty: $usr is $found, exactly as without the field.
+*/}}
+{{- define "keycloak-config-kog.membershipUser" -}}
+((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $found
+          | ((.spec.expectedUserId // "") as $want | $found != null and $want != "" and ($found.id // "") != $want) as $mismatch
+          | (if $mismatch then null else $found end) as $usr
+{{- end }}
