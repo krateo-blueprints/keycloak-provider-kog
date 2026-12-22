@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   prove:
-    name: oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}
+    name: ${{ matrix.part }} / oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -34,8 +34,13 @@ jobs:
         include:
           - oasgen: "1.16.0"
             kc_chart: "0.4.2"
+            part: main
           - oasgen: "1.16.0"
             kc_chart: "0.10.0"
+            part: main
+          - oasgen: "1.16.0"
+            kc_chart: "0.10.0"
+            part: signin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -53,6 +58,8 @@ jobs:
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
           KC_CHART_VERSION: ${{ matrix.kc_chart }}
+          SKIP_L: ${{ matrix.part == 'main' && '1' || '' }}
+          ONLY_L: ${{ matrix.part == 'signin' && '1' || '' }}
           OUT: ${{ runner.temp }}/out
         run: tests/realm-flow-binding/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
 
@@ -69,6 +76,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: realm-flow-binding-oasgen-${{ matrix.oasgen }}-kc-${{ matrix.kc_chart }}
+          name: realm-flow-binding-${{ matrix.part }}-oasgen-${{ matrix.oasgen }}-kc-${{ matrix.kc_chart }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn
