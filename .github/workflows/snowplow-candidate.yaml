@@ -50,6 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: [published, candidate]
+        suite: [realm-flow-binding-main, realm-flow-binding-signin, client-default-scope, subgroup, user-realm-roles, user-group-membership, stepup-ladder-rehearsal]
         include:
           - suite: realm-flow-binding-main
             script: tests/realm-flow-binding/run.sh
