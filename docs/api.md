@@ -363,6 +363,30 @@ and on update, and compared at every poll, so a different value set in Keycloak 
 nothing about the field, so Keycloak's value is left alone. The theme must exist on the server (`keycloak` and `base` are
 stock). Proof on kind with a real Keycloak: `tests/realm-email-theme/run.sh` (workflow `realm-email-theme`).
 
+## Flow binding: `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
+
+An optional string holding the **alias** of an authentication flow (a `KeycloakAuthenticationFlow` or a built-in one): the flow that runs after every
+sign-in through the identity provider (`firstBrokerLoginFlowAlias` is the one that runs on the first). A CR that omits it sends nothing for it.
+Measured by `tests/auth-flow-bindings/run.sh` (workflow `auth-flow-bindings`) on a real Keycloak, 26.8.3 among them; the Keycloak source
+at that tag agrees with every line below.
+
+| | `postBrokerLoginFlowAlias` |
+|---|---|
+| set, change | applied by an update, compared at every poll |
+| changed in Keycloak | repaired back to the CR |
+| removed in Keycloak | put back by the next poll (the field is declared in `requirePresentFields`, so an absent value is drift) |
+| the CR no longer names it | **the flow is removed** by the update the change of the CR causes |
+| `""` | removes the flow |
+| any other update, field omitted | the flow is removed: Keycloak reads an absent alias on a provider update as "no flow" |
+| set by hand, CR never names it | left alone **until the provider is next updated** (any field), which removes it |
+| an alias that does not exist | not applied, Keycloak keeps what it had; the CR shows `Ready=False (ResourceNotUpToDate)` "field ...: values differ (drift check n of 5 ...)" and `Synced=False (ReconcileError)` "update failed: unexpected status: 500" |
+
+- **Order for taking a flow away.** Keycloak refuses to delete a flow that a provider (first or post broker) or a realm still uses, and
+  the `KeycloakAuthenticationFlow` stays `Deleting` with `delete failed: ... unexpected status: 500` and retries on its own. So: first take the flow off the provider
+  (`""` or remove the field), then delete the flow. Nothing is ever left pointing at a deleted flow.
+- **A provider's flow is exactly what its CR names whenever an update is sent.** Any provider update that omits the flow (any other field of the provider
+  changed, by the CR or by the controller repairing drift) removes a flow someone set by hand. Name the flow in the CR rather than setting it by hand.
+
 ## Authentication & ACR fields
 
 - `KeycloakRealm` carries OTP (`otpPolicy*`) and WebAuthn (`webAuthnPolicy*`) policy
