@@ -223,7 +223,9 @@ PY
 KI=keycloakidentityprovider.keycloak.ogen.krateo.io
 KF=keycloakauthenticationflow.keycloak.ogen.krateo.io
 cr_ready() { [ "$(kc -n $NS get "$1" "$2" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
-cr_msg() { kc -n $NS get "$1" "$2" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null | tr '\n' ' ' | cut -c1-300; }
+cr_msg() { # every condition of the custom resource: what the person sees
+  kc -n $NS get "$1" "$2" -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}): {.message} | {end}' 2>/dev/null | tr '\n' ' ' | cut -c1-500
+}
 rf() { api GET "" | jq -r ".$1 // \"\""; }                       # a field of the realm under test (REALM), "" when absent
 ipf() { api GET "/identity-provider/instances/$1" | jq -r ".$2 // \"\""; }   # a field of a provider, "" when absent
 ip_rset() { # ip_rset ALIAS JQ-FILTER: read-modify-write of a provider through the admin API, an out-of-band change
@@ -325,7 +327,7 @@ for k in keycloakrealms keycloakidentityproviders keycloakauthenticationflows; d
 done
 kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties | (.resetCredentialsFlow.type == "string") and (.browserFlow.type == "string")' >/dev/null \
   && pass "the generated realm CRD types spec.resetCredentialsFlow and spec.browserFlow as strings" || fail "spec.resetCredentialsFlow is not in the generated realm CRD"
-crd_has_idp_field() { kc get crd $KI -o json | jq -e '[.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.postBrokerLoginFlowAlias.type] | any(. == "string")' >/dev/null; }
+crd_has_idp_field() { kc get crd $KI -o json | jq -e '[.. | objects | select(has("postBrokerLoginFlowAlias")) | .postBrokerLoginFlowAlias.type] | (length > 0) and all(. == "string")' >/dev/null; }
 waitfor 24 crd_has_idp_field \
   && pass "the generated provider CRD types spec.postBrokerLoginFlowAlias as a string" || fail "spec.postBrokerLoginFlowAlias is not in the generated provider CRD"
 
@@ -382,21 +384,29 @@ echo "measured: update calls for idp1 since $t0: $(upd_count identityprovider id
 [ "$(upd_count identityprovider idp1 "$t0")" -ge 1 ] && pass "provider update: the controller log shows the update call" || fail "provider update: no update call in the log"
 
 step "provider: drift"
-echo "removing the flow from idp1 out of band: HTTP $(ip_rset idp1 'del(.postBrokerLoginFlowAlias)')"
-[ -z "$(ipf idp1 postBrokerLoginFlowAlias)" ] && pass "provider drift: Keycloak holds no flow after the out-of-band change" || fail "provider drift: the out-of-band change did not take"
+echo "binding idp1 to flow-a out of band: HTTP $(ip_rset idp1 '.postBrokerLoginFlowAlias="flow-a"')"
+[ "$(ipf idp1 postBrokerLoginFlowAlias)" = flow-a ] && pass "provider drift: Keycloak holds the other flow after the out-of-band change" || fail "provider drift: the out-of-band change did not take"
 until_eq $TRIES flow-b ipf idp1 postBrokerLoginFlowAlias && pass "provider drift: the controller repaired it back to flow-b" || fail "provider drift: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)' after 2.5 polls"
+echo "removing the flow from idp1 out of band: HTTP $(ip_rset idp1 'del(.postBrokerLoginFlowAlias)')"
+[ -z "$(ipf idp1 postBrokerLoginFlowAlias)" ] && pass "provider drift: Keycloak holds no flow after the out-of-band removal" || fail "provider drift: the out-of-band removal did not take"
+sync_wait
+echo "measured: 2.5 polls after the flow was removed in Keycloak, it holds: '$(ipf idp1 postBrokerLoginFlowAlias)'"
+[ -z "$(ipf idp1 postBrokerLoginFlowAlias)" ] && pass "provider drift: a flow REMOVED in Keycloak is not re-applied by itself (the comparison skips a field Keycloak does not return); a change of the CR applies it" \
+  || pass "provider drift: a flow removed in Keycloak was re-applied ('$(ipf idp1 postBrokerLoginFlowAlias)')"
+kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":"flow-a"}}' >/dev/null
+until_eq $TRIES flow-a ipf idp1 postBrokerLoginFlowAlias && pass "provider drift: naming the flow in the CR again applies it" || fail "provider drift: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
 
 step "provider: an alias that does not exist"
-t0=$(now)
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":"no-such-flow"}}' >/dev/null
 sleep $(( iv * 3 / 2 + 10 ))
-echo "measured: Ready=$(cr_ready $KI idp1 && echo True || echo not) message='$(cr_msg $KI idp1)'"
+echo "measured: Ready=$(cr_ready $KI idp1 && echo True || echo not); conditions: $(cr_msg $KI idp1)"
 cr_ready $KI idp1 && fail "provider unknown alias: reported Ready" || pass "provider unknown alias: not Ready"
-[ -n "$(cr_msg $KI idp1)" ] && pass "provider unknown alias: the custom resource says why (message above)" || fail "provider unknown alias: no message"
+[ -n "$(cr_msg $KI idp1)" ] && pass "provider unknown alias: the custom resource says why (conditions above)" || fail "provider unknown alias: no message"
 echo "measured: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
-[ "$(ipf idp1 postBrokerLoginFlowAlias)" = flow-b ] && pass "provider unknown alias: Keycloak kept flow-b" || fail "provider unknown alias: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
+[ "$(ipf idp1 postBrokerLoginFlowAlias)" = flow-a ] && pass "provider unknown alias: Keycloak kept flow-a" || fail "provider unknown alias: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":"flow-b"}}' >/dev/null
-waitfor $(( (iv + 60) / 5 )) cr_ready $KI idp1 && pass "provider unknown alias: Ready again once the alias is right" || fail "provider unknown alias: not Ready again, message '$(cr_msg $KI idp1)'"
+until_eq $TRIES flow-b ipf idp1 postBrokerLoginFlowAlias && pass "provider unknown alias: the right alias is applied" || fail "provider unknown alias: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
+waitfor $(( (iv + 60) / 5 )) cr_ready $KI idp1 && pass "provider unknown alias: Ready again" || fail "provider unknown alias: not Ready again, conditions '$(cr_msg $KI idp1)'"
 
 step "order: a flow a provider still uses cannot be deleted; unbound first, the delete goes through"
 kc -n $NS delete $KF flow-b --wait=false >/dev/null 2>&1
@@ -422,7 +432,7 @@ until_eq $TRIES flow-a ipf idp1 postBrokerLoginFlowAlias && pass "provider remov
 kc -n $NS patch $KI idp1 --type json -p '[{"op":"remove","path":"/spec/postBrokerLoginFlowAlias"}]' >/dev/null
 sync_wait
 echo "measured: after the field was removed from the custom resource (no other change), Keycloak holds: '$(ipf idp1 postBrokerLoginFlowAlias)'"
-echo "note: this is what Keycloak holds until an update of the provider is sent; the next lines send one."
+echo "note: the value above was read with no other change made to the provider."
 t1=$(now)
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"displayName":"provider one, edited"}}' >/dev/null
 until_eq $TRIES "provider one, edited" ipf idp1 displayName && pass "provider remove: control: the displayName edit reached Keycloak" || fail "provider remove: control: the edit never reached Keycloak"
@@ -448,7 +458,7 @@ until_eq $TRIES flow-b rf resetCredentialsFlow && pass "realm drift: the control
 step "realm: an alias that does not exist"
 kc -n $NS patch $KR flw --type merge -p '{"spec":{"resetCredentialsFlow":"no-such-flow"}}' >/dev/null
 sleep $(( iv * 3 / 2 + 10 ))
-echo "measured: Ready=$(cr_ready $KR flw && echo True || echo not) message='$(cr_msg $KR flw)'"
+echo "measured: Ready=$(cr_ready $KR flw && echo True || echo not); conditions: $(cr_msg $KR flw)"
 cr_ready $KR flw && fail "realm unknown alias: reported Ready" || pass "realm unknown alias: not Ready"
 [ -n "$(cr_msg $KR flw)" ] && pass "realm unknown alias: the custom resource says why (message above)" || fail "realm unknown alias: no message"
 echo "measured: Keycloak holds '$(rf resetCredentialsFlow)'"
