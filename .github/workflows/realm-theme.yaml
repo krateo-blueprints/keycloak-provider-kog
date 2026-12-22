@@ -1,6 +1,6 @@
 name: realm-theme
 
-# Proves on a throwaway kind cluster with a real Keycloak that each KeycloakRealm theme field (emailTheme, accountTheme)
+# Proves on a throwaway kind cluster with a real Keycloak that each KeycloakRealm theme field (emailTheme, accountTheme) and the boolean editUsernameAllowed
 # is created, updated and drift-repaired like loginTheme, and left alone when the CR omits it: see tests/realm-theme/run.sh.
 # oasgen-provider / rest-dynamic-controller 1.11.0 (the version demo runs), 1.15.0 and 1.16.0.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.
@@ -35,6 +35,9 @@ jobs:
         theme:
           - { field: emailTheme, a: keycloak, b: base }
           - { field: accountTheme, a: keycloak.v3, b: base }
+          # A boolean: a realm created with true, updated to false (what a declared `false` does), set back to true by hand and repaired;
+          # a realm that omits it keeps the true set by hand (a new realm holds false, so true is the value that proves "left alone").
+          - { field: editUsernameAllowed, type: boolean, a: "true", b: "false", u: "true" }
         target:
           - { oasgen: "1.11.0" }
           - { oasgen: "1.15.0" }
@@ -58,6 +61,8 @@ jobs:
           THEME_FIELD: ${{ matrix.theme.field }}
           THEME_A: ${{ matrix.theme.a }}
           THEME_B: ${{ matrix.theme.b }}
+          FIELD_TYPE: ${{ matrix.theme.type }}
+          THEME_U: ${{ matrix.theme.u }}
           OASGEN_VERSION: ${{ matrix.target.oasgen }}
           # Empty = the script default (the published blueprint chart 0.4.2, Keycloak 26.6.3); 0.10.0 carries operator and server 26.8.3.
           KC_CHART_VERSION: ${{ matrix.target.chart_version }}

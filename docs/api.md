@@ -309,6 +309,7 @@ spec:
   membership in place with nothing to remove it. To move a user, delete the CR and create another.
 - **A user or a group that does not exist yet is waited for**, not an error: the CR is not Ready, the join is a no-op, `status.reason` names what is missing
   (`user not found in realm <realm>: <username>` or `group not found in realm <realm>: <path>`), and it converges once it exists.
+- **`expectedUserId` (optional) guards against a name that now belongs to somebody else.** The user is found by NAME; if its account was deleted and the name taken again, the membership would otherwise be joined to the stranger, and a delete would remove the stranger's own membership. With `spec.expectedUserId` set, an account found under the name with any other id is a **mismatch**: `status.member` is `false` with `status.reason` `user id mismatch in realm <realm>: <username>` (the ids are not in it), the apply sends no `PUT`, and the delete sends no `DELETE` and verifies nothing, so the object goes and the stranger's membership stays. No account under the name is `user not found`, as before. The rule is written once (`keycloak-config-kog.membershipUser` in `_helpers.tpl`) and every stage that picks the user uses it. Unset, the stages behave as before. The field is immutable once set (`self == oldSelf`) and cannot be added to or removed from an existing object (a rule on the spec).
 - **Status fields:** `member`, `userId`, `groupId`, `reason`.
 - **Bounds.** The membership test reads all the groups of the user in one call (`GET /users/{id}/groups`), without paging.
 - **Namespace allowlist.** The `admission` ValidatingAdmissionPolicy matches the whole `resourceGroup`, so this kind is covered with no further wiring.
@@ -421,6 +422,14 @@ at that tag agrees with every line below.
   (`""` or remove the field), then delete the flow. Nothing is ever left pointing at a deleted flow.
 - **A provider's flow is exactly what its CR names whenever an update is sent.** Any provider update that omits the flow (any other field of the provider
   changed, by the CR or by the controller repairing drift) removes a flow someone set by hand. Name the flow in the CR rather than setting it by hand.
+
+## `KeycloakRealm.editUsernameAllowed`
+
+`spec.editUsernameAllowed` (boolean, optional) is Keycloak's "Edit username" realm setting: whether a user may change their own username. It is
+handled like `loginTheme`: sent on create and on update, and compared at every poll, so a value changed in the console is put back at the next
+poll. A CR that omits it declares nothing about the field, so Keycloak's value is left alone; `false` is a declaration (usernames are not
+editable), not an omission. A new realm holds `false` in Keycloak. Proof on kind with a real Keycloak: `tests/realm-theme/run.sh` with
+`THEME_FIELD=editUsernameAllowed FIELD_TYPE=boolean` (workflow `realm-theme`).
 
 ## Authentication & ACR fields
 

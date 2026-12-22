@@ -149,3 +149,66 @@ tests:
       - equal:
           path: spec.resourceGroup
           value: keycloak.ogen.krateo.io
+
+  - it: picks the user in ONE place, which every stage uses, and sets spec.expectedUserId against the id found
+    template: templates/restactions-usergroupmembership.yaml
+    asserts:
+      - matchRegex:
+          path: spec.api[2].dependsOn.iterator
+          pattern: 'as \$mismatch'
+        documentIndex: 0
+      - matchRegex:
+          path: spec.filter
+          pattern: 'as \$mismatch'
+        documentIndex: 0
+      - matchRegex:
+          path: spec.api[1].dependsOn.iterator
+          pattern: 'as \$mismatch'
+        documentIndex: 1
+      - matchRegex:
+          path: spec.api[2].dependsOn.iterator
+          pattern: 'as \$mismatch'
+        documentIndex: 1
+      - matchRegex:
+          path: spec.api[2].dependsOn.iterator
+          pattern: 'as \$mismatch'
+        documentIndex: 2
+      - matchRegex:
+          path: spec.api[3].dependsOn.iterator
+          pattern: 'as \$mismatch'
+        documentIndex: 2
+      # the rule itself: set, and an account with another id
+      - matchRegex:
+          path: spec.filter
+          pattern: '\(\.spec\.expectedUserId // ""\) as \$want \| \$found != null and \$want != "" and \(\$found\.id // ""\) != \$want'
+        documentIndex: 0
+      # a mismatch is "nothing to act on" for apply and delete: $usr is null
+      - matchRegex:
+          path: spec.api[2].dependsOn.iterator
+          pattern: 'if \$mismatch then null else \$found end\) as \$usr'
+        documentIndex: 2
+      - matchRegex:
+          path: spec.filter
+          pattern: 'user id mismatch in realm \\\(\.realm\): \\\(\$u\)'
+        documentIndex: 0
+      # no stage picks the account by name alone any more
+      - notMatchRegex:
+          path: spec.api[2].dependsOn.iterator
+          pattern: '\)\[0\]\) // null\) as \$usr'
+        documentIndex: 1
+
+  - it: declares the optional field, immutable, and refuses adding or removing it later
+    template: templates/configmaps.yaml
+    documentSelector:
+      path: metadata.name
+      value: kog-usergroupmembership
+    asserts:
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "expectedUserId is immutable after create"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "has\\(self.expectedUserId\\) == has\\(oldSelf.expectedUserId\\)"
+      - notMatchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "required:\\n      - username\\n      - group\\n      - expectedUserId"
