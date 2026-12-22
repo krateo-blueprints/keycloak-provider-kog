@@ -16,6 +16,7 @@
 #   orphan      with the deletion policy orphan nothing changes
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
+export LC_ALL=C   # epoch times are compared by awk: a decimal comma would change every result
 OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -648,8 +649,9 @@ fi
 }
 lstart() { : > $LOGF; rm -f $LSTOP; (SIGNIN_PASS=$LPW python3 $SIG $LOCAL $LR "$1" $LRED signin-user $LOGF $LSTOP 4 &) ; sleep 4; }
 lstop() { touch $LSTOP; sleep 6; }
-lsamp() { # lsamp KIND: "time currentValue"
-  while :; do echo "$(date +%s.%N) $(if [ "$1" = realm ]; then RB; else CB; fi)"; sleep 0.3; done
+lsamp() { # lsamp KIND: "time-before-the-read currentValue time-after-the-read" (a value is only known to hold somewhere between the two)
+  local a v
+  while :; do a=$(date +%s.%N); v=$(if [ "$1" = realm ]; then RB; else CB; fi); echo "$a ${v:--} $(date +%s.%N)"; sleep 0.3; done
 }
 lcount() { # lcount SWITCH-EPOCH: failed sign-ins begun before / after the switch, and the total
   awk -v s="$1" '{ if ($3=="fail") { if ($1 < s) b++; else a++ } t++ } END { printf "%d %d %d", b+0, a+0, t+0 }' $LOGF
@@ -693,20 +695,28 @@ lcase() {
   sleep 4
   lstop
   kill $LSP 2>/dev/null; wait $LSP 2>/dev/null
-  # The real moments lie between two samples of the sampler (it reads the field Keycloak holds, every ~0.3 s), never at when kubectl returned.
-  # Switch window [TSL, TSW]: last sample before the switch that still showed the old value, first sample that shows the new flow.
-  # Switch-back window [TBL, TB]: last sample that still showed the new flow, first sample after the delete that no longer does.
-  local TSL; TSL=$(awk -v f="$FIN" -v sw="$TSW" '$1<sw && $2!=f {t=$1} END {print t+0}' $SAMF); [ "$TSL" = 0 ] && TSL=$TSW
-  local TB; TB=$(awk -v s="$TD" -v f="$FIN" '$1>s && $2!=f {print $1; exit}' $SAMF); [ -z "$TB" ] && TB=$(date +%s)
-  local TBL; TBL=$(awk -v f="$FIN" -v tb="$TB" '$1<tb && $2==f {t=$1} END {print t+0}' $SAMF); [ "$TBL" = 0 ] && TBL=$TB
-  # B: failed and over before the switch window (must be 0). BF: overlaps the switch window (in flight at the switch, counted apart).
-  # A: begun and over inside the new flow's life, clear of both windows (must be 0). X: overlaps the switch-back window (counted apart).
-  # D: begun after the built-in flow was back (must be 0).
-  read B A X D T BF < <(awk -v tsl="$TSL" -v sw="$TSW" -v tbl="$TBL" -v tb="$TB" '{ if ($3=="fail") { if ($1>=tb) d++; else if ($2>=tbl && $1<tb && $1>=sw) x++; else if ($1<sw) { if ($2<tsl) b++; else bf++ } else a++ } t++ } END { printf "%d %d %d %d %d %d", b+0, a+0, x+0, d+0, t+0, bf+0 }' $LOGF)
-  echo "$name: windows: switch [$TSL, $TSW], switch-back [$TBL, $TB]"
-  awk -v tsl="$TSL" -v sw="$TSW" -v tbl="$TBL" -v tb="$TB" '$3=="fail" { k=($1>=tb)?"after removal":(($2>=tbl && $1<tb && $1>=sw)?"in flight at the switch-back":(($1<sw)?(($2<tsl)?"BEFORE the switch (hard)":"in flight at the switch"):"inside the new flow (hard)")); printf "  FAILED sign-in begin=%s end=%s -> %s: %s\n", $1, $2, k, substr($0, index($0,$4), 120) }' $LOGF
+  # The real moments lie between two reads of the sampler (it reads the value Keycloak holds, every ~0.3 s), never at when kubectl returned.
+  # Switch window [SWA, SWB]: from before the last read that still showed the old value to after the first read that shows the new flow.
+  # Switch-back window [SBA, SBB]: from before the last read that still showed the new flow to after the first read, once the delete began,
+  # that no longer does. The times are passed on as text: awk would print them as numbers with six digits, and a window would span everything.
+  local SWA SWB SBA SBB
+  SWB=$(awk -v f="$FIN" '$2==f {print $3; exit}' $SAMF)
+  SWA=$(awk -v f="$FIN" '$2==f {exit} {t=$1} END {print t}' $SAMF); [ -z "$SWA" ] && SWA=$TSW
+  SBB=$(awk -v s="$TD" -v f="$FIN" '$1>=s && $2!=f {print $3; exit}' $SAMF)
+  SBA=$(awk -v s="$SBB" -v f="$FIN" '$3<s && $2==f {t=$1} END {print t}' $SAMF)
+  if [ -z "$SWB" ] || [ -z "$SBA" ] || [ -z "$SBB" ]; then fail "$name: the sampler did not see the switch and the switch-back"; SWB=${SWB:-$TSW}; SBB=${SBB:-$TD}; SBA=${SBA:-$SBB}; fi
+  local WS WB; WS=$(awk -v a="$SWA" -v b="$SWB" 'BEGIN {printf "%.2f", b-a}'); WB=$(awk -v a="$SBA" -v b="$SBB" 'BEGIN {printf "%.2f", b-a}')
+  echo "$name: windows: switch [$SWA, $SWB] = $WS s, switch-back [$SBA, $SBB] = $WB s"
+  # a window that is too wide would excuse anything: the reads must be close together
+  awk -v a="$WS" -v b="$WB" 'BEGIN {exit !(a >= 0 && b >= 0 && a < 3 && b < 3)}' && pass "$name: both windows are narrow ($WS s and $WB s)" || fail "$name: a window is too wide to classify anything ($WS s and $WB s)"
+  # B: over before the switch window (must be 0). BF: overlaps the switch window (counted apart). A: begun after the one and over before the
+  # other (must be 0). X: overlaps the switch-back window (counted apart). D: begun after it (must be 0).
+  awk -v swa="$SWA" -v swb="$SWB" -v sba="$SBA" -v sbb="$SBB" '$3=="fail" {
+    k=($2<swa) ? "B" : ($1<=swb) ? "BF" : ($2<sba) ? "A" : ($1<=sbb) ? "X" : "D"; print k, $0 }' $LOGF > $WK/classes.txt
+  B=$(grep -c '^B ' $WK/classes.txt); BF=$(grep -c '^BF ' $WK/classes.txt); A=$(grep -c '^A ' $WK/classes.txt); X=$(grep -c '^X ' $WK/classes.txt); D=$(grep -c '^D ' $WK/classes.txt)
+  T=$(wc -l < $LOGF | tr -d ' ')
+  sed -E 's/^B /before the switch (hard): /; s/^BF /in flight at the switch: /; s/^A /inside the new flow (hard): /; s/^X /in flight at the switch-back: /; s/^D /after it was removed (hard): /; s/^/  FAILED sign-in /' $WK/classes.txt | head -20
   echo "$name: sign-ins=$T; failed: before the switch window=$B, in flight at the switch=$BF, inside the new flow=$A, in flight at the switch-back=$X, after it was removed=$D"
-  awk -v sw="$TSW" '$3=="fail" && $1<sw && $2>=sw' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -2 | sed 's/^/  in flight at the switch: /'
   awk '$3=="fail"' $LOGF | cut -d' ' -f4- | sort | uniq -c | sort -rn | head -3
   CASE_B=$B; CASE_A=$A; CASE_D=$D; CASE_X=$X; CASE_BF=$BF
 }
@@ -753,6 +763,7 @@ for spec in "realm-first:realm:no:5" "client-first:client:no:6"; do
   IFS=: read nm kd ch n <<<"$spec"
   lcase "$nm WITHOUT waitFor (counter-proof)" $kd "" $ch $n
   echo "MEASURED $nm without waitFor: failed after the switch=$CASE_A, before=$CASE_B"
+  [ "$CASE_A" -ge 20 ] && pass "$nm without waitFor: the test notices a half-built flow ($CASE_A failed sign-ins inside the new flow)" || fail "$nm without waitFor: only $CASE_A failures inside the new flow, so the test would not notice a half-built flow"
 done
 fi
 fi
