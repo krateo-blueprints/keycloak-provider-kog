@@ -574,6 +574,10 @@ out=$(kc -n $NS patch $KM ugm-exp-ok --type merge -p '{"spec":{"expectedUserId":
 [ $rc != 0 ] && echo "$out" | grep -q "expectedUserId is immutable" && pass "EXPECTED: a change of expectedUserId is refused" || fail "EXPECTED: a change was not refused (rc=$rc): $out"
 out=$(kc -n $NS patch $KM ugm-in-a --type merge -p "{\"spec\":{\"expectedUserId\":\"$EXPECT_ID\"}}" 2>&1); rc=$?
 [ $rc != 0 ] && pass "EXPECTED: adding expectedUserId to an existing membership is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "EXPECTED: adding the field was accepted"
+# REMOVING the field from an object that has it would switch the guard off silently: refused with the rule's own message, and the object keeps it
+out=$(kc -n $NS patch $KM ugm-exp-ok --type merge -p '{"spec":{"expectedUserId":null}}' 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "can neither be added to nor removed from" && pass "EXPECTED: removing expectedUserId from an existing membership is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "EXPECTED: removing the field was not refused (rc=$rc): $out"
+[ "$(cr_json ugm-exp-ok | jq -r '.spec.expectedUserId // ""')" = "$EXPECT_ID" ] && pass "EXPECTED: the object still carries its expectedUserId after the refused removal" || fail "EXPECTED: expectedUserId is gone from ugm-exp-ok: $(cr_json ugm-exp-ok | jq -c .spec)"
 kc -n $NS patch $KM ugm-exp-ok --type merge -p "{\"spec\":{\"expectedUserId\":\"$EXPECT_ID\"}}" >/dev/null 2>&1 && pass "EXPECTED (control): patching the same value is accepted" || fail "EXPECTED: the same value was refused"
 # cleanup of this section
 kc -n $NS delete $KM ugm-exp-ok ugm-exp-wrong --wait=false >/dev/null 2>&1
