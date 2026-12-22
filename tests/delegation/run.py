@@ -12,7 +12,7 @@
 # What is asserted (the four wiring behaviours called out in review):
 #   1. observe select/compose  — the observe filter picks the level-0 entry by
 #      provider (execution) / displayName (subflow) and composes
-#      {found,id,requirement,index,level,priority,configured,configValues}; a 404/empty
+#      {found,id,requirement,index,level,priority,configured,configValues,configNotCompared}; a 404/empty
 #      listing composes {found:false}.
 #   2. create fan-out (self-gating) — the create iterator emits exactly ONE POST
 #      body when the execution is absent (correct verb-kind + priority), and an
@@ -168,7 +168,7 @@ print("\n== observe: select level-0 entry + compose status ==")
 s = observe(COOKIE, LISTING)
 check("execution match composes found+id+requirement+priority",
       s == {"found": True, "id": "exec-cookie", "requirement": "ALTERNATIVE",
-            "index": 0, "level": 0, "priority": 10, "configured": False, "configValues": {}, **exec_ids(COOKIE)}, s)
+            "index": 0, "level": 0, "priority": 10, "configured": False, "configValues": {}, "configNotCompared": [], **exec_ids(COOKIE)}, s)
 
 s = observe(FORMS, LISTING)
 check("subflow matched by authenticationFlow+displayName (not providerId)",
