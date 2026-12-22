@@ -85,6 +85,7 @@ spec:
     | field as $field
     | {realm: $realm, type: $t, flowAlias: $fa} as $ids
     | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
+    | if ($r != null) and (($r | has($field)) | not) then error("the answer for realm \($realm) has no \($field) (Keycloak shortens it if the account may not view the realm): the state is unknown") else . end
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
     | (($r[$field]) // "") as $cur
     | claimunknown as $cu
@@ -98,8 +99,7 @@ spec:
        currentFlow: $cur,
        reason: (if $r == null then "realm \($realm) not found"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
-                elif keybad(["realm", $realm, $t]) then keymsg
-                elif $cu then "cannot read the claim of this slot: nothing is written"
+                elif $cu then claimwhy + ": nothing is written"
                 elif $has and ($mine | not) then othermsg
                 elif ($cur != $fa) and ($past | not) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
                 elif $cur != $fa then "binding of the \($t) flow to \($fa) not applied yet"
@@ -231,10 +231,10 @@ spec:
     | if hard(.realmError) or hard(.flowsError) or hard(.execsError)
       then error("Keycloak lookup failed: nothing was written, the binding is retried")
       elif $r == null then error("realm \($realm) not found")
+      elif ($r | has(fieldof($t)) | not) then error("the answer for realm \($realm) has no \(fieldof($t)) (Keycloak shortens it if the account may not view the realm): the state is unknown")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
-      elif keybad(["realm", $realm, $t]) then error(keymsg)
       elif hardp(.claimPostError) then error("cannot create the claim of this slot: nothing was written, the binding is retried")
-      elif claimunknown then error("cannot read the claim of this slot: nothing was written, the binding is retried")
+      elif claimunknown then error(claimwhy + ": nothing was written, the binding is retried")
       elif claim == null then error("the claim of this slot is not there after it was created: nothing was written, the binding is retried")
       elif (mine | not) and holdergone then error("the holder of the claim (\(holderref)) no longer exists: the claim is being taken over, the binding is retried")
       elif (mine | not) then error(othermsg)
@@ -277,17 +277,13 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: claimget
-      dependsOn:
-        name: flows
-      path: >-
-        ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .type as $t | lpath(["realm", $realm, $t]) + "?pretty=false" }
-      continueOnError: true
-      errorKey: claimGetError
+    {{- include "keycloak-config-kog.claim.take" (dict "root" . "after" "flows" "plural" "keycloakrealmflowbindings"
+          "hdr" `.realm as $realm | .type as $t |`
+          "key" `["realm", $realm, $t]`
+          "guard" `true`) | nindent 4 }}
     - name: peers
       dependsOn:
-        name: claimget
+        name: takeover
       path: /apis/{{ .Values.resourceGroup }}/v1/keycloakrealmflowbindings?limit=500
       continueOnError: true
       errorKey: peersError

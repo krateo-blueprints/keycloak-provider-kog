@@ -124,8 +124,7 @@ spec:
                 elif $c == null then "client \($cid) not found in realm \($realm)"
                 elif $f == null then "authentication flow with alias \($fa) not found in realm \($realm)"
                 elif $ku then kmsg
-                elif keybad(["client", $realm, $cid, $t]) then keymsg
-                elif $cu then "cannot read the claim of this slot: nothing is written"
+                elif $cu then claimwhy + ": nothing is written"
                 elif $has and ($mine | not) then othermsg
                 elif ($cur != $f.id) and ($past | not) and ($g.ok | not) then gatemsgw($fa; $w; .execs)
                 elif $cur != $f.id then "binding to flow \($fa) not applied yet"
@@ -291,9 +290,8 @@ spec:
       elif $c == null then error("client \($cid) not found in realm \($realm)")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
       elif kunknown then error(kmsg)
-      elif keybad(["client", $realm, $cid, $t]) then error(keymsg)
       elif hardp(.claimPostError) then error("cannot create the claim of this slot: nothing was written, the binding is retried")
-      elif claimunknown then error("cannot read the claim of this slot: nothing was written, the binding is retried")
+      elif claimunknown then error(claimwhy + ": nothing was written, the binding is retried")
       elif claim == null then error("the claim of this slot is not there after it was created: nothing was written, the binding is retried")
       elif (mine | not) and holdergone then error("the holder of the claim (\(holderref)) no longer exists: the claim is being taken over, the binding is retried")
       elif (mine | not) then error(othermsg)
@@ -335,17 +333,13 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: claimget
-      dependsOn:
-        name: flows
-      path: >-
-        ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .clientId as $cid | .type as $t | lpath(["client", $realm, $cid, $t]) + "?pretty=false" }
-      continueOnError: true
-      errorKey: claimGetError
+    {{- include "keycloak-config-kog.claim.take" (dict "root" . "after" "flows" "plural" "keycloakclientflowbindings"
+          "hdr" `.realm as $realm | .clientId as $cid | .type as $t |`
+          "key" `["client", $realm, $cid, $t]`
+          "guard" `true`) | nindent 4 }}
     - name: peers
       dependsOn:
-        name: claimget
+        name: takeover
       path: /apis/{{ .Values.resourceGroup }}/v1/keycloakclientflowbindings?limit=500
       continueOnError: true
       errorKey: peersError

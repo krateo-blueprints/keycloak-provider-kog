@@ -128,7 +128,7 @@ Two objects that write the same realm at the same moment can overwrite each othe
 
 **One owner per slot (both flow bindings).** The slot of a `KeycloakRealmFlowBinding` is (realm, type); the slot of a
 `KeycloakClientFlowBinding` is (realm, clientId, type). The owner of a slot is the holder of a claim: a `coordination.k8s.io` Lease in the release
-namespace, named from the Keycloak address and the slot. A binding creates the claim (a 409 means it is held; held by itself counts as success) and
+namespace. Its name is a fixed-length checksum of the slot plus a prefix of the Keycloak address, so any realm or client id works however long; the full slot is in an annotation that is compared on every read, and a claim that names another slot is reported and left alone. A binding creates the claim (a 409 means it is held; held by itself counts as success) and
 reads it back; only the holder writes. The others write nothing, are not Ready, and `status.reason` and the conditions name the holder. A claim is
 taken over only when its holder is really gone (a read of the holder by namespace and name answers 404 or another uid; "being deleted" is not gone);
 any other error writes nothing. The claim keeps `bound` (the last flow confirmed written) and `next` (the intention, written BEFORE the write to
@@ -138,7 +138,8 @@ alias gets its flow bound if that flow exists and is complete (otherwise the bui
 deleted (with uid and resourceVersion as preconditions). Deleting a non-holder writes nothing. If the claim cannot be read, nothing is written and a
 delete waits. A binding made before the claim existed creates it at its next reconcile. `waitFor` holds back only the FIRST binding of an alias (not
 the alias in `bound` or `next`): a flow this binding bound before is repaired whatever the flow looks like now. The controller needs get, create, update and
-delete on leases of the release namespace and get/list of its own kind (the chart creates both, bound to that controller's identity only).
+delete on leases of the release namespace and get/list of its own kind (the chart creates both, bound to that controller's identity only). Whoever can write leases in the release namespace can change owners, so keep that right to the controller. A list that comes back cut (a continue token), a holder that cannot be read, or a claim without a holder name is treated as unreadable: nothing is written. A binding being deleted while its holder is being deleted too waits for the holder.
+Before upgrading from a version that had no claim, tidy up bindings that share a slot (list them with `kubectl get keycloakrealmflowbindings -A -o json | jq -r '.items | group_by([.spec.realm,.spec.type]) | .[] | select(length>1) | map(.metadata.namespace+"/"+.metadata.name) | join(" ")'`; for client bindings group by `[.spec.realm,.spec.clientId,.spec.type]` on `keycloakclientflowbindings`).
 A write under way when the controller dies is repaired by the next poll. Two clusters managing the same realm are not covered.
 
 Known limit: two objects of different kinds that write the same realm at the same moment (for example the bindings of two different types, or a
