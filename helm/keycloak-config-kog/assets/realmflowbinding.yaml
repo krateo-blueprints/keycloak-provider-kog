@@ -1,0 +1,93 @@
+openapi: 3.0.3
+info:
+  title: Keycloak Admin API - Realm Flow Binding (KOG subset)
+  version: v1
+  description: Hand-curated OpenAPI 3.0 subset of the Keycloak Admin REST API for binding ONE authentication flow,
+    named by its ALIAS, to a realm as its browser, direct-grant or reset-credentials flow. Keycloak stores each
+    binding as a field of the realm, written by a PUT on the realm that carries only that field (a field absent from
+    the body is left alone). The flow may only be named once it exists, which a realm cannot do at create, so the
+    binding is a resource of its own whose lifecycle is delegated to Snowplow RESTActions
+    (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that read the realm and its flows at reconcile time.
+    Keycloak has no per-binding GET, so no get verb is declared; the binding's state is the observe RESTAction's
+    comparison of the realm's field with the flow alias (status.bound, read by upToDateExpr). This OAS exists to
+    generate the CRD spec shape from the create request body. The status fields are typed by the RestDefinition's
+    observeApiRef.statusSchema. Declares the http/bearer security scheme that the upstream Keycloak OAS omits.
+    NOTE - this asset is hand-maintained (not emitted by hack/gen_oas_assets.py).
+servers:
+- url: '{{ .Values.keycloak.baseUrl }}'
+  description: Keycloak base URL (no trailing slash).
+security:
+- bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Keycloak admin access token (OAuth2 Bearer).
+  schemas:
+    RealmFlowBindingInput:
+      type: object
+      description: One authentication flow (flowAlias) bound to one realm as its `type` flow. The CR owns that ONE
+        field of the realm; every other field of the realm is never read for convergence nor touched. The natural key
+        is (realm, type); realm and type are immutable. flowAlias may be edited, which re-points the binding. Until
+        the realm and the flow both exist the CR stays unready (status.reason and the conditions say which is
+        missing) and retries. A flow set by hand in Keycloak is put back to flowAlias at the next poll. Deleting the
+        CR binds the realm to the built-in flow of that type (browser, direct grant, reset credentials) so the flow
+        can be deleted afterwards, unless the deletion policy is orphan. One writer per field - do not also name the
+        same flow in a KeycloakRealm's browserFlow or directGrantFlow, or in another binding of the same realm and type.
+      required:
+      - type
+      - flowAlias
+      properties:
+        type:
+          type: string
+          enum:
+          - browser
+          - directGrant
+          - resetCredentials
+          description: Which flow of the realm is set, the realm's browserFlow, directGrantFlow or resetCredentialsFlow.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: type is immutable after create, changing it would bind the new flow and leave the old binding in place
+        flowAlias:
+          type: string
+          minLength: 1
+          description: Alias (not the UUID) of a top-level authentication flow of the realm, e.g. stepup-browser.
+        waitFor:
+          type: object
+          description: Optional gate evaluated BEFORE the binding is first made. While the flow has fewer steps than `executions`
+            (counting every step and sub-flow of the whole tree whose requirement is not DISABLED) or fewer steps with an
+            authenticator config than `configured`, nothing is written and `status.reason` says how far the flow is, and the
+            binding retries by itself. A flow that is already bound stays bound, also if a step is removed later. Without
+            `waitFor` the binding is made as soon as the flow exists, which is before its steps are all created.
+          properties:
+            executions:
+              type: integer
+              minimum: 0
+              description: Number of steps and sub-flows (requirement not DISABLED) the flow must have.
+            configured:
+              type: integer
+              minimum: 0
+              description: Number of those that must have an authenticator config attached.
+paths:
+  /admin/realms/{realm}:
+    put:
+      operationId: createRealmflowbinding
+      summary: Set the realm's flow (the RESTActions send the one field; this body only shapes the CRD)
+      tags:
+      - realmflowbinding
+      parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RealmFlowBindingInput'
+      responses:
+        '204':
+          description: Bound (also when already bound).

@@ -151,9 +151,22 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: kclients
+    - name: execs
       dependsOn:
         name: flows
+        iterator: >-
+          .flowAlias as $fa
+          | if (.spec.waitFor // null) == null then []
+            else [{realm: .realm, alias: $fa}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.alias|@uri) + "/executions" }'
+      continueOnError: true
+      errorKey: execsError
+    - name: kclients
+      dependsOn:
+        name: execs
       path: /apis/keycloak.ogen.krateo.io/v1/keycloakclients
       continueOnError: true
       errorKey: kclientsError
@@ -161,6 +174,14 @@ spec:
       dependsOn:
         name: kclients
         iterator: >-
+          def gate: (.spec.waitFor // null) as $w
+            | if $w == null then {ok: true}
+              else ([(.execs // []) | arrays | .[] | select((.requirement // "") != "DISABLED")]) as $e
+                | ($e | length) as $n
+                | ([$e[] | select((.authenticationConfig // "") != "")] | length) as $c
+                | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
+                | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
+          def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
           def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
           def kunknown: ((kerrs | length) > 0) or ((.kclients | type) != "object") or ((.kclients.items | type) != "array");
           .clientId as $cid
@@ -173,7 +194,7 @@ spec:
           | .flowAlias as $fa
           | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
           | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-          | if ($c == null) or ($f == null) or (($rivals | length) > 0) or kunknown then []
+          | if ($c == null) or ($f == null) or (($rivals | length) > 0) or kunknown or (gate.ok | not) then []
             else [{realm: .realm, cu: $c.id,
                    body: {clientId: $cid, authenticationFlowBindingOverrides: {($t): $f.id}}}] end
       endpointRef:
@@ -189,7 +210,15 @@ spec:
   # with the controller's normal retry backoff. Nothing was written: the bind stage emits nothing when either is
   # missing. (The delete path never goes through here, so a binding whose client or flow is gone can still be deleted.)
   filter: |-
-    def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
+    def gate: (.spec.waitFor // null) as $w
+      | if $w == null then {ok: true}
+        else ([(.execs // []) | arrays | .[] | select((.requirement // "") != "DISABLED")]) as $e
+          | ($e | length) as $n
+          | ([$e[] | select((.authenticationConfig // "") != "")] | length) as $c
+          | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
+          | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
+    def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
+          def kerrs: (.kclientsError // []) | if type == "array" then . else [.] end;
     def kunknown: ((kerrs | length) > 0) or ((.kclients | type) != "object") or ((.kclients.items | type) != "array");
     def kwhy: if (kerrs | length) > 0
               then (kerrs | map(if type == "object" then ([.code, .status, .reason, .message] | map(select(. != null and . != "") | tostring) | join(" ")) else tostring end) | join("; "))
@@ -206,12 +235,13 @@ spec:
     | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
     | def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
-    if hard(.clientError) or hard(.flowsError)
+    if hard(.clientError) or hard(.flowsError) or hard(.execsError)
     then error("Keycloak lookup failed: nothing was written, the binding is retried")
     elif ($rivals | length) > 0 then error("KeycloakClient \($rivals[0]) also declares authenticationFlowBindingOverrides.\($t) for client \($cid): two writers on one key, remove it from the KeycloakClient")
       elif $c == null then error("client \($cid) not found in realm \(.realm)")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \(.realm)")
       elif kunknown then error(kmsg)
+      elif (gate.ok | not) then error(gatemsg($fa))
       else {} end
 ---
 apiVersion: templates.krateo.io/v1

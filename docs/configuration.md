@@ -90,6 +90,7 @@ avoid crdgen collisions with same-named lowercase body properties (the Nova KOG'
 | `clientdefaultclientscope` | `KeycloakClientDefaultClientScope` | `true` |
 | `clientenablement` | `KeycloakClientEnablement` | `true` |
 | `clientflowbinding` | `KeycloakClientFlowBinding` | `true` |
+| `realmflowbinding` | `KeycloakRealmFlowBinding` | `true` |
 | `authenticationexecution` | `KeycloakAuthenticationExecution` | `true` |
 | `serviceaccountrolemapping` | `KeycloakServiceAccountRoleMapping` | `true` |
 | `userrealmrolemapping` | `KeycloakUserRealmRoleMapping` | `true` |
@@ -263,8 +264,16 @@ applied. Declaring `passwordPolicy: ""` clears the policy (measured: Keycloak th
 credential's creation date, so it takes effect at the user's next browser sign-in after N days (the page shown is update-password); the password grant
 (direct access) does not evaluate it. The e2e plants the age with a test fixture: partialImport (`POST /admin/realms/{realm}/partialImport`, `users[].credentials[].createdDate` in epoch ms) re-imports a user declared through KOG with a credential 89 and 91 days old, reads the date back, and asserts the sign-in.
 
-`ssoSessionMaxLifespan` and `ssoSessionIdleTimeout` (seconds) are declarable on the same resource. Keycloak enforces the idle timeout with a 120 s window on top, so an idle session
-may be accepted up to idle + 120 s; the e2e prints the measured seconds for a continuously refreshed session (max lifespan) and for an unrefreshed one (idle).
+`ssoSessionMaxLifespan` and `ssoSessionIdleTimeout` (seconds) are declarable on the same resource. Keycloak ends a session at the limit
+(measured on 26.6.3 and 26.8.3: with an idle timeout of 60 s a refresh was refused after 60 to 70 s, with a max lifespan of 120 s after 120 to 121 s); the e2e prints the measured seconds for a continuously refreshed session (max lifespan) and for an unrefreshed one (idle).
+
+## Post-broker login flow (`KeycloakIdentityProvider` spec)
+
+`KeycloakIdentityProvider` declares the flow that runs after a sign-in through the provider with `postBrokerLoginFlowAlias`, next to
+`firstBrokerLoginFlowAlias`. It is the alias of a flow and optional; an omitted field is not sent. What it does when it is set, changed, removed
+or wrong, and the order in which a flow can be taken away, is in [api.md](api.md#flow-binding-keycloakidentityproviderpostbrokerloginflowalias),
+measured by `tests/auth-flow-bindings/run.sh`. A provider's flow is whatever its CR names at the time of any update, so name the flow in the CR rather
+than setting it by hand.
 
 ## Group (`resourceGroup`)
 

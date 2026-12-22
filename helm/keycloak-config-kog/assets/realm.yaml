@@ -73,6 +73,9 @@ components:
         emailTheme:
           type: string
           description: Theme for the emails Keycloak sends from this realm (set-password, verify-email, forgot-password).
+        accountTheme:
+          type: string
+          description: Theme for the account console users of this realm open to manage their own account.
         loginWithEmailAllowed:
           type: boolean
         registrationAllowed:

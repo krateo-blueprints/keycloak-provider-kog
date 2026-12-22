@@ -1,0 +1,68 @@
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- if $kogRD.realmflowbinding.enabled }}
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: {{ .Release.Name }}-realmflowbinding
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+spec:
+  oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-realmflowbinding/realmflowbinding.yaml
+  resourceGroup: {{ .Values.resourceGroup }}
+  resource:
+    kind: {{ $kogRD.realmflowbinding.kind }}
+    # One authentication flow, named by ALIAS, bound to one realm as its browser, direct-grant or reset-credentials
+    # flow. A realm cannot name a custom flow when it is created (the flow lives in the realm), and a realm flow can
+    # only be rebound, never unbound, so the binding is a resource of its own. The lifecycle is DELEGATED to RESTActions
+    # (templates/restactions-realmflowbinding.yaml) that read the realm and its flows at reconcile time, so a chart can
+    # declare the realm, the flow and the binding in one apply and the binding waits until both exist. The observe
+    # RESTAction is handed only the identifiers, and it needs flowAlias to compare, so flowAlias is an identifier too
+    # (editing it re-points the binding; realm and type are immutable).
+    identifiers:
+      - realm
+      - type
+      - flowAlias
+    additionalStatusFields:
+      - bound
+      - flowId
+      - currentFlow
+      - reason
+    verbsDescription:
+      - action: create
+        method: PUT
+        path: /admin/realms/{realm}
+      # NO get verb: Keycloak has no per-binding GET, and a realm GET always answers 200, which the controller's
+      # delete verification would read as "still present" and hold the finalizer forever. Existence is the observe's
+      # comparison below, and the delete RESTAction verifies its own outcome.
+    observeApiRef:
+      name: {{ .Release.Name }}-realmflowbinding-observe
+      namespace: {{ .Release.Namespace }}
+      # The binding object always EXISTS (it is a declaration, not something Keycloak holds), so the observe never
+      # reports not-found and the create verb is never the path. The work is the update path. `bound` = the realm's
+      # field for `type` equals flowAlias and a flow with that alias exists; an unset or different flow, and a missing
+      # realm or flow, are all "not bound": the apply fixes the first, and raises a message that names the missing
+      # realm or flow for the last.
+      notFoundExpr:
+        inline: 'false'
+      # The status is typed from THIS map alone (oasgen reads no response schema when it is declared), so it names
+      # the identifiers too. The observe RESTAction composes each of them.
+      statusSchema:
+        realm: string
+        type: string
+        flowAlias: string
+        bound: boolean
+        flowId: string
+        currentFlow: string
+        reason: string
+      upToDateExpr:
+        inline: '.status.bound // false'
+    createApiRef:
+      name: {{ .Release.Name }}-realmflowbinding-apply
+      namespace: {{ .Release.Namespace }}
+    updateApiRef:
+      name: {{ .Release.Name }}-realmflowbinding-apply
+      namespace: {{ .Release.Namespace }}
+    deleteApiRef:
+      name: {{ .Release.Name }}-realmflowbinding-delete
+      namespace: {{ .Release.Namespace }}
+{{- end }}

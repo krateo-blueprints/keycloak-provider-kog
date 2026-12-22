@@ -165,6 +165,12 @@ restDefinitions:
   clientflowbinding:
     enabled: true
     kind: KeycloakClientFlowBinding
+  # One authentication flow, named by ALIAS, bound to one realm as its browser, directGrant or resetCredentials flow. Delegated to
+  # Snowplow RESTActions like clientflowbinding. A realm cannot name a custom flow when it is created, and a realm flow can only be
+  # rebound, never unbound, so the binding is a kind of its own.
+  realmflowbinding:
+    enabled: true
+    kind: KeycloakRealmFlowBinding
   # The EXACT set of REALM roles one user holds as direct mappings (e.g. realm master, user admin2, roles [admin]). Delegated to
   # Snowplow RESTActions like clientoptionalclientscope, with the same requirements. The realm's default role is outside the
   # managed set unless declared.
