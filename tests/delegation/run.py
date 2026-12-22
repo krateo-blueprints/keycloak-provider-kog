@@ -1362,6 +1362,22 @@ for t_, field_ in (("browser", "browserFlow"), ("directGrant", "directGrantFlow"
           items == [{"realm": "r1", "body": {field_: "my-flow"}}] and RA["bind"].get("verb") == "PUT"
           and unwrap(RA["bind"]["payload"]) == ".body" and jq(unwrap(RA["bind"]["path"]), items[0]) == "/admin/realms/r1", items)
 check("apply succeeds with an empty object when both resolved", jq(RAF, rx()) == {})
+EX_PARTIAL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "DISABLED"}, {"requirement": "REQUIRED"}]
+EX_FULL = [{"requirement": "REQUIRED", "authenticationConfig": "c1"}, {"requirement": "ALTERNATIVE", "authenticationFlow": True}, {"requirement": "REQUIRED"}]
+WAIT = {"waitFor": {"executions": 3, "configured": 1}}
+check("waitFor: no execs listing is requested without it", jq(RA["execs"]["dependsOn"]["iterator"], rx()) == []
+      and jq(RA["execs"]["dependsOn"]["iterator"], rx(spec=dict(RSPEC, **WAIT))) == [{"realm": "r1", "alias": "my-flow"}])
+check("waitFor: execs path is the flow's executions listing, alias URL-encoded",
+      jq(unwrap(RA["execs"]["path"]), {"realm": "r1", "alias": "my flow"}) == "/admin/realms/r1/authentication/flows/my%20flow/executions")
+W = rx(spec=dict(RSPEC, **WAIT), execs=EX_PARTIAL)
+check("waitFor: an incomplete flow is not bound, and the message says how far it is",
+      jq(RA["bind"]["dependsOn"]["iterator"], W) == [] and raises(RAF, W)
+      and "is not complete: 2 of 3 steps, 1 of 1 configured" in sh(["jq", "-c", RAF], input=json.dumps(W)).stderr)
+W = rx(spec=dict(RSPEC, **WAIT), execs=EX_PARTIAL[:1] + [{"requirement": "REQUIRED"}, {"requirement": "REQUIRED"}])
+check("waitFor: counted but not configured -> still waiting", jq(RA["bind"]["dependsOn"]["iterator"], dict(W, execs=[{"requirement": "REQUIRED"}] * 3)) == [])
+W = rx(spec=dict(RSPEC, **WAIT), execs=EX_FULL)
+check("waitFor: a complete flow is bound", len(jq(RA["bind"]["dependsOn"]["iterator"], W)) == 1 and jq(RAF, W) == {})
+check("waitFor: a failed executions listing raises", raises(RAF, rx(spec=dict(RSPEC, **WAIT), execsError=[{"code": 500}])))
 for t_, field_, builtin in (("browser", "browserFlow", "browser"), ("directGrant", "directGrantFlow", "direct grant"),
                             ("resetCredentials", "resetCredentialsFlow", "reset credentials")):
     items = jq(RD_["rebind"]["dependsOn"]["iterator"], rx(cur={field_: "my-flow"}, type=t_))

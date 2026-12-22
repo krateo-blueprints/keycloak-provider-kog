@@ -437,6 +437,97 @@ step "J. the new realm: delete the binding, then the flow can be deleted"
 kc -n $NS delete $KD newbind --timeout=300s >/dev/null && pass "newbind deleted" || fail "newbind delete hung"
 [ "$(field $NR browserFlow)" = browser ] && pass "$NR is back on the built-in browser flow" || fail "browserFlow is '$(field $NR browserFlow)'"
 
+step "K. a flow that is bound only when it is COMPLETE: sign-ins run in a loop while flow, steps and binding are applied at once"
+GR=rfbgate; GPW=$(gen)
+R POST "" "" -d "{\"realm\":\"$GR\",\"enabled\":true}" -o /dev/null
+R POST $GR /clients -d '{"clientId":"lg","publicClient":true,"directAccessGrantsEnabled":true,"standardFlowEnabled":false}' -o /dev/null
+jq -n --arg p "$GPW" '{username:"u1",enabled:true,email:"u1@example.test",firstName:"U",lastName:"One",credentials:[{type:"password",value:$p,temporary:false}]}' | R POST $GR /users -d @- -o /dev/null
+login() { curl -s -o /dev/null -w '%{http_code}' -X POST "$LOCAL/realms/$GR/protocol/openid-connect/token" -d grant_type=password -d client_id=lg -d username=u1 --data-urlencode "password=$GPW"; }
+[ "$(login)" = 200 ] && pass "a sign-in works on the built-in direct-grant flow" || { fail "baseline sign-in: $(login)"; }
+LOGF=$WK/logins.txt; SAMF=$WK/samples.txt
+loginloop() { while :; do echo "$(date +%s.%N) $(login)"; sleep 0.2; done; }
+sampler() { # sampler ALIAS: "time boundFlow nonDisabledSteps"
+  while :; do
+    n=$(R GET $GR "/authentication/flows/$1/executions" | jq -r 'if type=="array" then [.[]|select(.requirement!="DISABLED")]|length else 0 end')
+    echo "$(date +%s.%N) $(field $GR directGrantFlow) ${n:-0}"; sleep 0.4
+  done
+}
+gcr() { # gcr SUFFIX ALIAS EXECUTIONS-or-empty: flow, two steps and the binding, all in one apply
+cat <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationFlow
+metadata: {name: gate-flow$1, namespace: $NS}
+spec:
+  configurationRef: {name: keycloak-admin, namespace: $NS}
+  realm: $GR
+  alias: $2
+  providerId: basic-flow
+  topLevel: true
+  builtIn: false
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata: {name: gate-user$1, namespace: $NS}
+spec:
+  configurationRef: {name: keycloak-admin, namespace: $NS}
+  realm: $GR
+  flowAlias: $2
+  provider: direct-grant-validate-username
+  requirement: REQUIRED
+  priority: 10
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakAuthenticationExecution
+metadata: {name: gate-pass$1, namespace: $NS}
+spec:
+  configurationRef: {name: keycloak-admin, namespace: $NS}
+  realm: $GR
+  flowAlias: $2
+  provider: direct-grant-validate-password
+  requirement: REQUIRED
+  priority: 20
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakRealmFlowBinding
+metadata: {name: gate-bind$1, namespace: $NS}
+spec:
+  configurationRef: {name: keycloak-admin, namespace: $NS}
+  realm: $GR
+  type: directGrant
+  flowAlias: $2
+${3:+  waitFor:
+    executions: $3}
+YAML
+}
+bad() { awk -v s="$1" '$1>=s && $2!=200' $LOGF | wc -l; }
+tot() { awk -v s="$1" '$1>=s' $LOGF | wc -l; }
+run_phase() { # run_phase NAME SUFFIX ALIAS WAITFOR: apply everything at once, wait for Ready, then delete in order; prints the counts
+  : > $LOGF; : > $SAMF
+  loginloop >> $LOGF & LP=$!; sampler "$3" >> $SAMF & SP=$!
+  sleep 3; T0=$(date +%s.%N)
+  gcr "$2" "$3" "$4" | kc apply -f - >/dev/null
+  until_cmd 120 5 ready $KD gate-bind$2 && echo "$1: binding Ready" || echo "$1: binding NOT Ready: $(reason gate-bind$2)"
+  sleep 5; T1=$(date +%s.%N)
+  echo "$1 apply phase: sign-ins=$(tot $T0) failed=$(bad $T0); directGrantFlow=$(field $GR directGrantFlow)"
+  T2=$(date +%s.%N)
+  kc -n $NS delete $KD gate-bind$2 --timeout=300s >/dev/null
+  echo "$1: after deleting the binding directGrantFlow=$(field $GR directGrantFlow)"
+  kc -n $NS delete keycloakauthenticationexecutions.keycloak.ogen.krateo.io gate-user$2 gate-pass$2 --timeout=300s >/dev/null 2>&1
+  kc -n $NS delete keycloakauthenticationflows.keycloak.ogen.krateo.io gate-flow$2 --timeout=300s >/dev/null 2>&1
+  sleep 5; kill $LP $SP 2>/dev/null; wait $LP $SP 2>/dev/null
+  echo "$1 delete phase: sign-ins=$(tot $T2) failed=$(bad $T2)"
+  PH_BAD_APPLY=$(awk -v a="$T0" -v b="$T2" '$1>=a && $1<b && $2!=200' $LOGF | wc -l)
+  PH_BAD_DEL=$(bad $T2)
+  PH_VIOL=$(awk -v n="${5:-2}" '$2=="'"$3"'" && $3 < n' $SAMF | wc -l)
+  echo "$1: samples of the flow bound while it had fewer than ${5:-2} steps: $PH_VIOL of $(wc -l < $SAMF)"
+}
+run_phase "with waitFor" "" gate-dg 2 2
+[ "$PH_BAD_APPLY" = 0 ] && pass "waitFor: not one failed sign-in while flow, steps and binding were applied at once" || fail "waitFor: $PH_BAD_APPLY failed sign-ins during the apply"
+[ "$PH_VIOL" = 0 ] && pass "waitFor: the flow was never bound while incomplete" || fail "waitFor: bound while incomplete in $PH_VIOL samples"
+[ "$PH_BAD_DEL" = 0 ] && pass "waitFor: not one failed sign-in while the binding and then the steps and flow were deleted" || fail "waitFor: $PH_BAD_DEL failed sign-ins during the delete"
+run_phase "without waitFor (counter-proof)" "-nw" gate-dg2 "" 2
+echo "MEASURED without waitFor: failed sign-ins during the apply: $PH_BAD_APPLY; samples bound while incomplete: $PH_VIOL"
+
 RST=$(kc -n $NS get pods -o json | jq '[.items[] | select(.metadata.name | test("realmflowbinding")) | .status.containerStatuses[]?.restartCount] | add // 0')
 [ "$RST" = 0 ] && pass "the controller did not restart" || fail "controller restarts: $RST"
 echo; echo "SUMMARY fails=$FAILS keycloak=$KCVER"

@@ -59,6 +59,22 @@ components:
           type: string
           minLength: 1
           description: Alias (not the UUID) of a top-level authentication flow of the realm, e.g. stepup-browser.
+        waitFor:
+          type: object
+          description: Optional gate evaluated BEFORE the binding is first made. While the flow has fewer steps than `executions`
+            (counting every step and sub-flow of the whole tree whose requirement is not DISABLED) or fewer steps with an
+            authenticator config than `configured`, nothing is written and `status.reason` says how far the flow is, and the
+            binding retries by itself. A flow that is already bound stays bound, also if a step is removed later. Without
+            `waitFor` the binding is made as soon as the flow exists, which is before its steps are all created.
+          properties:
+            executions:
+              type: integer
+              minimum: 0
+              description: Number of steps and sub-flows (requirement not DISABLED) the flow must have.
+            configured:
+              type: integer
+              minimum: 0
+              description: Number of those that must have an authenticator config attached.
 paths:
   /admin/realms/{realm}/clients/{clientUuid}:
     put:

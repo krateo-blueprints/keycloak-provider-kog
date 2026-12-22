@@ -101,15 +101,36 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
       errorKey: flowsError
-    - name: bind
+    - name: execs
       dependsOn:
         name: flows
         iterator: >-
           .flowAlias as $fa
+          | if (.spec.waitFor // null) == null then []
+            else [{realm: .realm, alias: $fa}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.alias|@uri) + "/executions" }'
+      continueOnError: true
+      errorKey: execsError
+    - name: bind
+      dependsOn:
+        name: execs
+        iterator: >-
+          def gate: (.spec.waitFor // null) as $w
+            | if $w == null then {ok: true}
+              else ([(.execs // []) | arrays | .[] | select((.requirement // "") != "DISABLED")]) as $e
+                | ($e | length) as $n
+                | ([$e[] | select((.authenticationConfig // "") != "")] | length) as $c
+                | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
+                | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
+          def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
+.flowAlias as $fa
           | {browser: "browserFlow", directGrant: "directGrantFlow", resetCredentials: "resetCredentialsFlow"}[.type] as $field
           | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
           | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-          | if ($r == null) or ($f == null) then []
+          | if ($r == null) or ($f == null) or (gate.ok | not) then []
             else [{realm: .realm, body: {($field): $fa}}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
@@ -125,14 +146,23 @@ spec:
   # can still be deleted.)
   filter: |-
     def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
+    def gate: (.spec.waitFor // null) as $w
+      | if $w == null then {ok: true}
+        else ([(.execs // []) | arrays | .[] | select((.requirement // "") != "DISABLED")]) as $e
+          | ($e | length) as $n
+          | ([$e[] | select((.authenticationConfig // "") != "")] | length) as $c
+          | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc
+          | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;
+    def gatemsg($fa): gate | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
     .flowAlias as $fa
     | .realm as $realm
     | (if (.rlm | type) == "object" and ((.rlm.realm // "") != "") then .rlm else null end) as $r
     | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f
-    | if hard(.realmError) or hard(.flowsError)
+    | if hard(.realmError) or hard(.flowsError) or hard(.execsError)
       then error("Keycloak lookup failed: nothing was written, the binding is retried")
       elif $r == null then error("realm \($realm) not found")
       elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
+      elif (gate.ok | not) then error(gatemsg($fa))
       else {} end
 ---
 apiVersion: templates.krateo.io/v1
