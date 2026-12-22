@@ -39,6 +39,8 @@ jobs:
         include:
           - from: "${{ inputs.oasgen_from || '1.16.0' }}"
             to: "${{ inputs.oasgen_to || '1.19.0' }}"
+          - from: "1.17.0"
+            to: "${{ inputs.oasgen_to || '1.19.0' }}"
           - from: "${{ inputs.oasgen_to || '1.19.0' }}"
             to: "${{ inputs.oasgen_to || '1.19.0' }}"
     steps:
@@ -68,7 +70,7 @@ jobs:
           {
             echo "### oasgen ${{ matrix.from }} to ${{ matrix.to }}, kog ${{ inputs.kog_version || '0.27.0' }}"
             echo '```'
-            grep -hE '^(PASS|FAIL) |^SUMMARY|^admin events|^restart|^images|^RestDefinitions|^CRDs' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            grep -hE '^(PASS|FAIL) |^TABLE|^SUMMARY|^admin events|^restart|^images|^RestDefinitions|^CRDs' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

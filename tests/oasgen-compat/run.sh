@@ -259,15 +259,15 @@ YAML
 hm install krateo-keycloak-realm $WK/pull/krateo-keycloak-realm-$REALMV.tgz -n $NS -f $WK/realm-values.yaml > $WK/realm.log 2>&1 \
   && pass "krateo-keycloak-realm $REALMV installed" || { fail "realm chart"; tail -20 $WK/realm.log; exit 1; }
 KOGKINDS() { kc api-resources --api-group=keycloak.ogen.krateo.io --namespaced=true -o name 2>/dev/null | grep -v configurations; }
-notready() { # every object with a Ready condition that is not Ready: "kind/name reason"
+notready() { # every KOG object of the release that does NOT have Ready=True: a missing condition counts as not ready (a new object has none yet)
   for res in $(KOGKINDS); do
-    kc -n $NS get $res -o json 2>/dev/null | jq -r --arg r "$res" '.items[] | select(([.status.conditions[]? | select(.type=="Ready")] | length) > 0) | select(([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length) == 0) | "\($r)/\(.metadata.name)"'
+    kc -n $NS get $res -o json 2>/dev/null | jq -r --arg r "$res" '.items[] | select(([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length) == 0) | "\($r)/\(.metadata.name)(\(if ([.status.conditions[]? | select(.type=="Ready")] | length) == 0 then "no Ready condition" else "Ready=" + (.status.conditions[] | select(.type=="Ready") | .status) end))"'
   done
   kc -n $NS get restdefinitions -o json | jq -r '.items[] | select(([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length) == 0) | "restdefinition/\(.metadata.name)"'
 }
 allready() { [ -z "$(notready)" ]; }
-until_cmd 180 10 allready && pass "the whole release is Ready: every object of the realm chart that has a Ready condition, and every RestDefinition" || { fail "not Ready: $(notready | tr '\n' ' ')"; kc -n $NS get pods; }
-echo "objects with a Ready condition, by kind:"; for res in $(KOGKINDS); do n=$(kc -n $NS get $res -o name 2>/dev/null | wc -l); [ "$n" -gt 0 ] && echo "  $res: $n"; done
+until_cmd 30 10 allready && pass "the whole release is Ready: every KOG object has Ready=True (a missing condition would count as not ready), and every RestDefinition" || { fail "not Ready: $(notready | tr '\n' ' ')"; kc -n $NS get pods; }
+echo "KOG objects of the release, by kind:"; for res in $(KOGKINDS); do n=$(kc -n $NS get $res -o name 2>/dev/null | wc -l); [ "$n" -gt 0 ] && echo "  $res: $n"; done
 RDN=$(kc -n $NS get restdefinitions -o name | wc -l)
 CTL=$(kc -n $NS get deploy -o json | jq '[.items[] | select(.metadata.name | test("-controller$")) | select((.status.readyReplicas // 0) >= 1)] | length')
 echo "RestDefinitions: $RDN; Ready controller Deployments: $CTL"
@@ -306,7 +306,7 @@ else
   T_UP=$(now)
   echo "fresh mode: oasgen $FROMV, no upgrade"
 fi
-until_cmd 60 10 allready && pass "everything Ready again" || fail "not Ready: $(notready | tr '\n' ' ')"
+until_cmd 30 10 allready && pass "after the upgrade every KOG object has Ready=True again, and every RestDefinition" || fail "not Ready: $(notready | tr '\n' ' ')"
 echo "images now:"; images | grep -E "oasgen-provider|-controller " | head -4
 images | grep -- '-controller ' | grep -q -- "$TOV" && pass "the controllers' image tag is the oasgen release's ($TOV)" || fail "controller images: $(images | grep -- '-controller ' | head -2)"
 snap $WK/snap-after.txt
@@ -336,5 +336,11 @@ restarts > $WK/rs-after.txt
 echo "restart counts before:"; cat $WK/rs-before.txt | head -40; echo "after:"; cat $WK/rs-after.txt | head -40
 MAXR=$(awk '{ if ($2 > m) m = $2 } END { print m + 0 }' $WK/rs-after.txt)
 [ "$MAXR" = 0 ] && pass "no pod of $NS restarted (oasgen-provider, controllers, snowplow, authn: all 0)" || fail "a pod restarted: max restart count $MAXR"
+echo; echo "TABLE oasgen $FROMV -> $TOV, kog $KOG_VERSION, realm chart $REALMV, Keycloak $KCVER"
+echo "TABLE RestDefinitions Ready / controllers Ready / CRDs of the group: $RDN / $CTL / $CRDN"
+echo "TABLE objects compared before/after (same UIDs): $(wc -l < $WK/snap-after.txt)"
+echo "TABLE admin events of realm $RELEASE_REALM: baseline $E0, after the upgrade $E1, +1 poll $E2, +2 polls $E3; after the positive control $E4"
+echo "TABLE controller write events since the upgrade: $W"
+echo "TABLE highest pod restart count in $NS: $MAXR"
 echo "SUMMARY oasgen $FROMV -> $TOV kog=$KOG_VERSION realm-chart=$REALMV fails=$FAILS keycloak=$KCVER"
 exit $FAILS
