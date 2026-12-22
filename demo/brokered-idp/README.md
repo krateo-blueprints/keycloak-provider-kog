@@ -124,7 +124,7 @@ Measured on Keycloak 26.6.3 (`MEASURED` / `VERDICT` / `PASS` lines in the run lo
 - **Disable and delete send nothing.** Only an explicit logout of sessions makes the upstream attempt a logout (and `KeycloakUser.enabled`
   is create-only, so disabling is a test-only admin call in the run).
 - **What always bounds a downstream session**: the downstream realm's `ssoSessionIdleTimeout` (an idle session's refresh is refused, one that
-  keeps refreshing is not; Keycloak adds a 120 s window) and `ssoSessionMaxLifespan` (the cap for an active one), both on the `KeycloakRealm`
+  keeps refreshing is not) and `ssoSessionMaxLifespan` (the cap for an active one), both on the `KeycloakRealm`
   CR. Outside the CRs, a downstream user can be disabled or its sessions logged out through the admin API.
 
 Debug logging of `org.keycloak.broker.saml` and `org.keycloak.protocol.saml` is switched on for the CI Keycloak only
