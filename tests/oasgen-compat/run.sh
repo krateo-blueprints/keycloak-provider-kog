@@ -10,7 +10,7 @@
 # custom resources compared) and Keycloak's admin events stay the same across the upgrade and two polls; a real change does produce an event (positive
 # control); no controller logs a write after the upgrade; no pod of the namespace restarts.
 set -uo pipefail
-FROMV=${OASGEN_FROM:?OASGEN_FROM} TOV=${OASGEN_TO:-$FROMV} KOG_VERSION=${KOG_VERSION:-0.27.0} AUTHNV=${AUTHN_VERSION:-0.74.0} SNOWV=${SNOWPLOW_VERSION:-1.12.93} KCCHARTV=${KC_CHART_VERSION:-0.12.0}
+FROMV=${OASGEN_FROM:?OASGEN_FROM} TOV=${OASGEN_TO:-$FROMV} KOG_VERSION=${KOG_VERSION:-0.27.0} AUTHNV=${AUTHN_VERSION:-0.81.0} SNOWV=${SNOWPLOW_VERSION:-1.12.96} KCCHARTV=${KC_CHART_VERSION:-0.12.0}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 NAME=kc-oasgen-compat
@@ -279,6 +279,9 @@ echo "CRDs of the group: $CRDN"
 step "admin events of realm $RELEASE_REALM: recorded from now on"
 c=$(curl -sS -X PUT -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' "$LOCAL/admin/realms/$RELEASE_REALM" -d '{"adminEventsEnabled":true,"adminEventsDetailsEnabled":true}' -o /dev/null -w '%{http_code}')
 [ "$c" = 204 ] && pass "admin events switched on for $RELEASE_REALM" || fail "admin events: HTTP $c"
+evrep() { # what each UPDATE REALM event wrote: time and the scalar fields of its representation (names matching secret|password|key|token|smtp left out)
+  curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$RELEASE_REALM/admin-events?max=5000&resourceTypes=REALM&operationTypes=UPDATE" | jq -r 'if type=="array" then .[] | "  UPDATE REALM at \(.time/1000|floor|todate): \((.representation // "{}") | fromjson? // {} | to_entries | map(select((.value|type)!="object" and (.value|type)!="array" and (.key|test("secret|password|key|token|smtp";"i")|not))) | map("\(.key)=\(.value|tostring|.[0:40])") | join(" "))" else "unreadable" end'
+}
 events() { curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$RELEASE_REALM/admin-events?max=5000" | jq 'if type=="array" then length else -1 end'; }
 evkinds() { curl -sS -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$RELEASE_REALM/admin-events?max=5000" | jq -r 'if type=="array" then [.[] | "\(.operationType) \(.resourceType)"] | group_by(.) | map("\(length) x \(.[0])") | .[] else "unreadable" end'; }
 sleep 20; E0=$(events); echo "events after switching on: $E0"
@@ -317,7 +320,7 @@ iv=180
 echo "poll interval assumed: ${iv}s; waiting $(( iv * 2 + 60 ))s"
 E1=$(events); sleep $(( iv + 30 )); E2=$(events); sleep $(( iv + 30 )); E3=$(events)
 echo "admin events: after the upgrade $E1, one poll later $E2, two polls later $E3 (baseline before the upgrade $E0)"
-[ "$E0" = "$E1" ] && [ "$E1" = "$E2" ] && [ "$E2" = "$E3" ] && pass "admin events unchanged across the upgrade and two polls ($E3)" || { fail "admin events changed: $E0 -> $E1 -> $E2 -> $E3"; evkinds | head; }
+[ "$E0" = "$E1" ] && [ "$E1" = "$E2" ] && [ "$E2" = "$E3" ] && pass "admin events unchanged across the upgrade and two polls ($E3)" || { fail "admin events changed: $E0 -> $E1 -> $E2 -> $E3"; evkinds | head; evrep; }
 W=0; for d in $(kc -n $NS get deploy -o name | grep -E -- '-controller$'); do n=$(kc -n $NS logs $d --since-time=$T_UP 2>/dev/null | grep -cE '"event":"(create|update|delete)"'); W=$((W + n)); [ "$n" != 0 ] && echo "  $d: $n write events since $T_UP"; done
 echo "controller write events since the upgrade: $W"
 [ "$W" = 0 ] && pass "no controller logged a create, update or delete since the upgrade" || fail "controllers logged $W writes"

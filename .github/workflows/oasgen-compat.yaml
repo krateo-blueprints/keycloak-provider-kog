@@ -39,7 +39,7 @@ jobs:
         include:
           - from: "${{ inputs.oasgen_from || '1.16.0' }}"
             to: "${{ inputs.oasgen_to || '1.19.0' }}"
-          - from: "1.17.0"
+          - from: "1.18.0"
             to: "${{ inputs.oasgen_to || '1.19.0' }}"
           - from: "${{ inputs.oasgen_to || '1.19.0' }}"
             to: "${{ inputs.oasgen_to || '1.19.0' }}"
