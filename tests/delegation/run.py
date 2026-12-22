@@ -704,7 +704,9 @@ def fx(peers=None, **stages):
     d = {"name": "stepup-bind", "namespace": "kogns", "uid": "u1", "realm": "krateo", "clientId": "stepup-test", "type": "browser",
          "flowAlias": "stepup-browser", "spec": FSPEC,
          "kclients": {"items": []},  # default: the list succeeded and found nothing (a known answer)
-         "peers": {"items": [FME] if peers is None else peers}}  # default: this binding is the only one of its slot
+         "peers": {"items": [cb("stepup-bind", "u1", "2026-12-22T10:00:00Z", alias=stages.get("flowAlias", "stepup-browser"),
+                                type_=stages.get("type", "browser"), client=stages.get("clientId", "stepup-test"))]
+                   if peers is None else peers}}  # default: this binding is the only one of its slot
     d.update(stages)
     return d
 
