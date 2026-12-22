@@ -30,7 +30,7 @@ jobs:
     uses: krateo-blueprints/charts/.github/workflows/pinned-uses.yaml@b93c2a34f240cbc85e9e3f22e7c8df7d89eba74c # 1.15.2
 
   lint-docs:
-    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # 3.10.2
+    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@20ecfd632376bf053ed6cb9750971395a2be0d80 # 3.12.1
 
   # Gating, and the check-run that release consumers (installer's pin-ci) look for: the chart's own
   # test suite, run on every PR and on every commit that reaches main, so each release tag sits on a
