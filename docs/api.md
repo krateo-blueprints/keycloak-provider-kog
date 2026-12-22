@@ -121,7 +121,7 @@ realm and cannot exist before it, so Keycloak answers 500) and because a realm f
 | delete (policy `orphan`) | nothing changes |
 
 One writer per key: do not name the same flow in `KeycloakRealm.spec.browserFlow`, `directGrantFlow` or `resetCredentialsFlow` for a realm that
-has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and type.
+has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and type: two bindings (or a binding and a `KeycloakRealm`) naming different flows for the same field overwrite each other at each poll, and the guard that the client binding has against a `KeycloakClient` does not exist for realms.
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI
