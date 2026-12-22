@@ -286,6 +286,14 @@ YAML
 }
 poke() { kc -n $NS annotate $KD "$1" poke="$RANDOM$RANDOM" --overwrite >/dev/null; }
 reason() { kc -n $NS get $KD "$1" -o json | jq -r '[.status.reason // "", ([.status.conditions[]? | select(.status != "True") | .message] | join("; "))] | join(" | ")'; }
+claimof() { # claimof REALM TYPE: the claim Lease of a slot, as JSON (the one whose annotations name a binding of this slot is found by listing)
+  kc -n $NS get lease -o json | jq -c '[.items[] | select(.metadata.name | startswith("kogflow-"))] | .[]' 2>/dev/null
+}
+claimann() { # claimann HOLDERNAME KEY: an annotation of the claim held by that binding
+  claimof | jq -r --arg n "$1" --arg k "$2" 'select(.metadata.annotations["kog.krateo.io/holder-name"] == $n) | .metadata.annotations[$k]' | head -1
+}
+claimholder() { claimof | jq -r --arg n "$1" 'select(.metadata.annotations["kog.krateo.io/holder-name"] == $n) | .spec.holderIdentity' | head -1; }
+ctl() { kc -n $NS get deploy -o name | grep "keycloakrealmflowbindings" | head -1; }
 RESTSEL='{displayName,smtpServer,eventsEnabled,accessTokenLifespan,ssoSessionIdleTimeout,attributes}'
 
 if [ -z "${ONLY_K:-}${ONLY_L:-}" ]; then
@@ -513,14 +521,6 @@ until_cmd 40 5 ready $KD mB && pass "mB is Ready and owns the slot" || fail "mB:
 kc -n $NS delete $KD mB --timeout=300s >/dev/null
 [ "$(field $REALM browserFlow)" = browser ] && pass "the last binding's delete binds the built-in flow" || fail "browserFlow is '$(field $REALM browserFlow)'"
 
-claimof() { # claimof REALM TYPE: the claim Lease of a slot, as JSON (the one whose annotations name a binding of this slot is found by listing)
-  kc -n $NS get lease -o json | jq -c '[.items[] | select(.metadata.name | startswith("kogflow-"))] | .[]' 2>/dev/null
-}
-claimann() { # claimann HOLDERNAME KEY: an annotation of the claim held by that binding
-  claimof | jq -r --arg n "$1" --arg k "$2" 'select(.metadata.annotations["kog.krateo.io/holder-name"] == $n) | .metadata.annotations[$k]' | head -1
-}
-claimholder() { claimof | jq -r --arg n "$1" 'select(.metadata.annotations["kog.krateo.io/holder-name"] == $n) | .spec.holderIdentity' | head -1; }
-ctl() { kc -n $NS get deploy -o name | grep "keycloakrealmflowbindings" | head -1; }
 
 echo "--- M5 bound to flow-a, edited to an incomplete flow with waitFor, then deleted: the realm is released"
 bnd mC $REALM browser flow-a | kc apply -f - >/dev/null
@@ -960,6 +960,38 @@ for spec in "realm-first:realm:no:5" "client-first:client:no:6"; do
   echo "MEASURED $nm without waitFor: failed after the switch=$CASE_A, before=$CASE_B"
   [ "$CASE_A" -ge 20 ] && pass "$nm without waitFor: the test notices a half-built flow ($CASE_A failed sign-ins inside the new flow)" || fail "$nm without waitFor: only $CASE_A failures inside the new flow, so the test would not notice a half-built flow"
 done
+fi
+
+step "U. upgrade in place from the PUBLISHED keycloak-config-kog 0.28.0 (no claims) to this checkout, with sign-ins running"
+hm pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog --version 0.28.0 -d $WK/pull >/dev/null 2>&1 && pass "the published 0.28.0 was pulled" || { fail "cannot pull the published keycloak-config-kog 0.28.0"; }
+if [ -f $WK/pull/keycloak-config-kog-0.28.0.tgz ]; then
+  hm upgrade keycloak-config-kog $WK/pull/keycloak-config-kog-0.28.0.tgz -n $NS --reset-then-reuse-values > $WK/u1.log 2>&1 && pass "moved to the published 0.28.0" || { fail "helm upgrade to 0.28.0"; tail -5 $WK/u1.log; }
+  waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready on 0.28.0" || fail "RDs not Ready on 0.28.0"
+  [ -z "$(claimof)" ] && pass "0.28.0 makes no claim" || fail "claims exist on 0.28.0"
+  LKIND=realm
+  lflow "o9" old9 | kc apply -f - >/dev/null
+  lbind realm lb9 old9 1 | kc apply -f - >/dev/null
+  until_cmd 120 5 cur_is old9 && pass "on 0.28.0 the binding bound old9" || fail "old9 not bound on 0.28.0: $(reason lb9)"
+  lstart rweb
+  : > $SAMF; lsamp realm >> $SAMF & LSP=$!
+  sleep 5
+  hm upgrade keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n $NS --reset-then-reuse-values > $WK/u2.log 2>&1 && pass "upgraded in place to this checkout" || { fail "helm upgrade to this checkout"; tail -5 $WK/u2.log; }
+  waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready after the upgrade" || fail "RDs not Ready after the upgrade"
+  UID9=$(kc -n $NS get keycloakrealmflowbindings.keycloak.ogen.krateo.io lb9 -o jsonpath='{.metadata.uid}')
+  until_cmd 80 5 eval '[ "$(claimholder lb9)" = "$UID9" ] && [ "$(claimann lb9 kog.krateo.io/bound)" = old9 ]' && pass "the binding created its claim and recorded what the realm holds (bound old9)" || fail "no claim for lb9 after the upgrade (holder '$(claimholder lb9)', bound '$(claimann lb9 kog.krateo.io/bound)')"
+  until_cmd 40 5 ready keycloakrealmflowbindings.keycloak.ogen.krateo.io lb9 && pass "the binding is Ready" || fail "lb9 not Ready: $(reason lb9 | cut -c1-200)"
+  sleep 10
+  lstop; kill $LSP 2>/dev/null; wait $LSP 2>/dev/null
+  NOLD=$(awk '$2!="old9"' $SAMF | wc -l | tr -d ' ')
+  [ "$NOLD" = 0 ] && pass "the realm's browser flow was old9 in all $(wc -l < $SAMF | tr -d ' ') samples during the upgrade" || fail "$NOLD samples were not old9"
+  FAILN=$(awk '$3=="fail"' $LOGF | wc -l | tr -d ' ')
+  echo "MEASURED upgrade in place: sign-ins=$(wc -l < $LOGF | tr -d ' ') failed=$FAILN"
+  [ "$FAILN" = 0 ] && pass "no failed sign-in during the upgrade in place" || fail "$FAILN failed sign-ins during the upgrade in place"
+  kc -n $NS delete keycloakrealmflowbindings.keycloak.ogen.krateo.io lb9 --timeout=300s >/dev/null
+  [ "$(RB)" = browser ] && pass "after the delete the built-in flow is bound" || fail "browser flow is '$(RB)'"
+  [ -z "$(claimof)" ] && pass "no claim left" || fail "claims left"
+  kc -n $NS delete keycloakauthenticationexecutions.keycloak.ogen.krateo.io -l "ladder in (o9)" --timeout=300s >/dev/null 2>&1
+  kc -n $NS delete keycloakauthenticationflows.keycloak.ogen.krateo.io -l "ladder in (o9)" --timeout=300s >/dev/null 2>&1
 fi
 fi
 
