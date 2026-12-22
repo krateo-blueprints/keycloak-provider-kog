@@ -763,7 +763,7 @@ for desc, kw in (("realm missing (404 on both lookups)", dict(clientError=[{"cod
           raises(FAF, fx(**kw)) and "not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
           and jq(FA["intent"]["dependsOn"]["iterator"], fx(**kw)) == [])
 for desc, kw in (("client lookup 503", dict(clientError=[{"code": 503}], flows=FFX["flows"])),
-                 ("flows lookup 401", dict(client=FFX["client_unbound"], flowsError=[{"code": 401}])),
+                 ("flows lookup 401", dict(client=FFX["client_unbound"], flows=None, flowsError=[{"code": 401}])),
                  ("a transport failure as plain text", dict(clientError=["dial tcp: refused"]))):
     check(f"apply: {desc} -> raises (retried), and nothing is written",
           raises(FAF, fx(**kw)) and "lookup failed" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
@@ -848,7 +848,7 @@ for kd_, rs_ in (("clientflowbinding", "keycloakclientflowbindings"), ("realmflo
     cr_ = [d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"].endswith("-%s-read-bindings" % kd_)]
     ro_ = [d for d in docs if d.get("kind") == "Role" and d["metadata"]["name"].endswith("-%s-claims" % kd_)]
     rb_ = [d for d in docs if d.get("kind") == "RoleBinding" and d["metadata"]["name"].endswith("-%s-claims" % kd_)]
-    usr_ = "%s.keycloak.ogen.krateo.io-v1alpha1" % rs_
+    usr_ = "%s-keycloak.ogen.krateo.io-v1alpha1" % rs_
     check(f"RBAC {kd_}: get/list of its own kind cluster-wide, and get/create/update/delete on leases in the release namespace only, both for that controller's User only",
           len(cr_) == 1 and cr_[0]["rules"] == [{"apiGroups": ["keycloak.ogen.krateo.io"], "resources": [rs_], "verbs": ["get", "list"]}]
           and len(ro_) == 1 and ro_[0]["metadata"]["namespace"] == "kogns"

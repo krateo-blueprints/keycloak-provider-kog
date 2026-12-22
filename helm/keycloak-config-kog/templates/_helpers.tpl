@@ -210,7 +210,7 @@ def decide:
           elif holderdel then {unknown: "the holder of the claim (\(holderref)) is being deleted too: this binding waits for it"}
           else {release: false, write: false} end)
        elif $pl == null then {unknown: "the list of bindings cannot be read completely"}
-       elif hard(.clientError) or ((.client | type) != "array") then {unknown: "the client cannot be read"}
+       elif hard(.clientError) or (((.client | type) != "array") and (has404(.clientError) | not)) then {unknown: "the client cannot be read"}
        elif $c == null then {gone: true, release: true, sbound: ""}
        elif hard(.flowsError) or ((.flows | type) != "array") then {unknown: "the authentication flows cannot be read"}
        elif ($s != null) and (($s.spec.waitFor // null) != null) and (hard(.execsError) or ((.execs | type) != "array")) then {unknown: "the steps of the successor's flow cannot be read"}
