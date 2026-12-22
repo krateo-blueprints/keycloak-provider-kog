@@ -358,7 +358,7 @@ spec:
 YAML
 bnd newbind $NR browser new-browser | kc apply -f - >/dev/null
 T0=$(date +%s)
-until_cmd 60 10 eval '[ "$(rget $NR | jq -r .realm)" = "$NR" ]' >/dev/null; sleep 90
+until_cmd 60 10 eval '[ "$(rget $NR | jq -r .realm)" = "$NR" ]' >/dev/null; kc -n $NS annotate $KD newbind nudge="$(date +%s)" --overwrite >/dev/null 2>&1; sleep 40; kc -n $NS annotate $KD newbind nudge="$(date +%s)b" --overwrite >/dev/null 2>&1; sleep 40
 echo "DIAG the binding after the realm exists and 90 s: $(kc -n $NS get $KD newbind -o json | jq -c '{status: .status, finalizers: .metadata.finalizers}' | cut -c1-1500)"
 for v in get create update delete; do echo "DIAG can-i $v leases as the controller: $(kc auth can-i $v leases.coordination.k8s.io -n $NS --as=keycloakrealmflowbindings-keycloak.ogen.krateo.io-v1alpha1 2>&1 | head -1)"; done
 echo "DIAG roles: $(kc -n $NS get role,rolebinding -o name | grep -i claims | tr '\n' ' ')"
