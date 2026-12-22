@@ -2,7 +2,8 @@ name: snowplow-candidate
 
 # The live suites that run snowplow, once with the published snowplow 1.12.96 chart as it is ("published") and once with the same chart whose image is
 # built from commit SNOWPLOW_SHA of snowplow ("candidate"), on Keycloak 26.8.3 and the newest oasgen arm of each suite. The candidate's running pod is read
-# back (tests/lib/snowplow-candidate.sh): its /health must report that commit. Not a gate and never merged: it only prints what each suite says and when.
+# back (tests/lib/snowplow-candidate.sh): its image id must be that of the image built from that commit (the binary
+# is read back for the commit in the build job). Not a gate and never merged: it only prints what each suite says and when.
 on:
   push:
     branches:
@@ -22,6 +23,8 @@ jobs:
   build:
     name: build the image of the snowplow commit
     runs-on: ubuntu-latest
+    outputs:
+      image_id: ${{ steps.b.outputs.image_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,10 +32,16 @@ jobs:
           ref: 1634c1ed47aead1051fd6a89fdad1948f520f2de
           path: snowplow
       - name: Build from the exact commit
+        id: b
         run: |
           set -euo pipefail
           test "$(git -C snowplow rev-parse HEAD)" = "$SNOWPLOW_SHA" || { echo "checked out $(git -C snowplow rev-parse HEAD), not $SNOWPLOW_SHA"; exit 1; }
           docker build --build-arg COMMIT_HASH="$SNOWPLOW_SHA" -t snowplow-candidate:${SNOWPLOW_SHA:0:12} snowplow/go/snowplow
+          # the commit the binary was built with, read from the binary itself
+          docker create --name sp-read snowplow-candidate:${SNOWPLOW_SHA:0:12} >/dev/null
+          docker cp sp-read:/bin/server ./server-bin && docker rm sp-read >/dev/null
+          go version -m ./server-bin | grep -F "main.build=$SNOWPLOW_SHA" >/dev/null && echo "the binary carries main.build=$SNOWPLOW_SHA" || { echo "the binary does not carry the commit"; go version -m ./server-bin | grep -i 'ldflags\|build' | head; exit 1; }
+          echo "image_id=$(docker image inspect --format '{{.Id}}' snowplow-candidate:${SNOWPLOW_SHA:0:12})" >> "$GITHUB_OUTPUT"
           docker save snowplow-candidate:${SNOWPLOW_SHA:0:12} -o snowplow-candidate.tar
           ls -l snowplow-candidate.tar
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -113,6 +122,7 @@ jobs:
           ONLY_L: ${{ matrix.only_l }}
           SNOWPLOW_IMAGE_TAR: ${{ matrix.variant == 'candidate' && format('{0}/img/snowplow-candidate.tar', runner.temp) || '' }}
           SNOWPLOW_IMAGE_NAME: snowplow-candidate:1634c1ed47ae
+          SNOWPLOW_IMAGE_ID: ${{ matrix.variant == 'candidate' && needs.build.outputs.image_id || '' }}
           SNOWPLOW_COMMIT: ${{ matrix.variant == 'candidate' && '1634c1ed47aead1051fd6a89fdad1948f520f2de' || '' }}
           OUT: ${{ runner.temp }}/out
         run: ${{ matrix.script }} 2>&1 | tee "$RUNNER_TEMP/suite.log"; exit "${PIPESTATUS[0]}"
