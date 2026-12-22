@@ -136,7 +136,7 @@ Keycloak). Deleting the holder rebinds when Keycloak holds `bound` or `next` (so
 flow bound), and never leaves the built-in flow while a successor exists: the successor with the same alias finds the field as it is, one with another
 alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). The successor is confirmed first by a read of that binding by namespace and name (found, the same uid, not being deleted, the same slot); if it
 cannot be confirmed it counts as no successor, and its own next poll claims the slot. Every read of the claim, the holder, the list and the successor
-carries an `owner` query of the reading binding's uid, so two bindings never share one request. The claim is then handed to the successor or
+carries an `owner` query of the reading binding's uid (the holder and own reads also the claim's resourceVersion), so only runs that saw the same claim share one request. A holder that is not found counts as gone only if this binding itself can be read by name in the same answer (a 404 can also mean that the API version is not served for a moment); otherwise nothing is taken over. The claim is then handed to the successor or
 deleted (with uid and resourceVersion as preconditions). Deleting a non-holder writes nothing. If the claim cannot be read, nothing is written and a
 delete waits. A binding made before the claim existed creates it at its next reconcile. `waitFor` holds back only the FIRST binding of an alias (not
 the alias in `bound` or `next`): a flow this binding bound before is repaired whatever the flow looks like now. The controller needs get, create, update and

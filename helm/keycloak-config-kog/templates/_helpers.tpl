@@ -73,7 +73,8 @@ def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGet
 def claimwhy: if clash then "cannot read the claim of this slot: it carries the name of another slot (a checksum clash)" elif holderbad then "cannot read the claim of this slot: it names no holder" else "cannot read the claim of this slot" + (([(.claimGetError // [])[] | (if type == "object" then ("status " + ((.code // "unknown") | tostring) + (if (.message // "") != "" then ": " + (.message | tostring) else "" end)) else tostring end)] | join("; ") | .[0:300]) as $e | if $e != "" then " (" + $e + ")" elif claim == null then " (no answer)" else "" end) end;
 def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));
 def holderans: ((.holderobj | type) == "object") and ((.holderobj.metadata.uid // "") != "");
-def holdergone: has404(.holderError) or (holderans and (((.holderobj.metadata.uid // "") != holder) or (holderslot | not)));
+def selfok: ((.selfobj | type) == "object") and ((.selfobj.metadata.uid // "") == .uid);
+def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // "") != holder) or (holderslot | not)));
 def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // "") != "") and (holdergone | not);
 def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not);
 def claimbody($key; $b; $n): {apiVersion: "coordination.k8s.io/v1", kind: "Lease",
@@ -98,6 +99,13 @@ def gatew($w; $ex): if $w == null then {ok: true}
 def gatemsgw($fa; $w; $ex): gatew($w; $ex) | "authentication flow \($fa) is not complete: \(.n) of \(.wn) steps, \(.c) of \(.wc) configured";
 {{- end -}}
 {{- /* The four claim stages of an APPLY (POST claim, GET it fresh, GET the holder, take over a holder that is gone). Params: root, after, hdr, key, guard, plural. */ -}}
+{{- /*
+claimget, holderobj and selfobj MUST stay in ONE RESTAction call. snowplow never stores an answer in which a request left the process, so a
+"not found" of the holder read cannot be an old one only while the Lease and the holder are read in the same resolution; split them and that no
+longer holds. A holder's 404 counts as "gone" only if selfobj (this binding read by name through the same group and version) succeeds in the same
+answer: a 404 can also mean that the API version is not served for a moment. The holder and self reads carry owner (the reader's uid) and lease
+(the Lease's resourceVersion) in the query, so only runs that saw the same Lease can share one request.
+*/ -}}
 {{- define "keycloak-config-kog.claim.take" -}}
 {{- $r := .root }}
 - name: claimpost
@@ -130,13 +138,23 @@ def gatemsgw($fa; $w; $ex): gatew($w; $ex) | "authentication flow \($fa) is not 
     iterator: >-
       {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
       if (claim != null) and (mine | not) and (holderbad | not) and (clash | not)
-      then [{ns: ann("kog.krateo.io/holder-namespace"), n: ann("kog.krateo.io/holder-name"), u: .uid}] else [] end
-  path: '${ "/apis/{{ $r.Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/{{ .plural }}/" + (.n | @uri) + "?pretty=false&owner=" + (.u | @uri) }'
+      then [{ns: ann("kog.krateo.io/holder-namespace"), n: ann("kog.krateo.io/holder-name"), u: .uid, rv: (claim.metadata.resourceVersion // "")}] else [] end
+  path: '${ "/apis/{{ $r.Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/{{ .plural }}/" + (.n | @uri) + "?pretty=false&owner=" + (.u | @uri) + "&lease=" + (.rv | @uri) }'
   continueOnError: true
   errorKey: holderError
-- name: takeover
+- name: selfobj
   dependsOn:
     name: holderobj
+    iterator: >-
+      {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
+      if (claim != null) and (mine | not) and (holderbad | not) and (clash | not)
+      then [{ns: .namespace, n: .name, u: .uid, rv: (claim.metadata.resourceVersion // "")}] else [] end
+  path: '${ "/apis/{{ $r.Values.resourceGroup }}/v1/namespaces/" + (.ns | @uri) + "/{{ .plural }}/" + (.n | @uri) + "?pretty=false&owner=" + (.u | @uri) + "&lease=" + (.rv | @uri) }'
+  continueOnError: true
+  errorKey: selfError
+- name: takeover
+  dependsOn:
+    name: selfobj
     iterator: >-
       {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
       {{ .hdr }}

@@ -729,6 +729,7 @@ def fx(**stages):
     d.update(stages)
     if "succ" not in stages:
         autosucc(d)
+    d.setdefault("selfobj", {"metadata": {"uid": d["uid"], "name": d["name"], "namespace": d["namespace"]}})  # this binding, read by name: found
     return fixslot(d)
 
 
@@ -774,7 +775,7 @@ for desc, kw in (("client lookup 401", dict(clientError=[{"code": 401}], flows=F
     check(f"observe: {desc} -> raises, never absent", raises(FOF, fx(**kw)))
 FAF = fras["apply"]["spec"]["filter"]
 check("apply: every stage before the write tolerates failure, so the filter always decides (definite outcome)",
-      all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients", "claimpost", "claimget", "holderobj", "takeover", "execs", "intent", "bind", "confirm")))
+      all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients", "claimpost", "claimget", "holderobj", "selfobj", "takeover", "execs", "intent", "bind", "confirm")))
 for desc, kw in (("realm missing (404 on both lookups)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}])),
                  ("client lookup 404 only", dict(clientError=[{"code": 404}], flows=FFX["flows"]))):
     check(f"apply: {desc} -> raises 'not found', and the bind stage emits nothing",
@@ -888,7 +889,7 @@ check("bind: client or flow missing -> skipped (no-op)",
       jq(FA["intent"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == []
       and jq(FA["intent"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
 check("delete chain: client -> flows -> claimpost -> claimget -> holderobj -> takeover -> peers -> execs -> clear -> verify -> handover -> claimdel",
-      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers", "succ", "execs", "clear", "verify", "handover", "claimdel"]
+      [x["name"] for x in fras["delete"]["spec"]["api"]] == ["client", "flows", "claimpost", "claimget", "holderobj", "selfobj", "takeover", "peers", "succ", "execs", "clear", "verify", "handover", "claimdel"]
       and FD["verify"]["dependsOn"]["name"] == "clear" and "verb" not in FD["verify"])
 items = jq(FD["clear"]["dependsOn"]["iterator"], fx(client=FFX["client_bound"]))
 check("clear: one PUT that empties ONLY this key (client, flow and other keys untouched)",
@@ -1009,8 +1010,32 @@ check("client delete: the successor GET asks for the oldest other binding only, 
 check("client delete: no other binding -> no successor GET", jq(FSU, fx(**FCUR)) == [] and jq(FSU, fx(**FCUR, peers={"items": [fsucc("x", deleting=True)]})) == [])
 check("client claim reads carry the owner query: the claim, the holder and the peers (one read per object, never shared with another binding's)",
       all("&owner=" in jq(unwrap(st_["path"]).strip(), dict(fx(**FCUR), **extra_)) for st_, extra_ in (
-          (FD["claimget"], {}), (FD["peers"], {}), (FD["holderobj"], dict(ns="n", n="m", u="u1")))))
+          (FD["claimget"], {}), (FD["peers"], {}), (FD["holderobj"], dict(ns="n", n="m", u="u1", rv="7")), (FD["selfobj"], dict(ns="n", n="m", u="u1", rv="7")))))
 
+
+
+# A 404 of the holder read counts as "gone" only if this binding, read by name through the same group and version in the same answer, is found
+# with its own uid (a 404 can also mean that the API version is not served for a moment). A holder with another uid is gone without that.
+FTO = FA["takeover"]["dependsOn"]["iterator"]
+FSE = FA["selfobj"]["dependsOn"]["iterator"]
+for what_, kw_, gone_ in (
+    ("holder 404, own read found (uid ok)", dict(holderError=[{"code": 404}]), True),
+    ("holder 404, own read 404", dict(holderError=[{"code": 404}], selfobj=None, selfError=[{"code": 404}]), False),
+    ("holder 404, own read 503", dict(holderError=[{"code": 404}], selfobj=None, selfError=[{"code": 503}]), False),
+    ("holder 404, own read empty", dict(holderError=[{"code": 404}], selfobj={}), False),
+    ("holder 404, own read a Status body", dict(holderError=[{"code": 404}], selfobj={"kind": "Status", "status": "Failure", "code": 503}), False),
+    ("holder 404, own read with another uid", dict(holderError=[{"code": 404}], selfobj={"metadata": {"uid": "u-other"}}), False),
+    ("holder found with another uid, own read 503", dict(holderobj={"metadata": {"uid": "u-new"}, "spec": {}}, selfobj=None, selfError=[{"code": 503}]), True),
+):
+    d_ = fx(**FOTHER, **kw_)
+    tk_ = jq(FTO, d_)
+    check(f"client claim: {what_}: " + ("the claim is taken over" if gone_ else "unknown, nothing is taken over, apply and delete raise"),
+          (len(tk_) == 1) if gone_ else (tk_ == [] and raises(FAF, d_) and raises(FDF, fx(**FCUR, **FOTHER, verify=FFX["verify_cleared"], **kw_))), tk_)
+ho_ = jq(FA["holderobj"]["dependsOn"]["iterator"], fx(**FOTHER))
+se_ = jq(FSE, fx(**FOTHER))
+check("client claim: the holder read and the own read are asked for only when the claim is somebody else's, both with the Lease's resourceVersion for the query, the own read by this binding's name",
+      len(ho_) == 1 and ho_[0]["rv"] == "5" and len(se_) == 1 and se_[0]["n"] == "stepup-bind" and se_[0]["rv"] == "5"
+      and jq(FA["holderobj"]["dependsOn"]["iterator"], fx()) == [] and jq(FSE, fx()) == [], (ho_, se_))
 
 
 def client_names(**kw):
@@ -1038,7 +1063,7 @@ check("client claim name: another realm, client id or type -> another name, each
           for kw_ in (dict(realm="r2"), dict(clientId="other"), dict(type="direct_grant"))))
 FWRITE_A = ("takeover", "intent", "bind", "confirm")
 FWRITE_D = ("clear", "handover", "claimdel")
-FKEYS = {"client": "clientError", "flows": "flowsError", "kclients": "kclientsError", "claimget": "claimGetError", "holderobj": "holderError", "peers": "peersError", "execs": "execsError"}
+FKEYS = {"client": "clientError", "flows": "flowsError", "kclients": "kclientsError", "claimget": "claimGetError", "holderobj": "holderError", "selfobj": "selfError", "peers": "peersError", "execs": "execsError"}
 def ftable(label, stages_of, writes, baselines):
     nbad = 0; ncase = 0
     for bname, base, relevant in baselines:
@@ -1058,7 +1083,7 @@ def ftable(label, stages_of, writes, baselines):
 FSW = fsucc("stepup-browser-2", wait=WAIT["waitFor"])
 ftable("client apply", FA, FWRITE_A, (
     ("needs a PUT", fx(client=FFX["client_unbound"], flows=FFX["flows"]), ("client", "flows", "kclients", "claimget")),
-    ("takes over a vanished holder", fx(**FCUR, **FOTHER, holderError=[{"code": 404}]), ("claimget", "holderobj")),
+    ("takes over a vanished holder", fx(**FCUR, **FOTHER, holderError=[{"code": 404}]), ("claimget", "holderobj", "selfobj")),
 ))
 ftable("client delete", FD, FWRITE_D, (
     ("holder alone", fx(**FCUR), ("client", "flows", "claimget", "peers")),
@@ -1544,6 +1569,7 @@ def rx(cur=None, peers=None, **stages):
     d.update(stages)
     if "succ" not in stages:
         autosucc(d)
+    d.setdefault("selfobj", {"metadata": {"uid": d["uid"], "name": d["name"], "namespace": d["namespace"]}})  # this binding, read by name: found
     return fixslot(d)
 
 
@@ -1570,7 +1596,7 @@ for desc, kw in (("realm lookup 401", dict(realmError=[{"code": 401}])), ("flows
                  ("transport failure as text", dict(realmError=["dial tcp: refused"]))):
     check(f"observe: {desc} -> raises, never absent", raises(ROF, rx(**kw)))
 check("apply: every stage before the write tolerates failure, the filter decides",
-      all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows", "claimpost", "claimget", "holderobj", "takeover", "execs", "intent", "bind", "confirm")))
+      all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows", "claimpost", "claimget", "holderobj", "selfobj", "takeover", "execs", "intent", "bind", "confirm")))
 for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
                       ("flow missing", dict(flowAlias="nope"), "alias nope not found in realm r1"),
                       ("lookup 503", dict(rlm=[], realmError=[{"code": 503}]), "lookup failed")):
@@ -1769,7 +1795,7 @@ check("delete: a NON-holder writes nothing: no rebind, no handover, no claim del
       and jq(RDF, rx(cur=HOLD, **OTHER, holderobj=HOBJ, verify=HOLD)) == {})
 d = rx(cur=HOLD); d.pop("claimget"); d["claimGetError"] = [{"code": 404}]
 check("delete: the claim is taken first (POST, fresh GET), then one path for every case; a claim that is still not there raises and writes nothing",
-      [x["name"] for x in RD_STAGES][:8] == ["rlm", "flows", "claimpost", "claimget", "holderobj", "takeover", "peers", "succ"]
+      [x["name"] for x in RD_STAGES][:9] == ["rlm", "flows", "claimpost", "claimget", "holderobj", "selfobj", "takeover", "peers", "succ"]
       and jq(RD_["claimpost"]["dependsOn"]["iterator"], rx())[0]["body"]["spec"]["holderIdentity"] == "u1"
       and raises(RDF, d) and jq(RB_, d) == [] and jq(CDEL, d) == [])
 # A: a failed READ never changes the flow
@@ -1863,8 +1889,32 @@ check("realm delete: the successor GET asks for the oldest other binding only, b
 check("realm delete: no other binding -> no successor GET", jq(RSU, rx(cur=HOLD)) == [] and jq(RSU, rx(cur=HOLD, peers=[rb("x", "u8", "2026-12-22T10:00:00Z", deleting=True)])) == [])
 check("realm claim reads carry the owner query: the claim, the holder and the peers (one read per object, never shared with another binding's)",
       all("&owner=" in jq(unwrap(st_["path"]).strip(), dict(rx(cur=HOLD), **extra_)) for st_, extra_ in (
-          (RD_["claimget"], {}), (RD_["peers"], {}), (RD_["holderobj"], dict(ns="n", n="m", u="u1")))))
+          (RD_["claimget"], {}), (RD_["peers"], {}), (RD_["holderobj"], dict(ns="n", n="m", u="u1", rv="7")), (RD_["selfobj"], dict(ns="n", n="m", u="u1", rv="7")))))
 
+
+
+# A 404 of the holder read counts as "gone" only if this binding, read by name through the same group and version in the same answer, is found
+# with its own uid (a 404 can also mean that the API version is not served for a moment). A holder with another uid is gone without that.
+RTO = TO
+RSE = RA["selfobj"]["dependsOn"]["iterator"]
+for what_, kw_, gone_ in (
+    ("holder 404, own read found (uid ok)", dict(holderError=[{"code": 404}]), True),
+    ("holder 404, own read 404", dict(holderError=[{"code": 404}], selfobj=None, selfError=[{"code": 404}]), False),
+    ("holder 404, own read 503", dict(holderError=[{"code": 404}], selfobj=None, selfError=[{"code": 503}]), False),
+    ("holder 404, own read empty", dict(holderError=[{"code": 404}], selfobj={}), False),
+    ("holder 404, own read a Status body", dict(holderError=[{"code": 404}], selfobj={"kind": "Status", "status": "Failure", "code": 503}), False),
+    ("holder 404, own read with another uid", dict(holderError=[{"code": 404}], selfobj={"metadata": {"uid": "u-other"}}), False),
+    ("holder found with another uid, own read 503", dict(holderobj={"metadata": {"uid": "u-new"}, "spec": {}}, selfobj=None, selfError=[{"code": 503}]), True),
+):
+    d_ = rx(**OTHER, **kw_)
+    tk_ = jq(RTO, d_)
+    check(f"realm claim: {what_}: " + ("the claim is taken over" if gone_ else "unknown, nothing is taken over, apply and delete raise"),
+          (len(tk_) == 1) if gone_ else (tk_ == [] and raises(RAF, d_) and raises(RDF, rx(cur=HOLD, verify=HOLD, **OTHER, **kw_))), tk_)
+ho_ = jq(HO, rx(**OTHER))
+se_ = jq(RSE, rx(**OTHER))
+check("realm claim: the holder read and the own read are asked for only when the claim is somebody else's, both with the Lease's resourceVersion for the query, the own read by this binding's name",
+      len(ho_) == 1 and ho_[0]["rv"] == "5" and len(se_) == 1 and se_[0]["n"] == "b" and se_[0]["rv"] == "5"
+      and jq(HO, rx()) == [] and jq(RSE, rx()) == [], (ho_, se_))
 
 
 def realm_names(**kw):
@@ -1903,7 +1953,7 @@ BREAK = (("503", lambda d, k, e: (d.__setitem__(k, None), d.__setitem__(e, [{"co
          ("empty object", lambda d, k, e: (d.__setitem__(k, {}), d.pop(e, None))),
          ("empty string", lambda d, k, e: (d.__setitem__(k, ""), d.pop(e, None))),
          ("a Status object with 503 as the body", lambda d, k, e: (d.__setitem__(k, {"kind": "Status", "status": "Failure", "code": 503, "message": "unavailable"}), d.pop(e, None))))
-STAGEKEYS = {"rlm": "realmError", "flows": "flowsError", "claimget": "claimGetError", "holderobj": "holderError", "peers": "peersError", "execs": "execsError"}
+STAGEKEYS = {"rlm": "realmError", "flows": "flowsError", "claimget": "claimGetError", "holderobj": "holderError", "selfobj": "selfError", "peers": "peersError", "execs": "execsError"}
 def table(label, stages_of, writes, baselines):
     nbad = 0; ncase = 0
     for bname, base, relevant in baselines:
@@ -1922,7 +1972,7 @@ SW2 = rb("c", "u2", "2026-12-22T11:00:00Z", alias="my-flow-2", wait=WAIT["waitFo
 table("realm apply", RA, RWRITE_A, (
     ("needs a PUT", rx(spec=SPEC_W, execs=EX_FULL), ("rlm", "flows", "claimget", "execs")),
     ("adopts what the realm holds", rx(cur=HOLD, spec=SPEC_W, execs=EX_FULL), ("rlm", "flows", "claimget", "execs")),
-    ("takes over a vanished holder", rx(**OTHER, holderError=[{"code": 404}]), ("claimget", "holderobj")),
+    ("takes over a vanished holder", rx(**OTHER, holderError=[{"code": 404}]), ("claimget", "holderobj", "selfobj")),
 ))
 table("realm delete", RD_, RWRITE_D, (
     ("holder alone", rx(cur=HOLD), ("rlm", "flows", "claimget", "peers")),
