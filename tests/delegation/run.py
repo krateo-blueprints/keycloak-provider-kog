@@ -686,6 +686,15 @@ FA = {s["name"]: s for s in fras["apply"]["spec"]["api"]}
 FD = {s["name"]: s for s in fras["delete"]["spec"]["api"]}
 
 
+def fixslot(d):
+    """Every claim in a fixture names its slot, as the controller writes it (compact JSON of the slot's parts)."""
+    key = ["client", d["realm"], d["clientId"], d["type"]] if d.get("clientId") is not None else ["realm", d["realm"], d["type"]]
+    for v in d.values():
+        if isinstance(v, dict) and v.get("kind") == "Lease":
+            v["metadata"]["annotations"].setdefault("kog.krateo.io/slot", json.dumps(key, separators=(",", ":"), ensure_ascii=False))
+    return d
+
+
 def lease(holder="u1", bound="", nxt="", ns="kogns", name="stepup-bind", rv="5", uid="L1"):
     """The claim of the slot as a fresh GET returns it."""
     return {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
@@ -1462,15 +1471,6 @@ def lease(holder="u1", bound="", nxt="", ns="kogns", name="b", rv="5", uid="L1")
                          "annotations": {"kog.krateo.io/holder-namespace": ns, "kog.krateo.io/holder-name": name,
                                          "kog.krateo.io/bound": bound, "kog.krateo.io/next": nxt}},
             "spec": {"holderIdentity": holder}}
-
-
-def fixslot(d):
-    """Every claim in a fixture names its slot, as the controller writes it (compact JSON of the slot's parts)."""
-    key = ["client", d["realm"], d["clientId"], d["type"]] if d.get("clientId") is not None else ["realm", d["realm"], d["type"]]
-    for v in d.values():
-        if isinstance(v, dict) and v.get("kind") == "Lease":
-            v["metadata"]["annotations"].setdefault("kog.krateo.io/slot", json.dumps(key, separators=(",", ":"), ensure_ascii=False))
-    return d
 
 
 def rx(cur=None, peers=None, **stages):
