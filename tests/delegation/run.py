@@ -966,7 +966,8 @@ check("client delete: a failed handover or claim deletion (409) raises",
 
 def client_names(**kw):
     cg_ = lease(kw.get("uid", "u1"))
-    full = fx(client=FFX["client_unbound"], flows=FFX["flows"], claimget=cg_, **kw)
+    cl_ = [dict(FFX["client_unbound"][0], clientId=kw.get("clientId", "stepup-test"))]
+    full = fx(client=cl_, flows=FFX["flows"], claimget=cg_, **kw)
     return {
         "claimpost": jq(FA["claimpost"]["dependsOn"]["iterator"], full)[0]["body"]["metadata"]["name"],
         "claimget (apply)": lastseg(jq(unwrap(FA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
