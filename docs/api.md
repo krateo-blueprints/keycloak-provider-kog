@@ -126,6 +126,13 @@ has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and
 
 Two objects that write the same realm at the same moment can overwrite each other in Keycloak: it writes the whole realm, so the change that is stored last can bring back the other one's old value. While the objects exist, the next poll repairs it. When deleting several bindings of a realm, delete them one after the other and check the realm's flows afterwards: after a delete nobody repairs it, because the object is gone.
 
+Known limits of the flow bindings in this version (both kinds unless said otherwise):
+
+1. Do not change `flowAlias` and delete the object before the change is applied: the earlier flow then stays bound and has no owner.
+2. Use ONE `KeycloakRealmFlowBinding` per realm and type. With two, both can say Ready, and deleting one binds the built-in flow until the other one's next poll (up to 3 minutes).
+3. The progress of `waitFor` is shown in the conditions, not in `status.reason`.
+4. While `waitFor` is not met, a flow that was bound by hand is not put back either.
+
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI
 (`hack/audit-status-fields-live.py`, job `status-fields`) checks every declared field against a real
