@@ -127,17 +127,19 @@ has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and
 Two objects that write the same realm at the same moment can overwrite each other in Keycloak: it writes the whole realm, so the change that is stored last can bring back the other one's old value. While the objects exist, the next poll repairs it. When deleting several bindings of a realm, delete them one after the other and check the realm's flows afterwards: after a delete nobody repairs it, because the object is gone.
 
 **One owner per slot (both flow bindings).** The slot of a `KeycloakRealmFlowBinding` is (realm, type); the slot of a
-`KeycloakClientFlowBinding` is (realm, clientId, type). If several bindings name the same slot, the OLDEST of them (by
-`creationTimestamp`, then `uid`, among all existing ones, those being deleted included while they still have the finalizer) is the owner and the only
-one that writes. The others write nothing, are not Ready, and `status.reason` and the conditions name the owner. Deleting a non-owner writes nothing.
-Deleting the owner never leaves the built-in flow while a successor exists: a successor with the same alias finds the field as it is, a successor with
-another alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). If the controller cannot read the list of
-bindings, or the list does not contain the object itself (a stale list), nothing is written and the message says so; a delete waits.
-`status.boundFlow` holds the alias this binding bound, written only by a reconcile that made the write; a delete releases the field when the
-realm holds `spec.flowAlias` OR `status.boundFlow`, so an edit of `flowAlias` followed by a delete cannot leave the earlier flow bound.
-`waitFor` holds back only the FIRST binding of an alias (`status.boundFlow` empty or different): a flow this binding bound before is repaired
-whatever the flow looks like now, and `status.reason` shows how far an unfinished flow is. The controller needs the right to list its own kind
-cluster-wide (the chart creates it, bound to that controller's identity only).
+`KeycloakClientFlowBinding` is (realm, clientId, type). The owner of a slot is the holder of a claim: a `coordination.k8s.io` Lease in the release
+namespace, named from the Keycloak address and the slot. A binding creates the claim (a 409 means it is held; held by itself counts as success) and
+reads it back; only the holder writes. The others write nothing, are not Ready, and `status.reason` and the conditions name the holder. A claim is
+taken over only when its holder is really gone (a read of the holder by namespace and name answers 404 or another uid; "being deleted" is not gone);
+any other error writes nothing. The claim keeps `bound` (the last flow confirmed written) and `next` (the intention, written BEFORE the write to
+Keycloak). Deleting the holder rebinds when Keycloak holds `bound` or `next` (so an edit of `flowAlias` followed by a delete cannot leave the earlier
+flow bound), and never leaves the built-in flow while a successor exists: the successor with the same alias finds the field as it is, one with another
+alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). The claim is then handed to the successor or
+deleted (with uid and resourceVersion as preconditions). Deleting a non-holder writes nothing. If the claim cannot be read, nothing is written and a
+delete waits. A binding made before the claim existed creates it at its next reconcile. `waitFor` holds back only the FIRST binding of an alias (not
+the alias in `bound` or `next`): a flow this binding bound before is repaired whatever the flow looks like now. The controller needs get, create, update and
+delete on leases of the release namespace and get/list of its own kind (the chart creates both, bound to that controller's identity only).
+A write under way when the controller dies is repaired by the next poll. Two clusters managing the same realm are not covered.
 
 Known limit: two objects of different kinds that write the same realm at the same moment (for example the bindings of two different types, or a
 binding and a `KeycloakRealm`) can still overwrite each other's field in Keycloak, issue 164. While they exist the next poll repairs it; after a delete nobody
