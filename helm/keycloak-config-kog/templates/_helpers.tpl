@@ -70,7 +70,7 @@ def mine: (claim != null) and (holder == .uid);
 def clash: (claim != null) and (ann("kog.krateo.io/slot") != (slotkey | tojson));
 def holderbad: (claim != null) and ((ann("kog.krateo.io/holder-namespace") == "") or (ann("kog.krateo.io/holder-name") == ""));
 def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad);
-def claimwhy: if clash then "cannot read the claim of this slot: it carries the name of another slot (a checksum clash)" elif holderbad then "cannot read the claim of this slot: it names no holder" else "cannot read the claim of this slot" end;
+def claimwhy: if clash then "cannot read the claim of this slot: it carries the name of another slot (a checksum clash)" elif holderbad then "cannot read the claim of this slot: it names no holder" else "cannot read the claim of this slot" + (([(.claimGetError // [])[] | tostring] | join("; ") | .[0:300]) as $e | if $e != "" then " (" + $e + ")" elif claim == null then " (no answer)" else "" end) end;
 def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));
 def holderans: ((.holderobj | type) == "object") and ((.holderobj.metadata.uid // "") != "");
 def holdergone: has404(.holderError) or (holderans and (((.holderobj.metadata.uid // "") != holder) or (holderslot | not)));
