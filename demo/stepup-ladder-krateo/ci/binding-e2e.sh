@@ -146,7 +146,11 @@ snowdiag() {
   snowcall() { # snowplow's own answer to the observe RESTAction: status line and X-Snowplow-* headers, and the keycloakclients it listed (names only)
     kubectl -n "$NS" port-forward svc/snowplow 18081:8081 >/dev/null 2>&1 & local pf=$!; sleep 3
     local a; a=$(kubectl -n "$NS" get restactions.templates.krateo.io -o name 2>/dev/null | grep -E 'clientflowbinding-observe$' | head -1); a=${a##*/}
-    curl -si -m 20 "http://127.0.0.1:18081/call?apiVersion=templates.krateo.io/v1&resource=restactions&name=$a&namespace=$NS" 2>/dev/null | tr -d '\r' | awk 'NR==1 || tolower($0) ~ /^x-snowplow/' | head -20
+    # the token the rest-dynamic-controller presents for its own observe call (its projected authn token), read from its pod and never printed
+    local rp tok; rp=$(kubectl -n "$NS" get pod -o name 2>/dev/null | grep -E 'rest-dynamic-controller.*clientflowbinding|clientflowbinding.*controller' | head -1)
+    [ -z "$rp" ] && rp=$(kubectl -n "$NS" get pod -o name 2>/dev/null | grep -iE 'clientflowbinding' | head -1)
+    tok=$(kubectl -n "$NS" exec "${rp##*/}" -- cat /var/run/secrets/krateo.io/serviceaccount/token 2>/dev/null)
+    curl -si -m 20 ${tok:+-H "Authorization: Bearer $tok"} "http://127.0.0.1:18081/call?apiVersion=templates.krateo.io/v1&resource=restactions&name=$a&namespace=$NS" 2>/dev/null | tr -d '\r' | awk 'NR==1 || tolower($0) ~ /^x-snowplow/' | head -20
     kill $pf 2>/dev/null; wait $pf 2>/dev/null
   }
   echo "    API server list now:   $(apilist | tee "$d/apiserver-list-1.json" | cut -c1-600)"

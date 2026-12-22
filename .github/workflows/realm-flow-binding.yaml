@@ -38,9 +38,11 @@ jobs:
           - oasgen: "1.16.0"
             kc_chart: "0.10.0"
             part: main
-          - oasgen: "1.16.0"
+          - oasgen: "1.18.0"
             kc_chart: "0.10.0"
             part: signin
+            snowplow: "1.12.96"
+            authn: "0.81.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -57,6 +59,8 @@ jobs:
       - name: Prove
         env:
           OASGEN_VERSION: ${{ matrix.oasgen }}
+          SNOWPLOW_VERSION: ${{ matrix.snowplow || '1.12.90' }}
+          AUTHN_VERSION: ${{ matrix.authn || '0.61.0' }}
           KC_CHART_VERSION: ${{ matrix.kc_chart }}
           SKIP_L: ${{ matrix.part == 'main' && '1' || '' }}
           ONLY_L: ${{ matrix.part == 'signin' && '1' || '' }}
