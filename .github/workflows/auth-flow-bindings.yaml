@@ -1,9 +1,8 @@
 name: auth-flow-bindings
 
-# Proves on a throwaway kind cluster with a real Keycloak that KeycloakRealm.resetCredentialsFlow / browserFlow and
-# KeycloakIdentityProvider.postBrokerLoginFlowAlias are set, changed, drift-repaired and removed as documented, that an
-# unknown alias is reported on the custom resource, and that a CR which never names a flow leaves one set by hand alone:
-# see tests/auth-flow-bindings/run.sh.
+# Proves on a throwaway kind cluster with a real Keycloak that KeycloakIdentityProvider.postBrokerLoginFlowAlias is set, changed,
+# drift-repaired (also when the flow is removed in Keycloak) and removed as documented, that an unknown alias is reported on the
+# custom resource, and what happens to a flow set by hand: see tests/auth-flow-bindings/run.sh.
 # oasgen-provider / rest-dynamic-controller 1.16.0, on the blueprint chart default and on Keycloak 26.8.3. The run is long on
 # purpose: the proof waits whole poll intervals (the controller compares at every poll), so it takes about an hour.
 # No secrets: Keycloak runs in the cluster and every credential is generated or read inside it.

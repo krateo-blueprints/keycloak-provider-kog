@@ -266,14 +266,13 @@ credential's creation date, so it takes effect at the user's next browser sign-i
 `ssoSessionMaxLifespan` and `ssoSessionIdleTimeout` (seconds) are declarable on the same resource. Keycloak enforces the idle timeout with a 120 s window on top, so an idle session
 may be accepted up to idle + 120 s; the e2e prints the measured seconds for a continuously refreshed session (max lifespan) and for an unrefreshed one (idle).
 
-## Authentication-flow bindings (`KeycloakRealm`, `KeycloakIdentityProvider` spec)
+## Post-broker login flow (`KeycloakIdentityProvider` spec)
 
-`KeycloakRealm` declares which flow answers "Forgot password?" with `resetCredentialsFlow`, next to `browserFlow` and `directGrantFlow`;
 `KeycloakIdentityProvider` declares the flow that runs after a sign-in through the provider with `postBrokerLoginFlowAlias`, next to
-`firstBrokerLoginFlowAlias`. All are the alias of a flow and optional; an omitted field is not sent. What each does when it is set, changed, removed
-or wrong, and the order in which a flow can be taken away, is in [api.md](api.md#flow-bindings-keycloakrealmresetcredentialsflow-browserflow-directgrantflow-and-keycloakidentityproviderpostbrokerloginflowalias),
-measured by `tests/auth-flow-bindings/run.sh`. Two things to plan for: a realm's flow cannot be unbound, only bound to another flow; and a provider's flow is
-whatever its CR names at the time of any update, so name the flow in the CR rather than setting it by hand.
+`firstBrokerLoginFlowAlias`. It is the alias of a flow and optional; an omitted field is not sent. What it does when it is set, changed, removed
+or wrong, and the order in which a flow can be taken away, is in [api.md](api.md#flow-binding-keycloakidentityproviderpostbrokerloginflowalias),
+measured by `tests/auth-flow-bindings/run.sh`. A provider's flow is whatever its CR names at the time of any update, so name the flow in the CR rather
+than setting it by hand.
 
 ## Group (`resourceGroup`)
 

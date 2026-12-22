@@ -11,16 +11,16 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## 2026-12-22 — unreleased: `KeycloakRealm.resetCredentialsFlow`, `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
+## 2026-12-22 — unreleased: `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
 
-**Why.** Requiring a second factor at every sign-in route needs the flow of "Forgot password?" and the flow after a sign-in through a customer's identity
-provider to be declared, as `browserFlow` and `firstBrokerLoginFlowAlias` already are.
+**Why.** Requiring a second factor at every sign-in route needs the flow that runs after a sign-in through an identity provider to be declared, as
+`firstBrokerLoginFlowAlias` already is.
 
-**What.** Two optional string fields, declared like their siblings in `assets/realm.yaml` and `assets/identityprovider.yaml`; a CR without them is unchanged.
-Measured on a real Keycloak (26.8.3 among them) by the `auth-flow-bindings` workflow, and written down in [api.md](api.md): set, change and drift repair work;
-a realm's flow cannot be unbound (omitting the field keeps it, name another flow); on a provider, removing the field or `""` removes the flow, and **any update that
-does not name the flow removes one set by hand**; a flow removed in Keycloak is not re-applied until the CR changes; an unknown alias leaves Keycloak as it was and shows on the CR
-(`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first. A custom flow cannot be named when the realm is created.
+**What.** One optional string field, declared like its siblings in `assets/identityprovider.yaml`; a CR without it is unchanged. It is listed in
+`requirePresentFields`, so a flow removed in Keycloak is put back at the next poll instead of reading as up to date. Measured on a real Keycloak
+(26.8.3 among them) by the `auth-flow-bindings` workflow, and written down in [api.md](api.md): set, change and drift repair work; removing the field or `""`
+removes the flow, and **any update that does not name the flow removes one set by hand**; an unknown alias leaves Keycloak as it was and shows on the CR
+(`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first.
 
 ## 2026-12-20 — KeycloakSubGroup
 

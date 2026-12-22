@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# CI proof, on a throwaway kind cluster with a real Keycloak, of the authentication-flow bindings the KOG declares:
-# KeycloakRealm.spec.resetCredentialsFlow (and browserFlow) and KeycloakIdentityProvider.spec.postBrokerLoginFlowAlias.
+# CI proof, on a throwaway kind cluster with a real Keycloak, of KeycloakIdentityProvider.spec.postBrokerLoginFlowAlias.
 #
 #   OASGEN_VERSION=1.16.0 KC_CHART_VERSION=0.10.0 tests/auth-flow-bindings/run.sh
 #
 # Acceptance, each a PASS/FAIL line, with the measured value printed ("measured: ...") before it:
-#   - the generated CRDs type the three fields as strings;
-#   - set (create or update), change, and drift repair, for the realm's reset-credentials flow and the provider's post-broker flow;
-#   - remove: what a CR does once it no longer names the flow (realm: omitted; provider: omitted and empty string);
+#   - the generated CRD types the field as a string;
+#   - set (create or update), change, and drift repair, including a flow removed in Keycloak by hand (it is put back);
+#   - remove: what a CR does once it no longer names the flow (omitted and empty string);
 #   - an alias that does not exist: the custom resource is not Ready and says why; Keycloak keeps what it had;
 #   - order: a flow that is still bound cannot be deleted; unbound first, the delete goes through;
-#   - unset: a realm and a provider whose CRs never name a flow keep a flow set by hand in Keycloak for 2.5 poll intervals, and
-#     the realm keeps it across an update that omits the field.
+#   - unset: a provider whose CR never names a flow keeps a flow set by hand in Keycloak for 2.5 poll intervals, and loses it
+#     at the next update the controller sends, which omits the field (Keycloak reads an absent alias as no flow).
 # Needs kind, kubectl, helm, jq, curl, python3 with pyyaml, openssl, docker. Every credential is generated or read inside
 # the cluster; nothing here prints or stores one. Exit status: number of FAIL lines.
 set -uo pipefail
@@ -261,7 +260,7 @@ spec:
         key: token
 YAML
 done
-realm_cr() { # realm_cr NAME DISPLAYNAME [RESETFLOW]: the flow field is omitted entirely when not given
+realm_cr() { # realm_cr NAME DISPLAYNAME
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
 kind: KeycloakRealm
@@ -275,7 +274,6 @@ spec:
   realm: $1
   enabled: true
   displayName: $2
-$([ -n "${3:-}" ] && echo "  resetCredentialsFlow: $3")
 YAML
 }
 flow_cr() { # flow_cr NAME REALM ALIAS
@@ -325,28 +323,13 @@ YAML
 for k in keycloakrealms keycloakidentityproviders keycloakauthenticationflows; do
   waitfor 60 kc get crd $k.keycloak.ogen.krateo.io && pass "$k CRD served" || { fail "no $k CRD"; kc get crd | grep -i keycloak; exit 1; }
 done
-kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties | (.resetCredentialsFlow.type == "string") and (.browserFlow.type == "string")' >/dev/null \
-  && pass "the generated realm CRD types spec.resetCredentialsFlow and spec.browserFlow as strings" || fail "spec.resetCredentialsFlow is not in the generated realm CRD"
 crd_has_idp_field() { kc get crd keycloakidentityproviders.keycloak.ogen.krateo.io -o json | jq -e '[.. | objects | select(has("postBrokerLoginFlowAlias")) | .postBrokerLoginFlowAlias.type] | (length > 0) and all(. == "string")' >/dev/null; }
 waitfor 24 crd_has_idp_field \
   && pass "the generated provider CRD types spec.postBrokerLoginFlowAlias as a string" || fail "spec.postBrokerLoginFlowAlias is not in the generated provider CRD"
 
-step "create: a custom flow cannot be named at create (the realm has none yet); a built-in one can"
-realm_cr flw-new "named at create" no-such-flow | kc apply -f - >/dev/null
-sleep 30
-echo "measured: realm flw-new, resetCredentialsFlow=no-such-flow at create: Ready=$(cr_ready $KR flw-new && echo True || echo not) message='$(cr_msg $KR flw-new)'"
-cr_ready $KR flw-new && fail "create: a realm naming a flow that cannot exist was reported Ready" || pass "create: not Ready while it names a flow that does not exist"
-[ -n "$(cr_msg $KR flw-new)" ] && pass "create: the custom resource says why (message above)" || fail "create: no message on the custom resource"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/flw-new")" = 404 ] \
-  && pass "create: no half-made realm in Keycloak" || echo "measured: realm flw-new EXISTS in Keycloak after the refused create"
-kc -n $NS patch $KR flw-new --type merge -p '{"spec":{"resetCredentialsFlow":"reset credentials"}}' >/dev/null
-waitfor 60 cr_ready $KR flw-new && pass "create: naming the built-in 'reset credentials' flow creates the realm" || { fail "create: flw-new not Ready with a built-in flow"; echo "message: $(cr_msg $KR flw-new)"; }
-REALM=flw-new; [ "$(rf resetCredentialsFlow)" = "reset credentials" ] && pass "create: Keycloak holds 'reset credentials'" || fail "create: Keycloak holds '$(rf resetCredentialsFlow)'"
-
 step "realms, flows, providers"
 realm_cr flw "flow bindings" | kc apply -f - >/dev/null
-realm_cr flw-hand "flow set by hand" | kc apply -f - >/dev/null
-for r in flw flw-hand; do waitfor 60 cr_ready $KR $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
+for r in flw; do waitfor 60 cr_ready $KR $r && pass "KeycloakRealm $r Ready" || { fail "KeycloakRealm $r not Ready"; kc -n $NS get $KR $r -o yaml | tail -40; exit 1; }; done
 flow_cr flow-a flw flow-a | kc apply -f - >/dev/null
 flow_cr flow-b flw flow-b | kc apply -f - >/dev/null
 for f in flow-a flow-b; do waitfor 60 cr_ready $KF $f && pass "KeycloakAuthenticationFlow $f Ready" || { fail "flow $f not Ready"; kc -n $NS get $KF $f -o yaml | tail -40; exit 1; }; done
@@ -359,11 +342,6 @@ echo "controller poll interval read from its log: ${iv}s"
 TRIES=$(( (iv * 5 / 2) / 10 + 1 ))
 
 step "unset, prepared first: flows set by hand in Keycloak, on a realm and a provider whose CRs never name one"
-REALM=flw-hand
-code=$(api POST "/authentication/flows" -d '{"alias":"hand-flow","providerId":"basic-flow","topLevel":true,"builtIn":false}' -o /dev/null -w '%{http_code}')
-echo "created the flow hand-flow in flw-hand out of band: HTTP $code"
-echo "binding it as the reset-credentials flow of flw-hand out of band: HTTP $(rset '.resetCredentialsFlow="hand-flow"')"
-[ "$(rf resetCredentialsFlow)" = hand-flow ] && pass "unset: flw-hand holds hand-flow" || fail "unset: flw-hand holds '$(rf resetCredentialsFlow)'"
 REALM=flw
 code=$(api POST "/authentication/flows" -d '{"alias":"hand-flow","providerId":"basic-flow","topLevel":true,"builtIn":false}' -o /dev/null -w '%{http_code}')
 echo "created the flow hand-flow in flw out of band: HTTP $code"
@@ -389,12 +367,12 @@ echo "binding idp1 to flow-a out of band: HTTP $(ip_rset idp1 '.postBrokerLoginF
 until_eq $TRIES flow-b ipf idp1 postBrokerLoginFlowAlias && pass "provider drift: the controller repaired it back to flow-b" || fail "provider drift: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)' after 2.5 polls"
 echo "removing the flow from idp1 out of band: HTTP $(ip_rset idp1 'del(.postBrokerLoginFlowAlias)')"
 [ -z "$(ipf idp1 postBrokerLoginFlowAlias)" ] && pass "provider drift: Keycloak holds no flow after the out-of-band removal" || fail "provider drift: the out-of-band removal did not take"
-sync_wait
-echo "measured: 2.5 polls after the flow was removed in Keycloak, it holds: '$(ipf idp1 postBrokerLoginFlowAlias)'"
-[ -z "$(ipf idp1 postBrokerLoginFlowAlias)" ] && pass "provider drift: a flow REMOVED in Keycloak is not re-applied by itself (the comparison skips a field Keycloak does not return); a change of the CR applies it" \
-  || pass "provider drift: a flow removed in Keycloak was re-applied ('$(ipf idp1 postBrokerLoginFlowAlias)')"
+T_RM=$(now)
+until_eq $TRIES flow-b ipf idp1 postBrokerLoginFlowAlias && pass "provider drift: a flow REMOVED in Keycloak is put back by the next poll" || fail "provider drift: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)' 2.5 polls after the flow was removed"
+echo "measured: update calls for idp1 since the removal: $(upd_count identityprovider idp1 "$T_RM")"
+waitfor $(( (iv + 60) / 5 )) cr_ready $KI idp1 && pass "provider drift: Ready after the repair" || fail "provider drift: not Ready after the repair"
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":"flow-a"}}' >/dev/null
-until_eq $TRIES flow-a ipf idp1 postBrokerLoginFlowAlias && pass "provider drift: naming the flow in the CR again applies it" || fail "provider drift: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
+until_eq $TRIES flow-a ipf idp1 postBrokerLoginFlowAlias && pass "provider drift: a change of the alias applies" || fail "provider drift: Keycloak holds '$(ipf idp1 postBrokerLoginFlowAlias)'"
 
 step "provider: an alias that does not exist"
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":"no-such-flow"}}' >/dev/null
@@ -426,6 +404,8 @@ echo "setting postBrokerLoginFlowAlias to the empty string in the custom resourc
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":""}}' >/dev/null
 until_eq $TRIES "" ipf idp1 postBrokerLoginFlowAlias && R_EMPTY=cleared || R_EMPTY="kept '$(ipf idp1 postBrokerLoginFlowAlias)'"
 echo "measured: after the empty string, Keycloak holds: $R_EMPTY"
+sleep $(( iv + 30 ))
+echo "measured: with the empty string declared and no flow in Keycloak: Ready=$(cr_ready $KI idp1 && echo True || echo not); conditions: $(cr_msg $KI idp1)"
 [ "$R_EMPTY" = cleared ] && pass "provider remove: an empty string removes the flow from the provider" || fail "provider remove: an empty string did not remove the flow ($R_EMPTY)"
 kc -n $NS patch $KI idp1 --type merge -p '{"spec":{"postBrokerLoginFlowAlias":"flow-a"}}' >/dev/null
 until_eq $TRIES flow-a ipf idp1 postBrokerLoginFlowAlias && pass "provider remove: control: the flow is set again" || fail "provider remove: control: flow not set again"
@@ -441,87 +421,20 @@ echo "measured: after an update that omitted the field, Keycloak holds: '$(ipf i
 [ -z "$(ipf idp1 postBrokerLoginFlowAlias)" ] && pass "provider remove: omitted from the custom resource, the next update removes the flow (Keycloak reads an absent alias as no flow)" \
   || fail "provider remove: the flow survived an update that omitted it"
 
-step "realm: set, change, drift, remove (resetCredentialsFlow)"
-REALM=flw
-t0=$(now)
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"resetCredentialsFlow":"flow-a"}}' >/dev/null
-until_eq $TRIES flow-a rf resetCredentialsFlow && pass "realm set: Keycloak holds flow-a" || fail "realm set: Keycloak holds '$(rf resetCredentialsFlow)' after 2.5 polls"
-echo "measured: update calls for flw since $t0: $(upd_count realm flw "$t0")"
-[ "$(upd_count realm flw "$t0")" -ge 1 ] && pass "realm set: the controller log shows the update call" || fail "realm set: no update call in the log"
-waitfor $(( (iv + 60) / 5 )) cr_ready $KR flw && pass "realm set: Ready" || fail "realm set: not Ready"
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"resetCredentialsFlow":"flow-b"}}' >/dev/null
-until_eq $TRIES flow-b rf resetCredentialsFlow && pass "realm change: Keycloak holds flow-b" || fail "realm change: Keycloak holds '$(rf resetCredentialsFlow)'"
-echo "rebinding it to 'reset credentials' out of band: HTTP $(rset '.resetCredentialsFlow="reset credentials"')"
-[ "$(rf resetCredentialsFlow)" = "reset credentials" ] && pass "realm drift: Keycloak holds the other flow after the out-of-band change" || fail "realm drift: the out-of-band change did not take"
-until_eq $TRIES flow-b rf resetCredentialsFlow && pass "realm drift: the controller repaired it back to flow-b" || fail "realm drift: Keycloak holds '$(rf resetCredentialsFlow)'"
-
-step "realm: an alias that does not exist"
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"resetCredentialsFlow":"no-such-flow"}}' >/dev/null
-sleep $(( iv * 3 / 2 + 10 ))
-echo "measured: Ready=$(cr_ready $KR flw && echo True || echo not); conditions: $(cr_msg $KR flw)"
-cr_ready $KR flw && fail "realm unknown alias: reported Ready" || pass "realm unknown alias: not Ready"
-[ -n "$(cr_msg $KR flw)" ] && pass "realm unknown alias: the custom resource says why (message above)" || fail "realm unknown alias: no message"
-echo "measured: Keycloak holds '$(rf resetCredentialsFlow)'"
-[ "$(rf resetCredentialsFlow)" = flow-b ] && pass "realm unknown alias: Keycloak kept flow-b" || fail "realm unknown alias: Keycloak holds '$(rf resetCredentialsFlow)'"
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"resetCredentialsFlow":"flow-b"}}' >/dev/null
-waitfor $(( (iv + 60) / 5 )) cr_ready $KR flw && pass "realm unknown alias: Ready again once the alias is right" || fail "realm unknown alias: not Ready again, message '$(cr_msg $KR flw)'"
-
-step "realm: order (a flow the realm uses cannot be deleted) and remove (omitted)"
-kc -n $NS delete $KF flow-b --wait=false >/dev/null 2>&1
-sleep $(( iv + 30 ))
-echo "measured: flow-b in Keycloak after the delete of its custom resource = $(flow_exists flow-b && echo present || echo absent); message='$(cr_msg $KF flow-b)'"
-flow_exists flow-b && pass "realm order: flow-b still exists while the realm uses it (Keycloak refused the delete)" || fail "realm order: flow-b was deleted while the realm used it"
-[ "$(rf resetCredentialsFlow)" = flow-b ] && pass "realm order: the realm still holds flow-b (nothing dangling)" || fail "realm order: the realm holds '$(rf resetCredentialsFlow)'"
-kc -n $NS patch $KR flw --type json -p '[{"op":"remove","path":"/spec/resetCredentialsFlow"}]' >/dev/null
-sync_wait
-echo "measured: after the field was removed from the custom resource, Keycloak holds '$(rf resetCredentialsFlow)'"
-[ "$(rf resetCredentialsFlow)" = flow-b ] && pass "realm remove: a CR that no longer names the flow leaves the realm bound to it (Keycloak has no way to unbind)" || fail "realm remove: Keycloak holds '$(rf resetCredentialsFlow)'"
-flow_exists flow-b && pass "realm remove: so the flow cannot be deleted either: it is still there" || fail "realm remove: the flow is gone while the realm holds it"
-t1=$(now)
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"displayName":"flow bindings, edited"}}' >/dev/null
-until_eq $TRIES "flow bindings, edited" rf displayName && pass "realm remove: control: the displayName edit reached Keycloak" || fail "realm remove: control: the edit never reached Keycloak"
-echo "measured: update calls for flw since $t1: $(upd_count realm flw "$t1")"
-[ "$(upd_count realm flw "$t1")" -ge 1 ] && pass "realm remove: control: the log shows the update call" || fail "realm remove: control: no update call in the log"
-[ "$(rf resetCredentialsFlow)" = flow-b ] && pass "realm remove: flow-b survived an update that omitted the field" || fail "realm remove: an update changed it to '$(rf resetCredentialsFlow)'"
-echo "the way out: name another flow, then the first one can go"
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"resetCredentialsFlow":"reset credentials"}}' >/dev/null
-until_eq $TRIES "reset credentials" rf resetCredentialsFlow && pass "realm order: rebound to the built-in flow" || fail "realm order: realm holds '$(rf resetCredentialsFlow)'"
-waitfor $(( (iv * 2 + 120) / 5 )) sh -c "! kubectl --kubeconfig $KCFG -n $NS get $KF flow-b" && pass "realm order: the custom resource of flow-b is gone once nothing uses it" || fail "realm order: flow-b's custom resource is still there"
-flow_exists flow-b && fail "realm order: flow-b still in Keycloak" || pass "realm order: flow-b is gone from Keycloak"
-
-step "realm: browserFlow, the same way"
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"browserFlow":"flow-a"}}' >/dev/null
-until_eq $TRIES flow-a rf browserFlow && pass "browserFlow set: Keycloak holds flow-a" || fail "browserFlow set: Keycloak holds '$(rf browserFlow)'"
-kc -n $NS patch $KR flw --type json -p '[{"op":"remove","path":"/spec/browserFlow"}]' >/dev/null
-sync_wait
-echo "measured: after browserFlow was removed from the custom resource, Keycloak holds '$(rf browserFlow)'"
-[ "$(rf browserFlow)" = flow-a ] && pass "browserFlow remove: omitted leaves the realm bound (as resetCredentialsFlow)" || fail "browserFlow remove: Keycloak holds '$(rf browserFlow)'"
-kc -n $NS patch $KR flw --type merge -p '{"spec":{"browserFlow":"browser"}}' >/dev/null
-until_eq $TRIES browser rf browserFlow && pass "browserFlow: rebound to the built-in 'browser'" || fail "browserFlow: Keycloak holds '$(rf browserFlow)'"
-
 step "unset: what was set by hand is still there"
 left=$(( T_HAND + iv * 5 / 2 - $(date +%s) )); [ "$left" -gt 0 ] && sleep "$left"
-REALM=flw-hand
-echo "measured: flw-hand resetCredentialsFlow = '$(rf resetCredentialsFlow)'"
-[ "$(rf resetCredentialsFlow)" = hand-flow ] && pass "unset: flw-hand kept hand-flow for 2.5 poll intervals" || fail "unset: flw-hand holds '$(rf resetCredentialsFlow)'"
-cr_ready $KR flw-hand && pass "unset: flw-hand is Ready (no drift reported on an undeclared field)" || fail "unset: flw-hand is not Ready"
-echo "measured: update calls for flw-hand since the flow was set: $(upd_count realm flw-hand "$T_HAND_ISO")"
-[ "$(upd_count realm flw-hand "$T_HAND_ISO")" = 0 ] && pass "unset: the controller wrote nothing to flw-hand" || fail "unset: the controller sent an update to flw-hand"
 REALM=flw
 echo "measured: idp-hand postBrokerLoginFlowAlias = '$(ipf idp-hand postBrokerLoginFlowAlias)'"
 [ "$(ipf idp-hand postBrokerLoginFlowAlias)" = hand-flow ] && pass "unset: idp-hand kept hand-flow for 2.5 poll intervals" || fail "unset: idp-hand holds '$(ipf idp-hand postBrokerLoginFlowAlias)'"
 cr_ready $KI idp-hand && pass "unset: idp-hand is Ready" || fail "unset: idp-hand is not Ready"
 echo "measured: update calls for idp-hand since the flow was set: $(upd_count identityprovider idp-hand "$T_HAND_ISO")"
 [ "$(upd_count identityprovider idp-hand "$T_HAND_ISO")" = 0 ] && pass "unset: the controller wrote nothing to idp-hand" || fail "unset: the controller sent an update to idp-hand"
-# The realm survives an update that omits the field; the provider does not (Keycloak reads an absent alias as no flow).
-REALM=flw-hand
-kc -n $NS patch $KR flw-hand --type merge -p '{"spec":{"displayName":"edited"}}' >/dev/null
-until_eq $TRIES edited rf displayName && pass "unset: control: the realm edit reached Keycloak" || fail "unset: control: the realm edit never reached Keycloak"
-[ "$(rf resetCredentialsFlow)" = hand-flow ] && pass "unset: flw-hand kept hand-flow across an update that omitted the field" || fail "unset: the update changed it to '$(rf resetCredentialsFlow)'"
+# An update the controller sends omits the field, and Keycloak reads an absent alias as no flow.
 REALM=flw
 kc -n $NS patch $KI idp-hand --type merge -p '{"spec":{"displayName":"edited"}}' >/dev/null
 until_eq $TRIES edited ipf idp-hand displayName && pass "unset: control: the provider edit reached Keycloak" || fail "unset: control: the provider edit never reached Keycloak"
 echo "measured: idp-hand after an update that omitted the field: '$(ipf idp-hand postBrokerLoginFlowAlias)'"
+[ -z "$(ipf idp-hand postBrokerLoginFlowAlias)" ] && pass "unset: an update that omits the field removed the flow set by hand (documented)" || fail "unset: the flow set by hand survived an update that omitted it"
 
 step "cleanup"
 REALM=master
@@ -529,8 +442,8 @@ out=$(kc -n $NS delete $KI idp1 idp-hand --ignore-not-found --wait=false 2>&1) &
 sleep 30
 out=$(kc -n $NS delete $KF flow-a flow-b --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
 sleep 30
-out=$(kc -n $NS delete $KR flw flw-hand flw-new --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
+out=$(kc -n $NS delete $KR flw --ignore-not-found --wait=false 2>&1) && echo "$out" || fail "delete was rejected: $out"
 waitfor 72 sh -c "[ -z \"\$(kubectl --kubeconfig $KCFG -n $NS get $KR -o name)\" ]" || kc -n $NS get $KR
-for r in flw flw-hand flw-new; do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$r")" = 404 ] && pass "$r removed from Keycloak" || fail "$r still in Keycloak"; done
+for r in flw; do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(admin_token)" "$LOCAL/admin/realms/$r")" = 404 ] && pass "$r removed from Keycloak" || fail "$r still in Keycloak"; done
 echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS
