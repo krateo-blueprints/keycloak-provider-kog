@@ -1342,17 +1342,17 @@ st = jq(ROF, rx(cur={"browserFlow": "my-flow"}, type="directGrant", spec=dict(RS
 check("type selects the field", st["bound"] is False and st["currentFlow"] == "direct grant", st)
 check("a similarly named alias is not matched (exact alias)", jq(ROF, rx(flowAlias="my-flo"))["bound"] is False)
 for desc, kw, want in (("flow that does not exist", dict(flowAlias="nope"), "authentication flow with alias nope not found in realm r1"),
-                       ("realm that does not exist (404 on both)", dict(rlm=[], rlmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found")):
+                       ("realm that does not exist (404 on both)", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found")):
     st = jq(ROF, rx(**kw))
     check(f"{desc} -> bound:false with a reason that names it", st["bound"] is False and st["reason"] == want, st)
-for desc, kw in (("realm lookup 401", dict(rlmError=[{"code": 401}])), ("flows lookup 503", dict(flowsError=[{"code": 503}])),
-                 ("transport failure as text", dict(rlmError=["dial tcp: refused"]))):
+for desc, kw in (("realm lookup 401", dict(realmError=[{"code": 401}])), ("flows lookup 503", dict(flowsError=[{"code": 503}])),
+                 ("transport failure as text", dict(realmError=["dial tcp: refused"]))):
     check(f"observe: {desc} -> raises, never absent", raises(ROF, rx(**kw)))
 check("apply: every stage before the write tolerates failure, the filter decides",
       all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows")) and not RA["bind"].get("continueOnError"))
-for desc, kw, msg in (("realm missing", dict(rlm=[], rlmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
+for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
                       ("flow missing", dict(flowAlias="nope"), "alias nope not found in realm r1"),
-                      ("lookup 503", dict(rlmError=[{"code": 503}]), "lookup failed")):
+                      ("lookup 503", dict(realmError=[{"code": 503}]), "lookup failed")):
     check(f"apply: {desc} -> raises, and the bind stage emits nothing",
           raises(RAF, rx(**kw)) and msg in sh(["jq", "-c", RAF], input=json.dumps(rx(**kw))).stderr
           and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])
@@ -1385,7 +1385,7 @@ for t_, field_, builtin in (("browser", "browserFlow", "browser"), ("directGrant
     check(f"delete {t_}: a different flow set by someone else is left alone",
           jq(RD_["rebind"]["dependsOn"]["iterator"], rx(cur={field_: "other"}, type=t_)) == [])
 check("delete: realm already gone -> nothing to rebind, released",
-      jq(RD_["rebind"]["dependsOn"]["iterator"], rx(rlm=[], rlmError=[{"code": 404}])) == [] and jq(RDF, rx(rlm=[], rlmError=[{"code": 404}], verify=[], verifyError=[{"code": 404}])) == {})
+      jq(RD_["rebind"]["dependsOn"]["iterator"], rx(rlm=[], realmError=[{"code": 404}])) == [] and jq(RDF, rx(rlm=[], realmError=[{"code": 404}], verify=[], verifyError=[{"code": 404}])) == {})
 check("delete: still bound after the write -> raises (finalizer kept)", raises(RDF, rx(cur={"browserFlow": "my-flow"}, verify={"browserFlow": "my-flow"})))
 check("delete: rebound -> released", jq(RDF, rx(verify={"browserFlow": "browser"})) == {})
 check("delete: a failed verification -> raises", raises(RDF, rx(verifyError=[{"code": 500}])))
