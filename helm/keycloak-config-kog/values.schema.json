@@ -577,6 +577,25 @@
             }
           }
         },
+        "realmflowbinding": {
+          "type": "object",
+          "title": "Realm flow binding",
+          "description": "KeycloakRealmFlowBinding RestDefinition: one authentication flow, named by alias, bound to one realm as its browser, directGrant or resetCredentials flow. Lifecycle verbs are delegated to Snowplow RESTActions because a realm cannot name a custom flow when it is created and a realm flow can only be rebound, never unbound.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enabled",
+              "description": "Emit the KeycloakRealmFlowBinding RestDefinition plus its backing RESTActions.",
+              "default": true
+            },
+            "kind": {
+              "type": "string",
+              "title": "Kind",
+              "description": "Kubernetes kind for the generated CRD.",
+              "default": "KeycloakRealmFlowBinding"
+            }
+          }
+        },
         "defaultclientregistrationpolicy": {
           "type": "object",
           "title": "Default client registration policy",
