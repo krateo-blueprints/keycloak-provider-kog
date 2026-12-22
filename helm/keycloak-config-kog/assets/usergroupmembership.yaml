@@ -66,14 +66,14 @@ components:
         expectedUserId:
           type: string
           minLength: 1
-          description: Optional. The id of the account this membership is for. The user is looked up by username, and a
-            name can later belong to somebody else (the account was deleted and the name taken again). When set, an
-            account found under the username with ANY OTHER id is not this membership's user (a mismatch),
-            whatever its name: status.member stays false with the reason "user id mismatch in realm <realm>:
-            <username>" (the ids are not in it), nothing is joined, and deleting the object removes nothing (the
-            other account's own membership is left alone). An account that does not exist is "user not found", as
-            without the field. Unset, the username alone decides, as before. Immutable once set, and it cannot be
-            added to an existing object.
+          description: >-
+            Optional. The id of the account this membership is for. The user is looked up by username, and a name can
+            later belong to somebody else (the account was deleted and the name taken again). When set, an account found
+            under the username with ANY OTHER id is not this membership's user (a mismatch), whatever its name:
+            status.member stays false with the reason "user id mismatch in realm <realm>: <username>" (the ids are not in
+            it), nothing is joined, and deleting the object removes nothing (the other account's own membership is left
+            alone). An account that does not exist is "user not found", as without the field. Unset, the username alone
+            decides, as before. Immutable once set, and it cannot be added to an existing object.
           x-kubernetes-validations:
           - rule: self == oldSelf
             message: expectedUserId is immutable after create
