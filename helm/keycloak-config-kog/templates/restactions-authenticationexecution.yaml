@@ -109,7 +109,7 @@ spec:
             level: ($m[0].level // 0),
             priority: ($m[0].priority // -1),
             configured: (($m[0].authenticationConfig // null) != null),
-            configValues: (if ($secret | index("*")) != null then {} else ($live | with_entries(select(($secret | index(.key)) == null))) end),
+            configValues: (if ($secret | index("*")) != null then {} else ($live | with_entries(.key as $k | select(($secret | index($k)) == null))) end),
             configNotCompared: $secret}
       end
     | . + $ids

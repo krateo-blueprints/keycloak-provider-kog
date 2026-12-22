@@ -82,7 +82,7 @@ spec:
           and ((.spec.config == null) or (.status.configured // false))
           and (((.status.configValues // {}) as $live | (.status.configNotCompared // []) as $skip
                 | (.spec.config // {}) | to_entries
-                | all(.value == $live[.key] or ($skip | index("*")) != null or ($skip | index(.key)) != null)))
+                | all(.key as $k | .value == $live[$k] or ($skip | index("*")) != null or ($skip | index($k)) != null)))
     createApiRef:
       name: {{ .Release.Name }}-authenticationexecution-create
       namespace: {{ .Release.Namespace }}
