@@ -21,7 +21,7 @@ Curated history; release notes live in GitHub Releases.
 
 **Upgrade.** The CRD is regenerated: `username` stops being required and `accountId` is added. An object made before stays valid, with its username, and keeps its membership (`user-group-membership` runs an upgrade leg from the published chart).
 
-**Going back.** A chart older than this one cannot serve an object that carries `accountId`; replace such objects by `username` objects before going back (docs/api.md, KeycloakUserGroupMembership). The `user-group-membership` upgrade leg goes back to the published chart and forward again and measures both directions, with the documented replacement order proven to work.
+**Going back.** A chart older than this one cannot serve an object that carries `accountId`; replace such objects by `username` objects before going back (docs/api.md, KeycloakUserGroupMembership). The `user-group-membership` upgrade leg goes back to the published chart and forward again and measures both directions, and measures the replacement order (with `krateo.io/deletion-policy: orphan` on the old object, so nobody leaves the group; and the plain order, with the time the person is out of it).
 
 **Not proven by the offline tests.** That snowplow accepts the `if` expression in `path` and the `.spec` in it, and that an id holding `/` is refused rather than split: those are the CI legs of `user-group-membership`.
 
