@@ -1,0 +1,290 @@
+[
+ {
+  "name": "observe/claimget",
+  "path": "${ def fieldof($t): {browser: \"browserFlow\", directGrant: \"directGrantFlow\", resetCredentials: \"resetCredentialsFlow\"}[$t]; def b36: (\"0123456789abcdefghijklmnopqrstuvwxyz\") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end; def pad7: (\"0000000\" + b36) | .[(length - 7):]; def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m); def lname($key): \"kogflow-eff3506017-\" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(\"\")); def slotkey: if .clientId != null then [\"client\", .realm, .clientId, .type] else [\"realm\", .realm, .type] end; def hard($e): ([($e // []) | .[] | select((type != \"object\") or (.code != 404))] | length) > 0; def has404($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 404))] | length) > 0; def has409($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 409))] | length) > 0; def hardp($e): ([($e // []) | .[] | select((type != \"object\") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0; def claim: (.claimget | if type == \"object\" and .kind == \"Lease\" then . else null end); def holder: claim.spec.holderIdentity // \"\"; def ann($k): (claim.metadata.annotations // {})[$k] // \"\"; def cbound: ann(\"kog.krateo.io/bound\"); def cnext: ann(\"kog.krateo.io/next\"); def holderref: (ann(\"kog.krateo.io/holder-namespace\") + \"/\" + ann(\"kog.krateo.io/holder-name\")); def clash: (claim != null) and (ann(\"kog.krateo.io/slot\") != (slotkey | tojson)); def mine: (claim != null) and (holder == .uid) and (clash | not); def holderbad: (claim != null) and ((ann(\"kog.krateo.io/holder-namespace\") == \"\") or (ann(\"kog.krateo.io/holder-name\") == \"\")); def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad); def claimwhy: if clash then \"cannot read the claim of this slot: it carries the name of another slot (a checksum clash)\" elif holderbad then \"cannot read the claim of this slot: it names no holder\" else \"cannot read the claim of this slot\" + (([(.claimGetError // [])[] | (if type == \"object\" then (\"status \" + ((.code // \"unknown\") | tostring) + (if (.message // \"\") != \"\" then \": \" + (.message | tostring) else \"\" end)) else tostring end)] | join(\"; \") | .[0:300]) as $e | if $e != \"\" then \" (\" + $e + \")\" elif claim == null then \" (no answer)\" else \"\" end) end; def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId)); def holderans: ((.holderobj | type) == \"object\") and ((.holderobj.metadata.uid // \"\") != \"\"); def selfok: ((.selfobj | type) == \"object\") and ((.selfobj.metadata.uid // \"\") == .uid); def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // \"\") != holder) or (holderslot | not))); def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // \"\") != \"\") and (holdergone | not); def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not); def claimbody($key; $b; $n): {apiVersion: \"coordination.k8s.io/v1\", kind: \"Lease\",\n  metadata: {name: lname($key), namespace: \"kogns\",\n             annotations: {\"kog.krateo.io/holder-namespace\": .namespace, \"kog.krateo.io/holder-name\": .name, \"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n, \"kog.krateo.io/slot\": ($key | tojson)}},\n  spec: {holderIdentity: .uid}};\ndef withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n}); def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim\n  | .spec.holderIdentity = $u\n  | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $ns, \"kog.krateo.io/holder-name\": $nm});\ndef handoverbody($cl; $suid; $sns; $sname; $sb): $cl\n  | .spec.holderIdentity = $suid\n  | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $sns, \"kog.krateo.io/holder-name\": $sname, \"kog.krateo.io/bound\": $sb, \"kog.krateo.io/next\": \"\"});\ndef othermsg: \"another binding holds the claim of this slot (\\(holderref), the first to claim it); this one writes nothing\"; def holdermsg: if holderunread then \"the holder of the claim (\\(holderref)) cannot be read: nothing is written\" else othermsg end; def gatew($w; $ex): if $w == null then {ok: true}\n  else ([($ex // []) | arrays | .[] | select((.requirement // \"\") != \"DISABLED\")]) as $e\n    | ($e | length) as $n\n    | ([$e[] | select((.authenticationConfig // \"\") != \"\")] | length) as $c\n    | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc\n    | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;\ndef gatemsgw($fa; $w; $ex): gatew($w; $ex) | \"authentication flow \\($fa) is not complete: \\(.n) of \\(.wn) steps, \\(.c) of \\(.wc) configured\"; .realm as $realm | .clientId as $cid | .type as $t | \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + lname([\"client\", $realm, $cid, $t]) + \"?pretty=false&owner=\" + .uid }",
+  "data": {
+   "realm": "r1",
+   "clientId": "c1",
+   "type": "browser",
+   "uid": "u-1",
+   "name": "b",
+   "namespace": "kogns",
+   "flowAlias": "f"
+  }
+ },
+ {
+  "name": "apply/claimget",
+  "path": "${\n  def fieldof($t): {browser: \"browserFlow\", directGrant: \"directGrantFlow\", resetCredentials: \"resetCredentialsFlow\"}[$t];\n  def b36: (\"0123456789abcdefghijklmnopqrstuvwxyz\") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end;\n  def pad7: (\"0000000\" + b36) | .[(length - 7):];\n  def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m);\n  def lname($key): \"kogflow-eff3506017-\" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(\"\"));\n  def slotkey: if .clientId != null then [\"client\", .realm, .clientId, .type] else [\"realm\", .realm, .type] end;\n  def hard($e): ([($e // []) | .[] | select((type != \"object\") or (.code != 404))] | length) > 0;\n  def has404($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 404))] | length) > 0;\n  def has409($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 409))] | length) > 0;\n  def hardp($e): ([($e // []) | .[] | select((type != \"object\") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0;\n  def claim: (.claimget | if type == \"object\" and .kind == \"Lease\" then . else null end);\n  def holder: claim.spec.holderIdentity // \"\";\n  def ann($k): (claim.metadata.annotations // {})[$k] // \"\";\n  def cbound: ann(\"kog.krateo.io/bound\");\n  def cnext: ann(\"kog.krateo.io/next\");\n  def holderref: (ann(\"kog.krateo.io/holder-namespace\") + \"/\" + ann(\"kog.krateo.io/holder-name\"));\n  def clash: (claim != null) and (ann(\"kog.krateo.io/slot\") != (slotkey | tojson));\n  def mine: (claim != null) and (holder == .uid) and (clash | not);\n  def holderbad: (claim != null) and ((ann(\"kog.krateo.io/holder-namespace\") == \"\") or (ann(\"kog.krateo.io/holder-name\") == \"\"));\n  def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad);\n  def claimwhy: if clash then \"cannot read the claim of this slot: it carries the name of another slot (a checksum clash)\" elif holderbad then \"cannot read the claim of this slot: it names no holder\" else \"cannot read the claim of this slot\" + (([(.claimGetError // [])[] | (if type == \"object\" then (\"status \" + ((.code // \"unknown\") | tostring) + (if (.message // \"\") != \"\" then \": \" + (.message | tostring) else \"\" end)) else tostring end)] | join(\"; \") | .[0:300]) as $e | if $e != \"\" then \" (\" + $e + \")\" elif claim == null then \" (no answer)\" else \"\" end) end;\n  def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));\n  def holderans: ((.holderobj | type) == \"object\") and ((.holderobj.metadata.uid // \"\") != \"\");\n  def selfok: ((.selfobj | type) == \"object\") and ((.selfobj.metadata.uid // \"\") == .uid);\n  def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // \"\") != holder) or (holderslot | not)));\n  def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // \"\") != \"\") and (holdergone | not);\n  def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not);\n  def claimbody($key; $b; $n): {apiVersion: \"coordination.k8s.io/v1\", kind: \"Lease\",\n    metadata: {name: lname($key), namespace: \"kogns\",\n               annotations: {\"kog.krateo.io/holder-namespace\": .namespace, \"kog.krateo.io/holder-name\": .name, \"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n, \"kog.krateo.io/slot\": ($key | tojson)}},\n    spec: {holderIdentity: .uid}};\n  def withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n});\n  def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim\n    | .spec.holderIdentity = $u\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $ns, \"kog.krateo.io/holder-name\": $nm});\n  def handoverbody($cl; $suid; $sns; $sname; $sb): $cl\n    | .spec.holderIdentity = $suid\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $sns, \"kog.krateo.io/holder-name\": $sname, \"kog.krateo.io/bound\": $sb, \"kog.krateo.io/next\": \"\"});\n  def othermsg: \"another binding holds the claim of this slot (\\(holderref), the first to claim it); this one writes nothing\";\n  def holdermsg: if holderunread then \"the holder of the claim (\\(holderref)) cannot be read: nothing is written\" else othermsg end;\n  def gatew($w; $ex): if $w == null then {ok: true}\n    else ([($ex // []) | arrays | .[] | select((.requirement // \"\") != \"DISABLED\")]) as $e\n      | ($e | length) as $n\n      | ([$e[] | select((.authenticationConfig // \"\") != \"\")] | length) as $c\n      | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc\n      | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;\n  def gatemsgw($fa; $w; $ex): gatew($w; $ex) | \"authentication flow \\($fa) is not complete: \\(.n) of \\(.wn) steps, \\(.c) of \\(.wc) configured\";\n.flowAlias as $fa | .realm as $realm | .clientId as $cid | .type as $t | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f | \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + lname(([\"client\", $realm, $cid, $t])) + \"?pretty=false&owner=\" + .uid }",
+  "data": {
+   "realm": "r1",
+   "clientId": "c1",
+   "type": "browser",
+   "uid": "u-1",
+   "name": "b",
+   "namespace": "kogns",
+   "flowAlias": "f"
+  }
+ },
+ {
+  "name": "apply/holderobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakclientflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "apply/selfobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakclientflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "apply/takeover",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "apply/intent",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "apply/confirm",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "delete/claimget",
+  "path": "${\n  def fieldof($t): {browser: \"browserFlow\", directGrant: \"directGrantFlow\", resetCredentials: \"resetCredentialsFlow\"}[$t];\n  def b36: (\"0123456789abcdefghijklmnopqrstuvwxyz\") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end;\n  def pad7: (\"0000000\" + b36) | .[(length - 7):];\n  def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m);\n  def lname($key): \"kogflow-eff3506017-\" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(\"\"));\n  def slotkey: if .clientId != null then [\"client\", .realm, .clientId, .type] else [\"realm\", .realm, .type] end;\n  def hard($e): ([($e // []) | .[] | select((type != \"object\") or (.code != 404))] | length) > 0;\n  def has404($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 404))] | length) > 0;\n  def has409($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 409))] | length) > 0;\n  def hardp($e): ([($e // []) | .[] | select((type != \"object\") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0;\n  def claim: (.claimget | if type == \"object\" and .kind == \"Lease\" then . else null end);\n  def holder: claim.spec.holderIdentity // \"\";\n  def ann($k): (claim.metadata.annotations // {})[$k] // \"\";\n  def cbound: ann(\"kog.krateo.io/bound\");\n  def cnext: ann(\"kog.krateo.io/next\");\n  def holderref: (ann(\"kog.krateo.io/holder-namespace\") + \"/\" + ann(\"kog.krateo.io/holder-name\"));\n  def clash: (claim != null) and (ann(\"kog.krateo.io/slot\") != (slotkey | tojson));\n  def mine: (claim != null) and (holder == .uid) and (clash | not);\n  def holderbad: (claim != null) and ((ann(\"kog.krateo.io/holder-namespace\") == \"\") or (ann(\"kog.krateo.io/holder-name\") == \"\"));\n  def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad);\n  def claimwhy: if clash then \"cannot read the claim of this slot: it carries the name of another slot (a checksum clash)\" elif holderbad then \"cannot read the claim of this slot: it names no holder\" else \"cannot read the claim of this slot\" + (([(.claimGetError // [])[] | (if type == \"object\" then (\"status \" + ((.code // \"unknown\") | tostring) + (if (.message // \"\") != \"\" then \": \" + (.message | tostring) else \"\" end)) else tostring end)] | join(\"; \") | .[0:300]) as $e | if $e != \"\" then \" (\" + $e + \")\" elif claim == null then \" (no answer)\" else \"\" end) end;\n  def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));\n  def holderans: ((.holderobj | type) == \"object\") and ((.holderobj.metadata.uid // \"\") != \"\");\n  def selfok: ((.selfobj | type) == \"object\") and ((.selfobj.metadata.uid // \"\") == .uid);\n  def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // \"\") != holder) or (holderslot | not)));\n  def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // \"\") != \"\") and (holdergone | not);\n  def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not);\n  def claimbody($key; $b; $n): {apiVersion: \"coordination.k8s.io/v1\", kind: \"Lease\",\n    metadata: {name: lname($key), namespace: \"kogns\",\n               annotations: {\"kog.krateo.io/holder-namespace\": .namespace, \"kog.krateo.io/holder-name\": .name, \"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n, \"kog.krateo.io/slot\": ($key | tojson)}},\n    spec: {holderIdentity: .uid}};\n  def withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n});\n  def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim\n    | .spec.holderIdentity = $u\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $ns, \"kog.krateo.io/holder-name\": $nm});\n  def handoverbody($cl; $suid; $sns; $sname; $sb): $cl\n    | .spec.holderIdentity = $suid\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $sns, \"kog.krateo.io/holder-name\": $sname, \"kog.krateo.io/bound\": $sb, \"kog.krateo.io/next\": \"\"});\n  def othermsg: \"another binding holds the claim of this slot (\\(holderref), the first to claim it); this one writes nothing\";\n  def holdermsg: if holderunread then \"the holder of the claim (\\(holderref)) cannot be read: nothing is written\" else othermsg end;\n  def gatew($w; $ex): if $w == null then {ok: true}\n    else ([($ex // []) | arrays | .[] | select((.requirement // \"\") != \"DISABLED\")]) as $e\n      | ($e | length) as $n\n      | ([$e[] | select((.authenticationConfig // \"\") != \"\")] | length) as $c\n      | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc\n      | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;\n  def gatemsgw($fa; $w; $ex): gatew($w; $ex) | \"authentication flow \\($fa) is not complete: \\(.n) of \\(.wn) steps, \\(.c) of \\(.wc) configured\";\n.realm as $realm | .clientId as $cid | .type as $t | \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + lname([\"client\", $realm, $cid, $t]) + \"?pretty=false&owner=\" + .uid }",
+  "data": {
+   "realm": "r1",
+   "clientId": "c1",
+   "type": "browser",
+   "uid": "u-1",
+   "name": "b",
+   "namespace": "kogns",
+   "flowAlias": "f"
+  }
+ },
+ {
+  "name": "delete/holderobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakclientflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "delete/selfobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakclientflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "delete/takeover",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "delete/peers",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/keycloakclientflowbindings?pretty=false&owner=\" + (.uid | @uri) }",
+  "data": {
+   "uid": "u-1"
+  }
+ },
+ {
+  "name": "delete/succ",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakclientflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "delete/handover",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "delete/claimdel",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "observe/claimget",
+  "path": "${ def fieldof($t): {browser: \"browserFlow\", directGrant: \"directGrantFlow\", resetCredentials: \"resetCredentialsFlow\"}[$t]; def b36: (\"0123456789abcdefghijklmnopqrstuvwxyz\") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end; def pad7: (\"0000000\" + b36) | .[(length - 7):]; def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m); def lname($key): \"kogflow-eff3506017-\" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(\"\")); def slotkey: if .clientId != null then [\"client\", .realm, .clientId, .type] else [\"realm\", .realm, .type] end; def hard($e): ([($e // []) | .[] | select((type != \"object\") or (.code != 404))] | length) > 0; def has404($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 404))] | length) > 0; def has409($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 409))] | length) > 0; def hardp($e): ([($e // []) | .[] | select((type != \"object\") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0; def claim: (.claimget | if type == \"object\" and .kind == \"Lease\" then . else null end); def holder: claim.spec.holderIdentity // \"\"; def ann($k): (claim.metadata.annotations // {})[$k] // \"\"; def cbound: ann(\"kog.krateo.io/bound\"); def cnext: ann(\"kog.krateo.io/next\"); def holderref: (ann(\"kog.krateo.io/holder-namespace\") + \"/\" + ann(\"kog.krateo.io/holder-name\")); def clash: (claim != null) and (ann(\"kog.krateo.io/slot\") != (slotkey | tojson)); def mine: (claim != null) and (holder == .uid) and (clash | not); def holderbad: (claim != null) and ((ann(\"kog.krateo.io/holder-namespace\") == \"\") or (ann(\"kog.krateo.io/holder-name\") == \"\")); def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad); def claimwhy: if clash then \"cannot read the claim of this slot: it carries the name of another slot (a checksum clash)\" elif holderbad then \"cannot read the claim of this slot: it names no holder\" else \"cannot read the claim of this slot\" + (([(.claimGetError // [])[] | (if type == \"object\" then (\"status \" + ((.code // \"unknown\") | tostring) + (if (.message // \"\") != \"\" then \": \" + (.message | tostring) else \"\" end)) else tostring end)] | join(\"; \") | .[0:300]) as $e | if $e != \"\" then \" (\" + $e + \")\" elif claim == null then \" (no answer)\" else \"\" end) end; def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId)); def holderans: ((.holderobj | type) == \"object\") and ((.holderobj.metadata.uid // \"\") != \"\"); def selfok: ((.selfobj | type) == \"object\") and ((.selfobj.metadata.uid // \"\") == .uid); def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // \"\") != holder) or (holderslot | not))); def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // \"\") != \"\") and (holdergone | not); def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not); def claimbody($key; $b; $n): {apiVersion: \"coordination.k8s.io/v1\", kind: \"Lease\",\n  metadata: {name: lname($key), namespace: \"kogns\",\n             annotations: {\"kog.krateo.io/holder-namespace\": .namespace, \"kog.krateo.io/holder-name\": .name, \"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n, \"kog.krateo.io/slot\": ($key | tojson)}},\n  spec: {holderIdentity: .uid}};\ndef withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n}); def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim\n  | .spec.holderIdentity = $u\n  | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $ns, \"kog.krateo.io/holder-name\": $nm});\ndef handoverbody($cl; $suid; $sns; $sname; $sb): $cl\n  | .spec.holderIdentity = $suid\n  | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $sns, \"kog.krateo.io/holder-name\": $sname, \"kog.krateo.io/bound\": $sb, \"kog.krateo.io/next\": \"\"});\ndef othermsg: \"another binding holds the claim of this slot (\\(holderref), the first to claim it); this one writes nothing\"; def holdermsg: if holderunread then \"the holder of the claim (\\(holderref)) cannot be read: nothing is written\" else othermsg end; def gatew($w; $ex): if $w == null then {ok: true}\n  else ([($ex // []) | arrays | .[] | select((.requirement // \"\") != \"DISABLED\")]) as $e\n    | ($e | length) as $n\n    | ([$e[] | select((.authenticationConfig // \"\") != \"\")] | length) as $c\n    | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc\n    | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;\ndef gatemsgw($fa; $w; $ex): gatew($w; $ex) | \"authentication flow \\($fa) is not complete: \\(.n) of \\(.wn) steps, \\(.c) of \\(.wc) configured\"; .realm as $realm | .type as $t | \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + lname([\"realm\", $realm, $t]) + \"?pretty=false&owner=\" + .uid }",
+  "data": {
+   "realm": "r1",
+   "clientId": "c1",
+   "type": "browser",
+   "uid": "u-1",
+   "name": "b",
+   "namespace": "kogns",
+   "flowAlias": "f"
+  }
+ },
+ {
+  "name": "apply/claimget",
+  "path": "${\n  def fieldof($t): {browser: \"browserFlow\", directGrant: \"directGrantFlow\", resetCredentials: \"resetCredentialsFlow\"}[$t];\n  def b36: (\"0123456789abcdefghijklmnopqrstuvwxyz\") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end;\n  def pad7: (\"0000000\" + b36) | .[(length - 7):];\n  def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m);\n  def lname($key): \"kogflow-eff3506017-\" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(\"\"));\n  def slotkey: if .clientId != null then [\"client\", .realm, .clientId, .type] else [\"realm\", .realm, .type] end;\n  def hard($e): ([($e // []) | .[] | select((type != \"object\") or (.code != 404))] | length) > 0;\n  def has404($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 404))] | length) > 0;\n  def has409($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 409))] | length) > 0;\n  def hardp($e): ([($e // []) | .[] | select((type != \"object\") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0;\n  def claim: (.claimget | if type == \"object\" and .kind == \"Lease\" then . else null end);\n  def holder: claim.spec.holderIdentity // \"\";\n  def ann($k): (claim.metadata.annotations // {})[$k] // \"\";\n  def cbound: ann(\"kog.krateo.io/bound\");\n  def cnext: ann(\"kog.krateo.io/next\");\n  def holderref: (ann(\"kog.krateo.io/holder-namespace\") + \"/\" + ann(\"kog.krateo.io/holder-name\"));\n  def clash: (claim != null) and (ann(\"kog.krateo.io/slot\") != (slotkey | tojson));\n  def mine: (claim != null) and (holder == .uid) and (clash | not);\n  def holderbad: (claim != null) and ((ann(\"kog.krateo.io/holder-namespace\") == \"\") or (ann(\"kog.krateo.io/holder-name\") == \"\"));\n  def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad);\n  def claimwhy: if clash then \"cannot read the claim of this slot: it carries the name of another slot (a checksum clash)\" elif holderbad then \"cannot read the claim of this slot: it names no holder\" else \"cannot read the claim of this slot\" + (([(.claimGetError // [])[] | (if type == \"object\" then (\"status \" + ((.code // \"unknown\") | tostring) + (if (.message // \"\") != \"\" then \": \" + (.message | tostring) else \"\" end)) else tostring end)] | join(\"; \") | .[0:300]) as $e | if $e != \"\" then \" (\" + $e + \")\" elif claim == null then \" (no answer)\" else \"\" end) end;\n  def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));\n  def holderans: ((.holderobj | type) == \"object\") and ((.holderobj.metadata.uid // \"\") != \"\");\n  def selfok: ((.selfobj | type) == \"object\") and ((.selfobj.metadata.uid // \"\") == .uid);\n  def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // \"\") != holder) or (holderslot | not)));\n  def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // \"\") != \"\") and (holdergone | not);\n  def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not);\n  def claimbody($key; $b; $n): {apiVersion: \"coordination.k8s.io/v1\", kind: \"Lease\",\n    metadata: {name: lname($key), namespace: \"kogns\",\n               annotations: {\"kog.krateo.io/holder-namespace\": .namespace, \"kog.krateo.io/holder-name\": .name, \"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n, \"kog.krateo.io/slot\": ($key | tojson)}},\n    spec: {holderIdentity: .uid}};\n  def withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n});\n  def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim\n    | .spec.holderIdentity = $u\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $ns, \"kog.krateo.io/holder-name\": $nm});\n  def handoverbody($cl; $suid; $sns; $sname; $sb): $cl\n    | .spec.holderIdentity = $suid\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $sns, \"kog.krateo.io/holder-name\": $sname, \"kog.krateo.io/bound\": $sb, \"kog.krateo.io/next\": \"\"});\n  def othermsg: \"another binding holds the claim of this slot (\\(holderref), the first to claim it); this one writes nothing\";\n  def holdermsg: if holderunread then \"the holder of the claim (\\(holderref)) cannot be read: nothing is written\" else othermsg end;\n  def gatew($w; $ex): if $w == null then {ok: true}\n    else ([($ex // []) | arrays | .[] | select((.requirement // \"\") != \"DISABLED\")]) as $e\n      | ($e | length) as $n\n      | ([$e[] | select((.authenticationConfig // \"\") != \"\")] | length) as $c\n      | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc\n      | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;\n  def gatemsgw($fa; $w; $ex): gatew($w; $ex) | \"authentication flow \\($fa) is not complete: \\(.n) of \\(.wn) steps, \\(.c) of \\(.wc) configured\";\n.flowAlias as $fa | .realm as $realm | .type as $t | (if (.rlm | type) == \"object\" and ((.rlm.realm // \"\") != \"\") then .rlm else null end) as $r | ((([.flows // [] | arrays | .[] | select(.alias == $fa)])[0]) // null) as $f | \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + lname(([\"realm\", $realm, $t])) + \"?pretty=false&owner=\" + .uid }",
+  "data": {
+   "realm": "r1",
+   "clientId": "c1",
+   "type": "browser",
+   "uid": "u-1",
+   "name": "b",
+   "namespace": "kogns",
+   "flowAlias": "f"
+  }
+ },
+ {
+  "name": "apply/holderobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakrealmflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "apply/selfobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakrealmflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "apply/takeover",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "apply/intent",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "apply/confirm",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "delete/claimget",
+  "path": "${\n  def fieldof($t): {browser: \"browserFlow\", directGrant: \"directGrantFlow\", resetCredentials: \"resetCredentialsFlow\"}[$t];\n  def b36: (\"0123456789abcdefghijklmnopqrstuvwxyz\") as $d | if . < 36 then $d[.:(. + 1)] else ((. / 36 | floor) | b36) + $d[(. % 36):((. % 36) + 1)] end;\n  def pad7: (\"0000000\" + b36) | .[(length - 7):];\n  def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m);\n  def lname($key): \"kogflow-eff3506017-\" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(\"\"));\n  def slotkey: if .clientId != null then [\"client\", .realm, .clientId, .type] else [\"realm\", .realm, .type] end;\n  def hard($e): ([($e // []) | .[] | select((type != \"object\") or (.code != 404))] | length) > 0;\n  def has404($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 404))] | length) > 0;\n  def has409($e): ([($e // []) | .[] | select((type == \"object\") and (.code == 409))] | length) > 0;\n  def hardp($e): ([($e // []) | .[] | select((type != \"object\") or ((.code != 404) and (.code != 409) and (.code != 201)))] | length) > 0;\n  def claim: (.claimget | if type == \"object\" and .kind == \"Lease\" then . else null end);\n  def holder: claim.spec.holderIdentity // \"\";\n  def ann($k): (claim.metadata.annotations // {})[$k] // \"\";\n  def cbound: ann(\"kog.krateo.io/bound\");\n  def cnext: ann(\"kog.krateo.io/next\");\n  def holderref: (ann(\"kog.krateo.io/holder-namespace\") + \"/\" + ann(\"kog.krateo.io/holder-name\"));\n  def clash: (claim != null) and (ann(\"kog.krateo.io/slot\") != (slotkey | tojson));\n  def mine: (claim != null) and (holder == .uid) and (clash | not);\n  def holderbad: (claim != null) and ((ann(\"kog.krateo.io/holder-namespace\") == \"\") or (ann(\"kog.krateo.io/holder-name\") == \"\"));\n  def claimunknown: hard(.claimGetError) or ((claim == null) and (has404(.claimGetError) | not)) or clash or ((mine | not) and holderbad);\n  def claimwhy: if clash then \"cannot read the claim of this slot: it carries the name of another slot (a checksum clash)\" elif holderbad then \"cannot read the claim of this slot: it names no holder\" else \"cannot read the claim of this slot\" + (([(.claimGetError // [])[] | (if type == \"object\" then (\"status \" + ((.code // \"unknown\") | tostring) + (if (.message // \"\") != \"\" then \": \" + (.message | tostring) else \"\" end)) else tostring end)] | join(\"; \") | .[0:300]) as $e | if $e != \"\" then \" (\" + $e + \")\" elif claim == null then \" (no answer)\" else \"\" end) end;\n  def holderslot: ((.holderobj.spec.realm // null) == .realm) and ((.holderobj.spec.type // null) == .type) and ((.clientId == null) or ((.holderobj.spec.clientId // null) == .clientId));\n  def holderans: ((.holderobj | type) == \"object\") and ((.holderobj.metadata.uid // \"\") != \"\");\n  def selfok: ((.selfobj | type) == \"object\") and ((.selfobj.metadata.uid // \"\") == .uid);\n  def holdergone: (has404(.holderError) and selfok) or (holderans and (((.holderobj.metadata.uid // \"\") != holder) or (holderslot | not)));\n  def holderdel: holderans and ((.holderobj.metadata.deletionTimestamp // \"\") != \"\") and (holdergone | not);\n  def holderunread: (claim != null) and (mine | not) and (holdergone | not) and (holderans | not);\n  def claimbody($key; $b; $n): {apiVersion: \"coordination.k8s.io/v1\", kind: \"Lease\",\n    metadata: {name: lname($key), namespace: \"kogns\",\n               annotations: {\"kog.krateo.io/holder-namespace\": .namespace, \"kog.krateo.io/holder-name\": .name, \"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n, \"kog.krateo.io/slot\": ($key | tojson)}},\n    spec: {holderIdentity: .uid}};\n  def withann($base; $b; $n): $base | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/bound\": $b, \"kog.krateo.io/next\": $n});\n  def takeoverbody: .uid as $u | .namespace as $ns | .name as $nm | claim\n    | .spec.holderIdentity = $u\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $ns, \"kog.krateo.io/holder-name\": $nm});\n  def handoverbody($cl; $suid; $sns; $sname; $sb): $cl\n    | .spec.holderIdentity = $suid\n    | .metadata.annotations = ((.metadata.annotations // {}) + {\"kog.krateo.io/holder-namespace\": $sns, \"kog.krateo.io/holder-name\": $sname, \"kog.krateo.io/bound\": $sb, \"kog.krateo.io/next\": \"\"});\n  def othermsg: \"another binding holds the claim of this slot (\\(holderref), the first to claim it); this one writes nothing\";\n  def holdermsg: if holderunread then \"the holder of the claim (\\(holderref)) cannot be read: nothing is written\" else othermsg end;\n  def gatew($w; $ex): if $w == null then {ok: true}\n    else ([($ex // []) | arrays | .[] | select((.requirement // \"\") != \"DISABLED\")]) as $e\n      | ($e | length) as $n\n      | ([$e[] | select((.authenticationConfig // \"\") != \"\")] | length) as $c\n      | ($w.executions // 0) as $wn | ($w.configured // 0) as $wc\n      | {ok: (($n >= $wn) and ($c >= $wc)), n: $n, c: $c, wn: $wn, wc: $wc} end;\n  def gatemsgw($fa; $w; $ex): gatew($w; $ex) | \"authentication flow \\($fa) is not complete: \\(.n) of \\(.wn) steps, \\(.c) of \\(.wc) configured\";\n.realm as $realm | .type as $t | \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + lname([\"realm\", $realm, $t]) + \"?pretty=false&owner=\" + .uid }",
+  "data": {
+   "realm": "r1",
+   "clientId": "c1",
+   "type": "browser",
+   "uid": "u-1",
+   "name": "b",
+   "namespace": "kogns",
+   "flowAlias": "f"
+  }
+ },
+ {
+  "name": "delete/holderobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakrealmflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "delete/selfobj",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakrealmflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) + \"&lease=\" + (.rv | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "delete/takeover",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "delete/peers",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/keycloakrealmflowbindings?pretty=false&owner=\" + (.uid | @uri) }",
+  "data": {
+   "uid": "u-1"
+  }
+ },
+ {
+  "name": "delete/succ",
+  "path": "${ \"/apis/keycloak.ogen.krateo.io/v1/namespaces/\" + (.ns | @uri) + \"/keycloakrealmflowbindings/\" + (.n | @uri) + \"?pretty=false&owner=\" + (.u | @uri) }",
+  "data": {
+   "ns": "kogns",
+   "n": "b",
+   "u": "u-1",
+   "rv": "12"
+  }
+ },
+ {
+  "name": "delete/handover",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ },
+ {
+  "name": "delete/claimdel",
+  "path": "${ \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/\" + .lease }",
+  "data": {
+   "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
+   "body": {}
+  }
+ }
+]
