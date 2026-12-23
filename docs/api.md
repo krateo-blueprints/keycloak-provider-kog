@@ -177,6 +177,11 @@ are **delegated to Snowplow `RESTAction`s** through `observeApiRef` / `createApi
 - **delete** — plus a finalizer-verified `GET …/executions/{executionId}` that must
   404 before the finalizer is released.
 
+**Adding a sub-flow to a flow people already sign in through.** The steps of a sub-flow are separate objects, written one after the other, and a half-built
+sub-flow that is already on can refuse people. With `spec.waitFor` (`executions: N`, `configured: M`; sub-flows only) it stays `DISABLED`, as Keycloak creates
+it, until it holds N steps (at any depth, requirement not `DISABLED`), M of them with an authenticator config. The conditions say how far it is, and it is then
+switched on by itself. A sub-flow that is already on is never switched off by the gate.
+
 Ordering is declarative: `spec.priority` is Keycloak's native ascending weight (use
 spaced values, 10/20/30). The full delegation model is in
 [ARCHITECTURE.md](./ARCHITECTURE.md#authentication-flows--executions-mfa--acr), and the

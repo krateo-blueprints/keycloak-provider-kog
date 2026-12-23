@@ -380,5 +380,47 @@ poll 60 site_is site-two && pass "g: a change of a setting that is compared (sit
 [ "$(kc -n $NS get $KD ex-captcha -o json | jq '.status | tostring | contains("example-secret")')" = false ] && pass "g: still no value of the secret in .status" || fail "g: the secret appears in .status"
 kc -n $NS delete $KD ex-captcha --wait=true --timeout=180s >/dev/null 2>&1 && pass "g: the CR is deleted" || fail "g: delete did not complete"
 
+step "h. waitFor: a sub-flow added to a flow stays DISABLED until its own steps are there, then it is switched on by itself"
+WF=wait-flow
+api POST /authentication/flows -d "{\"alias\":\"$WF\",\"providerId\":\"basic-flow\",\"topLevel\":true,\"builtIn\":false}" -o /dev/null
+wreq() { api GET "/authentication/flows/$WF/executions" | jq -r --arg n "$1" '[.[] | select(.displayName == $n)][0].requirement // "absent"'; }
+wreq_is() { [ "$(wreq wait-block)" = "$1" ]; }
+FLOWALIAS=$WF mkexec ex-wait <<'YAML' | sed '/annotations:/,/deletion-policy/d' | kc apply -f - >/dev/null
+  subFlow: true
+  alias: wait-block
+  requirement: CONDITIONAL
+  priority: 10
+  waitFor:
+    executions: 2
+    configured: 1
+YAML
+poll 60 wreq_is DISABLED && pass "h: the sub-flow exists and is DISABLED" || fail "h: the sub-flow is $(wreq wait-block)"
+wmsg() { kc -n $NS get $KD ex-wait -o json | jq -e --arg m "$1" '[.status.conditions[]? | .message // ""] | any(contains($m))'; }
+poll 24 wmsg "0 of 2 steps, 0 of 1 configured" && pass "h: the conditions say how far it is" || fail "h: conditions: $(kc -n $NS get $KD ex-wait -o json | jq -c '[.status.conditions[]? | {type, status, message}]')"
+FLOWALIAS=wait-block mkexec ex-wait-cond <<'YAML' | sed '/annotations:/,/deletion-policy/d' | kc apply -f - >/dev/null
+  provider: conditional-user-attribute
+  requirement: REQUIRED
+  priority: 10
+  configAlias: ex-wait-cond-config
+  config:
+    attribute_name: "x"
+    attribute_expected_value: "y"
+YAML
+poll 60 wmsg "1 of 2 steps, 1 of 1 configured" && pass "h: with one of two steps it still waits and says so" || fail "h: conditions: $(kc -n $NS get $KD ex-wait -o json | jq -c '[.status.conditions[]? | {type, status, message}]')"
+wreq_is DISABLED && ! ready_ex ex-wait && pass "h: it is still DISABLED and not Ready" || fail "h: the sub-flow is $(wreq wait-block)"
+T0=$(date +%s)
+FLOWALIAS=wait-block mkexec ex-wait-otp <<'YAML' | sed '/annotations:/,/deletion-policy/d' | kc apply -f - >/dev/null
+  provider: auth-otp-form
+  requirement: REQUIRED
+  priority: 20
+YAML
+poll 80 wreq_is CONDITIONAL && pass "h: complete: switched on by itself" || fail "h: the sub-flow stays $(wreq wait-block)"
+echo "MEASURED h: $(( $(date +%s) - T0 )) s from the last step's object to the sub-flow being on"
+poll 60 ready_ex ex-wait && pass "h: the CR is Ready" || fail "h: not Ready"
+kc -n $NS delete $KD ex-wait-otp --wait=true --timeout=180s >/dev/null 2>&1 || fail "h: deleting the step did not complete"
+kc -n $NS annotate $KD ex-wait e2e/touch=1 >/dev/null; sleep 60
+[ "$(wreq wait-block)" = CONDITIONAL ] && pass "h: a step is removed later: the sub-flow stays on" || fail "h: the sub-flow is $(wreq wait-block)"
+kc -n $NS delete $KD ex-wait-cond ex-wait --wait=true --timeout=180s >/dev/null 2>&1 && [ "$(wreq wait-block)" = absent ] && pass "h: the CRs and the sub-flow are deleted" || fail "h: delete did not complete, the sub-flow is $(wreq wait-block)"
+
 echo; echo "SUMMARY fails=$FAILS keycloak=$KCVER oasgen=$OASGENV authn=$AUTHNV snowplow=$SNOWV keycloak-chart=$KCCHARTV"
 exit $FAILS

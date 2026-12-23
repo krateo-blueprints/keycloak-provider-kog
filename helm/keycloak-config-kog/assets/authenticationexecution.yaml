@@ -65,6 +65,24 @@ components:
           description: 'Execution requirement: REQUIRED, ALTERNATIVE, CONDITIONAL or
             DISABLED. Keycloak creates executions as DISABLED; the reconcile PUTs the
             desired value (default DISABLED).'
+        waitFor:
+          type: object
+          description: Only for a sub-flow (subFlow true; ignored otherwise). A gate evaluated BEFORE the sub-flow is
+            switched on. Keycloak creates it DISABLED, and it stays DISABLED while it holds fewer steps than `executions`
+            (steps and sub-flows inside it, at any depth, whose requirement is not DISABLED) or fewer with an
+            authenticator config than `configured`; the conditions say how far it is and the reconcile retries by itself.
+            Use it when the sub-flow is added to a flow people already sign in through, because a half-built sub-flow can
+            refuse them. A sub-flow that is already on stays on, also if a step is removed later. Without `waitFor` the
+            requirement is set as soon as the sub-flow exists.
+          properties:
+            executions:
+              type: integer
+              minimum: 0
+              description: Number of steps and sub-flows (requirement not DISABLED) it must hold.
+            configured:
+              type: integer
+              minimum: 0
+              description: Number of those that must have an authenticator config attached.
         priority:
           type: integer
           description: Keycloak execution priority (ordering weight; siblings are ordered

@@ -198,9 +198,18 @@ spec:
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
     # Requirement: PUT the matched entry back with the desired requirement.
+    # GATE (spec.waitFor, sub-flows only): the listing holds the whole tree, so the sub-flow's own steps are the entries after it
+    # with a deeper level. While it is still DISABLED and has fewer of them switched on (or configured) than declared, nothing is
+    # written and the filter below raises, so the controller retries by itself. A sub-flow that is already on is never held back or
+    # switched off by the gate: a step removed later must not open the flow.
     - name: requirement
       dependsOn:
         name: list
+        iterator: >-
+{{ include "keycloak-config-kog.executionGate" . | indent 10 }}
+          state as $s
+          | if ($s.e == null) or $s.wait then []
+            else [{realm: .realm, flowAlias: .flowAlias, body: ($s.e + {requirement: (.spec.requirement // "DISABLED")})}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
@@ -208,15 +217,7 @@ spec:
       headers:
         - "Content-Type: application/json"
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
-      payload: >-
-        ${ (.subFlow // false) as $sub
-         | (.alias // "") as $alias
-         | (.provider // "") as $prov
-         | ((((.list // [])
-              | map(select(((.level // 0) == 0)
-                    and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                         else (.providerId == $prov) end))))[0]) // {}) as $e
-         | $e + {requirement: (.spec.requirement // "DISABLED")} }
+      payload: '${ .body }'
       continueOnError: true
       errorKey: requirementError
     # Ordering: Keycloak's priority weight is IMMUTABLE post-create, so priority
@@ -335,7 +336,11 @@ spec:
       payload: '${ {id: .configId, alias: .alias, config: .config} }'
       continueOnError: true
       errorKey: configUpdateError
-  filter: '{}'
+  # Raising puts the progress in the CR's conditions, with the controller's normal retry backoff.
+  filter: |-
+{{ include "keycloak-config-kog.executionGate" . | indent 4 }}
+    state as $s
+    | if $s.wait then error("sub-flow \(.alias) stays DISABLED until its steps are complete: \($s.n) of \($s.wn) steps, \($s.c) of \($s.wc) configured") else {} end
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction

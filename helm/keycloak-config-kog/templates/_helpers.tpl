@@ -47,3 +47,35 @@ by name alone. spec.expectedUserId unset or empty: $usr is $found, exactly as wi
           | ((.spec.expectedUserId // "") as $want | $found != null and $want != "" and ($found.id // "") != $want) as $mismatch
           | (if $mismatch then null else $found end) as $usr
 {{- end }}
+
+{{- /*
+jq of the update RESTAction of KeycloakAuthenticationExecution (spec.waitFor), one text for the write and for the message.
+`state` over the request context: e = the matched entry (null when absent); wait = true while a sub-flow that is still DISABLED
+must not be switched on; n of wn = steps and sub-flows inside it, at any depth, whose requirement is not DISABLED;
+c of wc = those with an authenticator config.
+*/}}
+{{- define "keycloak-config-kog.executionGate" -}}
+def state:
+  (.subFlow // false) as $sub
+  | (.alias // "") as $alias
+  | (.provider // "") as $prov
+  | ([(.list // []) | arrays | .[]]) as $l
+  | ([range(0; $l | length)
+      | select((($l[.].level // 0) == 0)
+          and (if $sub then (($l[.].authenticationFlow // false) and ($l[.].displayName == $alias))
+               else ($l[.].providerId == $prov) end))][0]) as $i
+  | (if $i == null then null else $l[$i] end) as $e
+  | (.spec.waitFor // null) as $w
+  | if ($e == null) or ($sub | not) or ($w == null) then {e: $e, wait: false}
+    else ($l[($i + 1):]) as $rest
+      | ([range(0; $rest | length) | select(($rest[.].level // 0) == 0)][0]) as $end
+      | [$rest[0:($end // ($rest | length))][] | select((.requirement // "") != "DISABLED")] as $in
+      | ($in | length) as $n
+      | ([$in[] | select((.authenticationConfig // "") != "")] | length) as $c
+      | ($w.executions // 0) as $wn
+      | ($w.configured // 0) as $wc
+      | {e: $e, n: $n, c: $c, wn: $wn, wc: $wc,
+         wait: ((($e.requirement // "") == "DISABLED") and ((.spec.requirement // "DISABLED") != "DISABLED")
+                and (($n < $wn) or ($c < $wc)))}
+    end;
+{{- end -}}
