@@ -403,10 +403,12 @@ PRE_UID=$(kc -n $NS get $KM ugm-pre -o jsonpath='{.metadata.uid}')
 step "UPGRADE $PUBLISHED -> this checkout, without --reuse-values"
 kog_install upgrade ./keycloak-config-kog-$KOGV.tgz > $WK/k2.log 2>&1 && pass "helm upgrade to $KOGV" || { fail "helm upgrade"; tail -20 $WK/k2.log; exit 1; }
 waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready after the upgrade" || fail "a RestDefinition is not Ready after the upgrade"
-sleep 20
+# oasgen-provider sees a change that is only in the OpenAPI ConfigMap at its next poll (up to 3 minutes), so wait for the CRD itself: the rows
+# below must meet the NEW rules, not the old ones.
+crd_new() { kc get crd keycloakusergroupmemberships.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[] | select(.served) | .schema.openAPIV3Schema.properties.spec | (.properties.accountId != null) and ((.required // []) | index("username") == null)' >/dev/null; }
+CRD_T0=$(date +%s)
+until_cmd 72 5 crd_new && pass "the CRD changed $(($(date +%s) - CRD_T0)) s after the upgrade: accountId is a field and username is no longer required" || { fail "the CRD did not change within 6 minutes"; exit 1; }
 kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -E -- '-usergroupmembership-controller$' | head -1) --timeout=300s >/dev/null && pass "the membership controller rolled out" || fail "the membership controller did not roll out"
-kc get crd keycloakusergroupmemberships.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[] | select(.served) | .schema.openAPIV3Schema.properties.spec | (.properties.accountId != null) and ((.required // []) | index("username") == null)' >/dev/null \
-  && pass "the CRD changed: accountId is a field and username is no longer required" || fail "the CRD did not change as expected"
 for phase in "right after the upgrade" "after a minute of reconciling"; do
   [ "$phase" != "right after the upgrade" ] && sleep 60
   waitfor 36 ready $KM ugm-pre && pass "PRE: the old object is Ready $phase" || { fail "PRE: the old object is not Ready $phase"; cr_json ugm-pre | jq -c .status; }
