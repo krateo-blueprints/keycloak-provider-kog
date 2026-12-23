@@ -778,9 +778,8 @@ check("apply: every stage before the write tolerates failure, so the filter alwa
       all(FA[n].get("continueOnError") and FA[n].get("errorKey") for n in ("client", "flows", "kclients", "claimpost", "claimget", "holderobj", "selfobj", "takeover", "execs", "intent", "bind", "confirm")))
 for desc, kw in (("realm missing (404 on both lookups)", dict(clientError=[{"code": 404}], flowsError=[{"code": 404}])),
                  ("client lookup 404 only", dict(clientError=[{"code": 404}], flows=FFX["flows"]))):
-    check(f"apply: {desc} -> raises 'not found', and the bind stage emits nothing",
-          raises(FAF, fx(**kw)) and "not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(**kw))).stderr
-          and jq(FA["intent"]["dependsOn"]["iterator"], fx(**kw)) == [])
+    check(f"apply: {desc} -> a clean waiting answer (no error, the observe's reason says what is missing), and nothing is written",
+          jq(FAF, fx(**kw)) == {} and jq(FA["intent"]["dependsOn"]["iterator"], fx(**kw)) == [] and jq(FA["claimpost"]["dependsOn"]["iterator"], fx(**kw)) == [])
 for desc, kw in (("client lookup 503", dict(clientError=[{"code": 503}], flows=FFX["flows"])),
                  ("flows lookup 401", dict(client=FFX["client_unbound"], flows=None, flowsError=[{"code": 401}])),
                  ("a transport failure as plain text", dict(clientError=["dial tcp: refused"]))):
@@ -801,12 +800,13 @@ check("bind: a re-created flow (new id) is what gets written",
 FAF = fras["apply"]["spec"]["filter"]
 check("apply: both resolved and the claim held -> {}", jq(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"])) == {})
 check("apply: a failed write raises", raises(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], bindError=[{"code": 500}])))
-check("apply: a flow alias that does not exist -> raises, and the message names it",
-      raises(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))
-      and "authentication flow with alias nope not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope"))).stderr)
-check("apply: a client that does not exist -> raises, and the message names it",
-      raises(FAF, fx(client=[], flows=FFX["flows"]))
-      and "client stepup-test not found in realm krateo" in sh(["jq", "-c", FAF], input=json.dumps(fx(client=[], flows=FFX["flows"]))).stderr)
+check("apply: a flow alias that does not exist -> a clean waiting answer, nothing written",
+      jq(FAF, fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == {}
+      and jq(FA["claimpost"]["dependsOn"]["iterator"], fx(client=FFX["client_unbound"], flows=FFX["flows"], flowAlias="nope")) == [])
+check("apply: an empty answer for the client or the flows with no 404 raises (unknown, never waiting)",
+      raises(FAF, fx(client=None, flows=FFX["flows"])) and raises(FAF, fx(client=FFX["client_unbound"], flows=None)))
+check("apply: a client that does not exist -> a clean waiting answer, nothing written",
+      jq(FAF, fx(client=[], flows=FFX["flows"])) == {} and jq(FA["claimpost"]["dependsOn"]["iterator"], fx(client=[], flows=FFX["flows"])) == [])
 both_f = dict(client=FFX["client_unbound"], flows=FFX["flows"])
 check("observe chain order client -> flows -> kclients, the last a CLUSTER-scope list through the Kubernetes API (no endpointRef, no iterator, no namespace segment)",
       [s_["name"] for s_ in fras["observe"]["spec"]["api"]][:3] == ["client", "flows", "kclients"]
@@ -1047,14 +1047,14 @@ def client_names(**kw):
         "claimget (apply)": lastseg(jq(unwrap(FA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
         "claimget (observe)": lastseg(jq(unwrap(FO["claimget"]["path"]).strip(), full)),
         "claimget (delete)": lastseg(jq(unwrap(FD["claimget"]["path"]).strip(), full)),
-        "intent": lastseg(jq(FA["intent"]["dependsOn"]["iterator"], full)[0]["path"]),
-        "confirm": lastseg(jq(FA["confirm"]["dependsOn"]["iterator"], dict(full, intent=lease("u1", nxt="stepup-browser", rv="6")))[0]["path"]),
-        "takeover": lastseg(jq(FA["takeover"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER, holderError=[{"code": 404}], **kw))[0]["path"]),
-        "handover": lastseg(jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [dict(fsucc("stepup-browser"), spec=dict(fsucc("stepup-browser")["spec"], realm=kw.get("realm", "krateo"), clientId=kw.get("clientId", "stepup-test"), type=kw.get("type", "browser")))]}, claimget=cg_, **kw))[0]["path"]),
-        "claimdel": lastseg(jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR, claimget=cg_, **kw))[0]["path"]),
+        "intent": lastseg(jq(FA["intent"]["dependsOn"]["iterator"], full)[0]["lease"]),
+        "confirm": lastseg(jq(FA["confirm"]["dependsOn"]["iterator"], dict(full, intent=lease("u1", nxt="stepup-browser", rv="6")))[0]["lease"]),
+        "takeover": lastseg(jq(FA["takeover"]["dependsOn"]["iterator"], fx(**FCUR, **FOTHER, holderError=[{"code": 404}], **kw))[0]["lease"]),
+        "handover": lastseg(jq(FD["handover"]["dependsOn"]["iterator"], fx(**FCUR, peers={"items": [dict(fsucc("stepup-browser"), spec=dict(fsucc("stepup-browser")["spec"], realm=kw.get("realm", "krateo"), clientId=kw.get("clientId", "stepup-test"), type=kw.get("type", "browser")))]}, claimget=cg_, **kw))[0]["lease"]),
+        "claimdel": lastseg(jq(FD["claimdel"]["dependsOn"]["iterator"], fx(**FCUR, claimget=cg_, **kw))[0]["lease"]),
     }
 def lastseg(path):
-    return path.split("?")[0].rsplit("/", 1)[1]
+    return path.split("?")[0].rsplit("/", 1)[-1]
 FN0 = client_names()
 check("client claim name: one slot, ONE name in every stage (each with its real input)", len(set(FN0.values())) == 1, FN0)
 check("client claim name: another binding of the same slot computes the SAME name", set(client_names(name="zz", uid="u77", namespace="other").values()) == set(FN0.values()))
@@ -1597,12 +1597,16 @@ for desc, kw in (("realm lookup 401", dict(realmError=[{"code": 401}])), ("flows
     check(f"observe: {desc} -> raises, never absent", raises(ROF, rx(**kw)))
 check("apply: every stage before the write tolerates failure, the filter decides",
       all(RA[n].get("continueOnError") and RA[n].get("errorKey") for n in ("rlm", "flows", "claimpost", "claimget", "holderobj", "selfobj", "takeover", "execs", "intent", "bind", "confirm")))
-for desc, kw, msg in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}]), "realm r1 not found"),
-                      ("flow missing", dict(flowAlias="nope"), "alias nope not found in realm r1"),
-                      ("lookup 503", dict(rlm=[], realmError=[{"code": 503}]), "lookup failed")):
-    check(f"apply: {desc} -> raises, and the bind stage emits nothing",
-          raises(RAF, rx(**kw)) and msg in sh(["jq", "-c", RAF], input=json.dumps(rx(**kw))).stderr
-          and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])
+for desc, kw in (("realm missing", dict(rlm=[], realmError=[{"code": 404}], flows=[], flowsError=[{"code": 404}])),
+                 ("flow missing", dict(flowAlias="nope"))):
+    check(f"apply: {desc} -> a clean waiting answer (no error; the observe's reason names what is missing), nothing is written",
+          jq(RAF, rx(**kw)) == {} and jq(RA["claimpost"]["dependsOn"]["iterator"], rx(**kw)) == [] and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])
+for desc, kw, msg in (("lookup 503", dict(rlm=[], realmError=[{"code": 503}]), "lookup failed"),
+                      ("lookup 403", dict(rlm=[], realmError=[{"code": 403}]), "lookup failed"),
+                      ("an empty answer for the realm with no 404", dict(rlm=[], realmError=None), "unknown"),
+                      ("an empty answer for the flows with no 404", dict(flows=None), "unknown")):
+    check(f"apply: {desc} -> raises (an unknown is never a waiting answer), and the bind stage emits nothing",
+          raises(RAF, rx(**kw)) and jq(RA["bind"]["dependsOn"]["iterator"], rx(**kw)) == [])
 for t_, field_ in (("browser", "browserFlow"), ("directGrant", "directGrantFlow"), ("resetCredentials", "resetCredentialsFlow")):
     items = jq(RA["bind"]["dependsOn"]["iterator"], rx(type=t_, intent=lease("u1", nxt="my-flow")))
     check(f"bind {t_}: one PUT of ONLY the one field",
@@ -1861,7 +1865,7 @@ check("delete: the handover or the claim deletion failing (409: the claim change
 
 # --- the claim's NAME: the same slot -> the SAME name in every stage and from every binding; another slot -> another name ----------
 def lastseg(path):
-    return path.split("?")[0].rsplit("/", 1)[1]
+    return path.split("?")[0].rsplit("/", 1)[-1]
 
 # The successor is confirmed by a GET of the binding before anything is written for it (found, same uid, not being deleted, same slot).
 RSU = RD_["succ"]["dependsOn"]["iterator"]
@@ -1927,11 +1931,11 @@ def realm_names(**kw):
         "claimget (apply)": lastseg(jq(unwrap(RA["claimget"]["path"]).strip(), dict(full, claimPostError=[{"code": 409}]))),
         "claimget (observe)": lastseg(jq(unwrap(RO["claimget"]["path"]).strip(), full)),
         "claimget (delete)": lastseg(jq(unwrap(RD_["claimget"]["path"]).strip(), full)),
-        "intent": lastseg(jq(IN, full)[0]["path"]),
-        "confirm": lastseg(jq(CF, dict(full, intent=lease("u1", nxt="my-flow", rv="6"), claimget=full["claimget"]))[0]["path"]),
-        "takeover": lastseg(jq(TO, dict(rx(**OTHER, holderError=[{"code": 404}], **kw)))[0]["path"]),
-        "handover": lastseg(jq(HAND, rx(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", type_=kw.get("type", "browser"), realm=kw.get("realm", "r1"))], claimget=cg_, **kw))[0]["path"]),
-        "claimdel": lastseg(jq(CDEL, rx(cur=HOLD, claimget=cg_, **kw))[0]["path"]),
+        "intent": lastseg(jq(IN, full)[0]["lease"]),
+        "confirm": lastseg(jq(CF, dict(full, intent=lease("u1", nxt="my-flow", rv="6"), claimget=full["claimget"]))[0]["lease"]),
+        "takeover": lastseg(jq(TO, dict(rx(**OTHER, holderError=[{"code": 404}], **kw)))[0]["lease"]),
+        "handover": lastseg(jq(HAND, rx(cur=HOLD, peers=[rb("c", "u2", "2026-12-22T11:00:00Z", type_=kw.get("type", "browser"), realm=kw.get("realm", "r1"))], claimget=cg_, **kw))[0]["lease"]),
+        "claimdel": lastseg(jq(CDEL, rx(cur=HOLD, claimget=cg_, **kw))[0]["lease"]),
     }
     return names
 

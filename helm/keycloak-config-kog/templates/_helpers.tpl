@@ -55,7 +55,6 @@ def pad7: ("0000000" + b36) | .[(length - 7):];
 def hsh($m; $k): reduce (tojson | explode[]) as $c (7; (. * $k + $c) % $m);
 def lname($key): "kogflow-{{ include "keycloak-config-kog.claim.prefix" . }}-" + ($key | [hsh(2147483647; 1000003), hsh(2147483629; 999983), hsh(2147483587; 999979), hsh(2147483579; 999961)] | map(pad7) | join(""));
 def slotkey: if .clientId != null then ["client", .realm, .clientId, .type] else ["realm", .realm, .type] end;
-def lpath($key): "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + lname($key);
 def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
 def has404($e): ([($e // []) | .[] | select((type == "object") and (.code == 404))] | length) > 0;
 def has409($e): ([($e // []) | .[] | select((type == "object") and (.code == 409))] | length) > 0;
@@ -129,7 +128,7 @@ answer: a 404 can also mean that the API version is not served for a moment. The
   path: >-
     ${ {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
     {{ .hdr }}
-    lpath({{ .key }}) + "?pretty=false&owner=" + (.uid | @uri) }
+    "/apis/coordination.k8s.io/v1/namespaces/{{ $r.Release.Namespace }}/leases/" + lname({{ .key }}) + "?pretty=false&owner=" + .uid }
   continueOnError: true
   errorKey: claimGetError
 - name: holderobj
@@ -159,11 +158,11 @@ answer: a 404 can also mean that the API version is not served for a moment. The
       {{- include "keycloak-config-kog.claim.defs" $r | nindent 6 }}
       {{ .hdr }}
       {{ .key }} as $key
-      | if (claim != null) and (mine | not) and holdergone then [{path: lpath($key), body: takeoverbody}] else [] end
+      | if (claim != null) and (mine | not) and holdergone then [{lease: lname($key), body: takeoverbody}] else [] end
   verb: PUT
   headers:
     - "Content-Type: application/json"
-  path: '${ .path }'
+  path: '${ "/apis/coordination.k8s.io/v1/namespaces/{{ $r.Release.Namespace }}/leases/" + .lease }'
   payload: '${ .body }'
   continueOnError: true
   errorKey: takeoverError

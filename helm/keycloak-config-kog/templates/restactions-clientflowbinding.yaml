@@ -32,7 +32,7 @@ FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-co
 failure alone never fails an observe or a delete. Every stage records its failure (continueOnError + errorKey) and the filters raise
 on any failure that is not a 404 (a 409 on the claim POST is the normal "somebody holds it"), so an unknown never reads as "absent".
 A client or flow that does not exist is a waiting state: the observe composes bound:false with a reason that names it, and the apply
-writes nothing and raises the same message. The delete never raises for a missing client or flow.
+writes nothing and answers cleanly (an empty object, no error: the observe's status.reason says what is missing); only an unknown (403, 5xx, an empty answer with no 404) raises. The delete never raises for a missing client or flow.
 */}}
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -71,7 +71,7 @@ spec:
         name: kclients
       path: >-
         ${ {{- include "keycloak-config-kog.claim.defs" . | nindent 8 }}
-        .realm as $realm | .clientId as $cid | .type as $t | lpath(["client", $realm, $cid, $t]) + "?pretty=false&owner=" + (.uid | @uri) }
+        .realm as $realm | .clientId as $cid | .type as $t | "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + lname(["client", $realm, $cid, $t]) + "?pretty=false&owner=" + .uid }
       continueOnError: true
       errorKey: claimGetError
     - name: execs
@@ -206,11 +206,11 @@ spec:
           | ((cbound == $fa) or (cnext == $fa)) as $past
           | (rivals($cid; $realm; $t) | length) as $nr
           | if mine and ($c != null) and ($f != null) and ($nr == 0) and (kunknown | not) and ($past or $g.ok) and ($cur != $f.id)
-            then [{path: lpath(["client", $realm, $cid, $t]), body: withann(claim; cbound; $fa)}] else [] end
+            then [{lease: lname(["client", $realm, $cid, $t]), body: withann(claim; cbound; $fa)}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
-      path: '${ .path }'
+      path: '${ "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + .lease }'
       payload: '${ .body }'
       continueOnError: true
       errorKey: intentError
@@ -256,11 +256,11 @@ spec:
           | if mine and ($c != null) and ($f != null) and ($nr == 0) and (kunknown | not) and ($past or $g.ok)
                and (((.intentError // []) | length) == 0) and (((.bindError // []) | length) == 0)
                and (($cur == $f.id) or ((.intent | type) == "object"))
-            then [{path: lpath(["client", $realm, $cid, $t]), body: withann($base; $fa; "")}] else [] end
+            then [{lease: lname(["client", $realm, $cid, $t]), body: withann($base; $fa; "")}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
-      path: '${ .path }'
+      path: '${ "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + .lease }'
       payload: '${ .body }'
       continueOnError: true
       errorKey: confirmError
@@ -287,8 +287,8 @@ spec:
     | if hard(.clientError) or hard(.flowsError) or hard(.execsError)
       then error("Keycloak lookup failed: nothing was written, the binding is retried")
       elif ($rivals | length) > 0 then error("KeycloakClient \($rivals[0]) also declares authenticationFlowBindingOverrides.\($t) for client \($cid): two writers on one key, remove it from the KeycloakClient")
-      elif $c == null then error("client \($cid) not found in realm \($realm)")
-      elif $f == null then error("authentication flow with alias \($fa) not found in realm \($realm)")
+      elif $c == null then (if ((.client | type) == "array") or has404(.clientError) then {} else error("the client answer is empty and no 404: the state is unknown, nothing was written, the binding is retried") end)
+      elif $f == null then (if ((.flows | type) == "array") or has404(.flowsError) then {} else error("the flows answer is empty and no 404: the state is unknown, nothing was written, the binding is retried") end)
       elif kunknown then error(kmsg)
       elif hardp(.claimPostError) then error("cannot create the claim of this slot: nothing was written, the binding is retried")
       elif claimunknown then error(claimwhy + ": nothing was written, the binding is retried")
@@ -404,11 +404,11 @@ spec:
           {{- include "keycloak-config-kog.clientflowbinding.decide" . | nindent 10 }}
           claim as $cl | mine as $m
           | decide | if ($cl != null) and $m and (.release == true) and (.sa != "")
-            then [{path: lpath(["client", .realm, .cid, .type]), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
+            then [{lease: lname(["client", .realm, .cid, .type]), body: handoverbody($cl; .suid; .sns; .sname; .sbound)}] else [] end
       verb: PUT
       headers:
         - "Content-Type: application/json"
-      path: '${ .path }'
+      path: '${ "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + .lease }'
       payload: '${ .body }'
       continueOnError: true
       errorKey: handoverError
@@ -420,12 +420,12 @@ spec:
           {{- include "keycloak-config-kog.clientflowbinding.decide" . | nindent 10 }}
           claim as $cl | mine as $m
           | decide | if ($cl != null) and $m and (.release == true) and (.sa == "")
-            then [{path: lpath(["client", .realm, .cid, .type]),
+            then [{lease: lname(["client", .realm, .cid, .type]),
                    body: {preconditions: {uid: $cl.metadata.uid, resourceVersion: $cl.metadata.resourceVersion}}}] else [] end
       verb: DELETE
       headers:
         - "Content-Type: application/json"
-      path: '${ .path }'
+      path: '${ "/apis/coordination.k8s.io/v1/namespaces/{{ .Release.Namespace }}/leases/" + .lease }'
       payload: '${ .body }'
       continueOnError: true
       errorKey: claimdelError
