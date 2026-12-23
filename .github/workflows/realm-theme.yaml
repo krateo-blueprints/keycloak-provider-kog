@@ -38,6 +38,9 @@ jobs:
           # A boolean: a realm created with true, updated to false (what a declared `false` does), set back to true by hand and repaired;
           # a realm that omits it keeps the true set by hand (a new realm holds false, so true is the value that proves "left alone").
           - { field: editUsernameAllowed, type: boolean, a: "true", b: "false", u: "true" }
+          # A set (supportedLocales): created in an order that is not sorted, shrunk by one member (a removal), repaired after a hand edit,
+          # left alone when the CR omits it; and the order Keycloak answers in, or a reordered list, is never an update.
+          - { field: supportedLocales, type: set, a: "it,fr,en", b: "en,it", u: "de,en" }
         target:
           - { oasgen: "1.11.0" }
           - { oasgen: "1.15.0" }

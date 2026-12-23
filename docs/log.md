@@ -11,6 +11,15 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — KeycloakRealm: `supportedLocales`
+
+`KeycloakRealm.spec.supportedLocales` (array of strings, `uniqueItems: true`, so the CRD gets `x-kubernetes-list-type: set`) was missing although
+`internationalizationEnabled` and `defaultLocale` were there, so a realm could not be given a second language through the chart. Optional; omitted
+= the realm keeps what it holds. Keycloak keeps the locales as a set and answers in its own order: the controller compares it as a set (oasgen-provider
+0.62.0 or later, as for `enabledEventTypes`). An older chart prunes the field at admission without an error. No `additionalStatusFields` changed.
+Proof: `tests/realm-theme` with `FIELD_TYPE=set` (create in an unsorted order, removal, drift repair, left alone when omitted, and no update call
+for the order Keycloak answers in or for a reordered list), one more matrix entry of the `realm-theme` workflow.
+
 ## Unreleased — KeycloakAuthenticationExecution: `spec.waitFor`, a sub-flow is switched on only when it is complete
 
 A sub-flow added to a flow that is in use was switched on as soon as it existed, before its own steps were all there; a sign-in in those seconds could be

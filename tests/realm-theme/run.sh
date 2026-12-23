@@ -5,9 +5,14 @@
 #   THEME_FIELD=accountTheme THEME_A=keycloak.v3 THEME_B=base OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
 #   THEME_FIELD=editUsernameAllowed FIELD_TYPE=boolean THEME_A=true THEME_B=false THEME_U=true OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
 #
-# Not only themes: any plain realm field. FIELD_TYPE (string, default, or boolean) says how the value is typed in the CRD, in the CR and
+#   THEME_FIELD=supportedLocales FIELD_TYPE=set THEME_A=it,fr,en THEME_B=en,it THEME_U=de,en OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
+#
+# Not only themes: any plain realm field. FIELD_TYPE (string, default, boolean, or set: an array of strings that Keycloak keeps as a set, written as a comma-separated list) says how the value is typed in the CRD, in the CR and
 # in the admin API. THEME_U is the value set by hand in the "unset" arm (default THEME_B); for a boolean it must differ from the default Keycloak
 # gives a new realm, or the arm proves nothing (editUsernameAllowed: new realms hold false, so THEME_U=true).
+# For a set, THEME_A is listed in an order that is neither ascending nor descending, THEME_B is a strict subset of THEME_A (so the update is a
+# removal) and THEME_U is a third, different set. Two extra arms for a set: the order Keycloak answers in must never count as drift (no update
+# call while the CR is unchanged, and none after the CR lists the same members in the reverse order).
 #
 # THEME_A and THEME_B are two different stock themes of that type, which every Keycloak ships, so a realm accepts them.
 # Acceptance, each a PASS/FAIL line, with the measured value printed ("measured: ...") before it:
@@ -30,7 +35,22 @@ B=${THEME_B:?THEME_B, another stock theme of that type}
 [ "$A" != "$B" ] || { echo "THEME_A and THEME_B must differ, or update and drift prove nothing" >&2; exit 2; }
 T=${FIELD_TYPE:-string}
 U=${THEME_U:-$B}
-jv() { if [ "$T" = boolean ]; then echo "$1"; else printf '"%s"' "$1"; fi; }   # a value as JSON, typed like the field
+jv() { # a value as JSON, typed like the field
+  case "$T" in
+    boolean) echo "$1" ;;
+    set) printf '%s' "$1" | jq -cR 'split(",")' ;;
+    *) printf '"%s"' "$1" ;;
+  esac
+}
+cmpv() { if [ "$T" = set ]; then printf '%s' "$1" | tr ',' '\n' | sort | paste -sd, -; else printf '%s' "$1"; fi; }   # the form rfield prints: a set sorted, comma-joined
+revv() { printf '%s' "$1" | tr ',' '\n' | sed '1!G;h;$!d' | paste -sd, -; }   # the same members in the reverse order
+if [ "$T" = set ]; then
+  [ "$(printf '%s' "$B" | tr ',' '\n' | wc -l)" -ge 2 ] || { echo "for a set, THEME_B needs two members or more, or its reverse order is the same list" >&2; exit 2; }
+  [ "$B" != "$(revv "$B")" ] || { echo "THEME_B reads the same reversed" >&2; exit 2; }
+fi
+AC=$(cmpv "$A"); BC=$(cmpv "$B"); UC=$(cmpv "$U")   # the forms Keycloak's value is compared with
+if [ "$T" = set ] && { [ "$AC" = "$BC" ] || [ "$AC" = "$UC" ] || [ "$BC" = "$UC" ]; }; then echo "for a set, THEME_A, THEME_B and THEME_U must be three different sets" >&2; exit 2; fi
+TT=$T; [ "$T" = set ] && TT=array
 S=$(echo "$F" | tr '[:upper:]' '[:lower:]')   # emailtheme: names the kind cluster and the two realms
 NAME=kc-realm-$S
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
@@ -85,7 +105,10 @@ api() { # api METHOD PATH [curl args]
   curl -sS -X "$m" -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' "$LOCAL/admin/realms/$REALM$p" "$@"
 }
 ready() { [ "$(kc -n $NS get $KR "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
-rfield() { api GET "" | jq -r ".$1"; }   # rfield FIELD: a field of the realm under test, read from Keycloak itself
+rfield() { # rfield FIELD: a field of the realm under test, read from Keycloak itself; the set is printed sorted and comma-joined
+  if [ "$T" = set ] && [ "$1" = "$F" ]; then api GET "" | jq -r ".$1 // [] | sort | join(\",\")"; else api GET "" | jq -r ".$1"; fi
+}
+rraw() { api GET "" | jq -r ".$1 // [] | join(\",\")"; }   # the set in the order Keycloak answers in
 rset() { # rset JQ-FILTER: read-modify-write of the realm through the admin API, an out-of-band change
   local body; body=$(api GET "" | jq -c "$1")
   api PUT "" -d "$body" -o /dev/null -w '%{http_code}'
@@ -248,6 +271,9 @@ spec:
         namespace: $NS
         key: token
 YAML
+yamlfield() { # the field and its value as block YAML, a set as a block sequence
+  if [ "$T" = set ]; then echo "  $F:"; printf '%s' "$1" | tr ',' '\n' | sed 's/^/    - /'; else echo "  $F: $1"; fi
+}
 realm_cr() { # realm_cr NAME DISPLAYNAME [THEME]: the theme field is omitted entirely when not given
   cat <<YAML
 apiVersion: keycloak.ogen.krateo.io/v1
@@ -262,13 +288,13 @@ spec:
   realm: $1
   enabled: true
   displayName: $2
-$([ -n "${3:-}" ] && echo "  $F: $3")
+$([ -n "${3:-}" ] && yamlfield "$3")
 YAML
 }
 SET=$S-set; UNSET=$S-unset
 waitfor 60 kc get crd keycloakrealms.keycloak.ogen.krateo.io && pass "KeycloakRealm CRD served" || { fail "no KeycloakRealm CRD"; kc get crd | grep -i keycloak; exit 1; }
-kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e --arg f "$F" --arg t "$T" '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties[$f].type == $t' >/dev/null \
-  && pass "the generated CRD types spec.$F as a $T" || fail "spec.$F is not in the generated CRD"
+kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e --arg f "$F" --arg t "$TT" '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties[$f].type == $t' >/dev/null \
+  && pass "the generated CRD types spec.$F as a $TT" || fail "spec.$F is not in the generated CRD"
 
 realm_cr $SET "set at create" "$A" | kc apply -f - >/dev/null
 realm_cr $UNSET "never sets it" | kc apply -f - >/dev/null
@@ -282,33 +308,55 @@ dep=$(kc -n $NS get deploy -o name | grep -E -- '-realm-controller$' | head -1)
 step "create: $F set on create is applied"
 REALM=$SET
 echo "measured: Keycloak $F after create = '$(rfield "$F")'"
-[ "$(rfield "$F")" = "$A" ] && pass "create: $SET $F=$A is applied in Keycloak" || fail "create: Keycloak holds '$(rfield "$F")', want $A"
-[ "$(kc -n $NS get $KR $SET -o jsonpath="{.spec.$F}")" = "$A" ] && pass "create: the CR keeps spec.$F=$A" || fail "create: the CR lost spec.$F"
+[ "$(rfield "$F")" = "$AC" ] && pass "create: $SET $F=$A is applied in Keycloak" || fail "create: Keycloak holds '$(rfield "$F")', want $A"
+[ "$(kc -n $NS get $KR $SET -o json | jq -r ".spec.$F | if type == \"array\" then join(\",\") else . end")" = "$A" ] && pass "create: the CR keeps spec.$F=$A" || fail "create: the CR lost spec.$F"
+
+if [ "$T" = set ]; then
+  step "order: the order Keycloak answers in is not drift (CR unchanged)"
+  t=$(now)
+  echo "measured: the CR lists $A; Keycloak answers $(rraw "$F")"
+  sleep $(( iv * 5 / 2 ))
+  upd=$(kc -n $NS logs "$dep" --since-time="$t" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
+  echo "measured: update calls for $SET over 2.5 polls with nothing changed: $upd"
+  [ "$upd" -eq 0 ] && pass "order: no update call while the CR and the set agree, whatever order Keycloak answers in" || fail "order: $upd update call(s) with nothing changed"
+  ready $SET && pass "order: $SET is Ready" || fail "order: $SET is not Ready"
+fi
 
 step "update: changing spec.$F updates Keycloak"
 t0=$(now)
 out=$(kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" --argjson v "$(jv "$B")" '{spec: {($f): $v}}')" 2>&1) && echo "patched: $out" || fail "update: patch rejected: $out"
-until_rval $TRIES "$F" "$B" && pass "update: Keycloak $F is now $B" || fail "update: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
+until_rval $TRIES "$F" "$BC" && pass "update: Keycloak $F is now $B" || fail "update: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
 upd=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
 echo "measured: update calls for $SET since $t0: $upd"
 [ "$upd" -ge 1 ] && pass "update: the controller log shows the update call" || fail "update: no update call in the controller log"
 waitfor $(( (iv + 60) / 5 )) ready $SET && pass "update: Ready after the edit" || fail "update: not Ready after the edit"
 
+if [ "$T" = set ]; then
+  step "order: the same members listed in the reverse order is no change"
+  t=$(now)
+  kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" --argjson v "$(jv "$(revv "$B")")" '{spec: {($f): $v}}')" >/dev/null && echo "patched spec.$F to $(revv "$B")"
+  sleep $(( iv * 5 / 2 ))
+  upd=$(kc -n $NS logs "$dep" --since-time="$t" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
+  echo "measured: update calls for $SET after the reorder: $upd; Keycloak answers $(rraw "$F")"
+  [ "$upd" -eq 0 ] && pass "order: a reordered list is not an update" || fail "order: $upd update call(s) after a reorder"
+  [ "$(rfield "$F")" = "$BC" ] && ready $SET && pass "order: Keycloak still holds $B and $SET is Ready" || fail "order: after the reorder Keycloak holds '$(rfield "$F")' or the CR is not Ready"
+fi
+
 step "drift: a different value in Keycloak is repaired"
 echo "setting $F=$A out of band: HTTP $(rset ".$F=$(jv "$A")") at $(now)"
-[ "$(rfield "$F")" = "$A" ] && pass "drift: Keycloak holds $A after the out-of-band change" || fail "drift: the out-of-band change did not take"
-until_rval $TRIES "$F" "$B" && pass "drift: the controller repaired Keycloak back to $B (spec.$F)" || fail "drift: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
+[ "$(rfield "$F")" = "$AC" ] && pass "drift: Keycloak holds $A after the out-of-band change" || fail "drift: the out-of-band change did not take"
+until_rval $TRIES "$F" "$BC" && pass "drift: the controller repaired Keycloak back to $B (spec.$F)" || fail "drift: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
 echo "setting $F=$A out of band a second time: HTTP $(rset ".$F=$(jv "$A")") at $(now)"
-until_rval $TRIES "$F" "$B" && pass "drift: repaired a second time" || fail "drift: second drift not repaired, Keycloak holds '$(rfield "$F")'"
+until_rval $TRIES "$F" "$BC" && pass "drift: repaired a second time" || fail "drift: second drift not repaired, Keycloak holds '$(rfield "$F")'"
 
 step "unset: a CR that omits $F leaves Keycloak's value alone"
 REALM=$UNSET
 echo "measured: $F of a realm created without it = '$(rfield "$F")'"
 echo "setting $F=$U out of band: HTTP $(rset ".$F=$(jv "$U")") at $(now)"
-[ "$(rfield "$F")" = "$U" ] && pass "unset: Keycloak holds $U after the out-of-band change" || fail "unset: the out-of-band change did not take"
+[ "$(rfield "$F")" = "$UC" ] && pass "unset: Keycloak holds $U after the out-of-band change" || fail "unset: the out-of-band change did not take"
 sleep $(( iv * 5 / 2 ))
 echo "measured: $F after 2.5 polls = '$(rfield "$F")'"
-[ "$(rfield "$F")" = "$U" ] && pass "unset: $F stayed $U across 2.5 poll intervals" || fail "unset: $F became '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$UC" ] && pass "unset: $F stayed $U across 2.5 poll intervals" || fail "unset: $F became '$(rfield "$F")'"
 ready $UNSET && pass "unset: $UNSET is Ready (no drift reported on an undeclared field)" || fail "unset: $UNSET is not Ready"
 # An update that DOES run (displayName edit) must not wipe it: the control that an update was sent and the field survived it.
 t1=$(now)
@@ -318,7 +366,7 @@ upd=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F "\"name\":\
 echo "measured: update calls for $UNSET since $t1: $upd"
 [ "$upd" -ge 1 ] && pass "unset: control: the log shows the update call, so the survival below is across a real PUT" || fail "unset: control: no update call in the log"
 echo "measured: $F after an update that omitted it = '$(rfield "$F")'"
-[ "$(rfield "$F")" = "$U" ] && pass "unset: $F survived an update that omitted it" || fail "unset: the update changed $F to '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$UC" ] && pass "unset: $F survived an update that omitted it" || fail "unset: the update changed $F to '$(rfield "$F")'"
 
 step "cleanup realms"
 REALM=master
