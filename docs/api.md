@@ -438,6 +438,14 @@ at that tag agrees with every line below.
 - **A provider's flow is exactly what its CR names whenever an update is sent.** Any provider update that omits the flow (any other field of the provider
   changed, by the CR or by the controller repairing drift) removes a flow someone set by hand. Name the flow in the CR rather than setting it by hand.
 
+## `KeycloakRealm.editUsernameAllowed`
+
+`spec.editUsernameAllowed` (boolean, optional) is Keycloak's "Edit username" realm setting: whether a user may change their own username. It is
+handled like `loginTheme`: sent on create and on update, and compared at every poll, so a value changed in the console is put back at the next
+poll. A CR that omits it declares nothing about the field, so Keycloak's value is left alone; `false` is a declaration (usernames are not
+editable), not an omission. A new realm holds `false` in Keycloak. Proof on kind with a real Keycloak: `tests/realm-theme/run.sh` with
+`THEME_FIELD=editUsernameAllowed FIELD_TYPE=boolean` (workflow `realm-theme`).
+
 ## Authentication & ACR fields
 
 - `KeycloakRealm` carries OTP (`otpPolicy*`) and WebAuthn (`webAuthnPolicy*`) policy

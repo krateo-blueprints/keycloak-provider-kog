@@ -3,6 +3,11 @@
 #
 #   THEME_FIELD=emailTheme   THEME_A=keycloak    THEME_B=base OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
 #   THEME_FIELD=accountTheme THEME_A=keycloak.v3 THEME_B=base OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
+#   THEME_FIELD=editUsernameAllowed FIELD_TYPE=boolean THEME_A=true THEME_B=false THEME_U=true OASGEN_VERSION=1.15.0 tests/realm-theme/run.sh
+#
+# Not only themes: any plain realm field. FIELD_TYPE (string, default, or boolean) says how the value is typed in the CRD, in the CR and
+# in the admin API. THEME_U is the value set by hand in the "unset" arm (default THEME_B); for a boolean it must differ from the default Keycloak
+# gives a new realm, or the arm proves nothing (editUsernameAllowed: new realms hold false, so THEME_U=true).
 #
 # THEME_A and THEME_B are two different stock themes of that type, which every Keycloak ships, so a realm accepts them.
 # Acceptance, each a PASS/FAIL line, with the measured value printed ("measured: ...") before it:
@@ -23,6 +28,9 @@ F=${THEME_FIELD:?THEME_FIELD, e.g. emailTheme or accountTheme}
 A=${THEME_A:?THEME_A, a stock theme of that type}
 B=${THEME_B:?THEME_B, another stock theme of that type}
 [ "$A" != "$B" ] || { echo "THEME_A and THEME_B must differ, or update and drift prove nothing" >&2; exit 2; }
+T=${FIELD_TYPE:-string}
+U=${THEME_U:-$B}
+jv() { if [ "$T" = boolean ]; then echo "$1"; else printf '"%s"' "$1"; fi; }   # a value as JSON, typed like the field
 S=$(echo "$F" | tr '[:upper:]' '[:lower:]')   # emailtheme: names the kind cluster and the two realms
 NAME=kc-realm-$S
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
@@ -259,8 +267,8 @@ YAML
 }
 SET=$S-set; UNSET=$S-unset
 waitfor 60 kc get crd keycloakrealms.keycloak.ogen.krateo.io && pass "KeycloakRealm CRD served" || { fail "no KeycloakRealm CRD"; kc get crd | grep -i keycloak; exit 1; }
-kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e --arg f "$F" '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties[$f].type == "string"' >/dev/null \
-  && pass "the generated CRD types spec.$F as a string" || fail "spec.$F is not in the generated CRD"
+kc get crd keycloakrealms.keycloak.ogen.krateo.io -o json | jq -e --arg f "$F" --arg t "$T" '.spec.versions[].schema.openAPIV3Schema.properties.spec.properties[$f].type == $t' >/dev/null \
+  && pass "the generated CRD types spec.$F as a $T" || fail "spec.$F is not in the generated CRD"
 
 realm_cr $SET "set at create" "$A" | kc apply -f - >/dev/null
 realm_cr $UNSET "never sets it" | kc apply -f - >/dev/null
@@ -279,7 +287,7 @@ echo "measured: Keycloak $F after create = '$(rfield "$F")'"
 
 step "update: changing spec.$F updates Keycloak"
 t0=$(now)
-out=$(kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" --arg v "$B" '{spec: {($f): $v}}')" 2>&1) && echo "patched: $out" || fail "update: patch rejected: $out"
+out=$(kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" --argjson v "$(jv "$B")" '{spec: {($f): $v}}')" 2>&1) && echo "patched: $out" || fail "update: patch rejected: $out"
 until_rval $TRIES "$F" "$B" && pass "update: Keycloak $F is now $B" || fail "update: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
 upd=$(kc -n $NS logs "$dep" --since-time="$t0" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
 echo "measured: update calls for $SET since $t0: $upd"
@@ -287,20 +295,20 @@ echo "measured: update calls for $SET since $t0: $upd"
 waitfor $(( (iv + 60) / 5 )) ready $SET && pass "update: Ready after the edit" || fail "update: not Ready after the edit"
 
 step "drift: a different value in Keycloak is repaired"
-echo "setting $F=$A out of band: HTTP $(rset ".$F=\"$A\"") at $(now)"
+echo "setting $F=$A out of band: HTTP $(rset ".$F=$(jv "$A")") at $(now)"
 [ "$(rfield "$F")" = "$A" ] && pass "drift: Keycloak holds $A after the out-of-band change" || fail "drift: the out-of-band change did not take"
 until_rval $TRIES "$F" "$B" && pass "drift: the controller repaired Keycloak back to $B (spec.$F)" || fail "drift: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
-echo "setting $F=$A out of band a second time: HTTP $(rset ".$F=\"$A\"") at $(now)"
+echo "setting $F=$A out of band a second time: HTTP $(rset ".$F=$(jv "$A")") at $(now)"
 until_rval $TRIES "$F" "$B" && pass "drift: repaired a second time" || fail "drift: second drift not repaired, Keycloak holds '$(rfield "$F")'"
 
 step "unset: a CR that omits $F leaves Keycloak's value alone"
 REALM=$UNSET
 echo "measured: $F of a realm created without it = '$(rfield "$F")'"
-echo "setting $F=$B out of band: HTTP $(rset ".$F=\"$B\"") at $(now)"
-[ "$(rfield "$F")" = "$B" ] && pass "unset: Keycloak holds $B after the out-of-band change" || fail "unset: the out-of-band change did not take"
+echo "setting $F=$U out of band: HTTP $(rset ".$F=$(jv "$U")") at $(now)"
+[ "$(rfield "$F")" = "$U" ] && pass "unset: Keycloak holds $U after the out-of-band change" || fail "unset: the out-of-band change did not take"
 sleep $(( iv * 5 / 2 ))
 echo "measured: $F after 2.5 polls = '$(rfield "$F")'"
-[ "$(rfield "$F")" = "$B" ] && pass "unset: $F stayed $B across 2.5 poll intervals" || fail "unset: $F became '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$U" ] && pass "unset: $F stayed $U across 2.5 poll intervals" || fail "unset: $F became '$(rfield "$F")'"
 ready $UNSET && pass "unset: $UNSET is Ready (no drift reported on an undeclared field)" || fail "unset: $UNSET is not Ready"
 # An update that DOES run (displayName edit) must not wipe it: the control that an update was sent and the field survived it.
 t1=$(now)
@@ -310,7 +318,7 @@ upd=$(kc -n $NS logs "$dep" --since-time="$t1" 2>/dev/null | grep -F "\"name\":\
 echo "measured: update calls for $UNSET since $t1: $upd"
 [ "$upd" -ge 1 ] && pass "unset: control: the log shows the update call, so the survival below is across a real PUT" || fail "unset: control: no update call in the log"
 echo "measured: $F after an update that omitted it = '$(rfield "$F")'"
-[ "$(rfield "$F")" = "$B" ] && pass "unset: $F survived an update that omitted it" || fail "unset: the update changed $F to '$(rfield "$F")'"
+[ "$(rfield "$F")" = "$U" ] && pass "unset: $F survived an update that omitted it" || fail "unset: the update changed $F to '$(rfield "$F")'"
 
 step "cleanup realms"
 REALM=master

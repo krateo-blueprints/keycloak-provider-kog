@@ -85,9 +85,11 @@ components:
             type: string
           description: Authenticator config key/values (e.g. for
             conditional-level-of-authentication set loa-condition-level "2" and
-            loa-max-age "0"). Drift detection is PRESENCE-ONLY - the reconcile applies the
-            config when the execution has none and re-applies values on any other drift
-            update, but a value-only change does not by itself trigger an update.
+            loa-max-age "0"). The reconcile applies the config when the execution has none,
+            and a DECLARED key whose value differs from what Keycloak holds is drift (it
+            triggers an update that PUTs the declared keys). Keys Keycloak holds that are not
+            declared here are not compared. Values are strings (Keycloak stores every config
+            value as a string), so write "true" quoted, not a bare true.
     AuthenticationExecutionInfoRepresentation:
       type: object
       description: One entry of the flow's executions listing (recursive; level 0 = direct
@@ -132,6 +134,21 @@ components:
           type: boolean
           description: Synthetic (observe RESTAction) - whether an authenticator config is
             attached.
+        configValues:
+          type: object
+          additionalProperties:
+            type: string
+          description: Synthetic (observe RESTAction) - the values of the attached
+            authenticator config (empty when none is attached), without the settings that
+            Keycloak describes as secret.
+        configNotCompared:
+          type: array
+          items:
+            type: string
+          description: Synthetic (observe RESTAction) - the names of the settings whose
+            values are not read and not compared because Keycloak describes them as secret
+            (GET .../authentication/config-description/{providerId}); "*" when that
+            description could not be read, which stands for every setting.
     AuthenticationExecutionRepresentation:
       type: object
       description: Single-execution representation (GET by server id). Used only by the
@@ -184,6 +201,18 @@ components:
         configured:
           type: boolean
           description: Synthetic typing entry - composed by the observe RESTAction.
+        configValues:
+          type: object
+          additionalProperties:
+            type: string
+          description: Synthetic typing entry - the values of the attached authenticator
+            config, composed by the observe RESTAction (GET .../authentication/config/{id}).
+        configNotCompared:
+          type: array
+          items:
+            type: string
+          description: Synthetic typing entry - the names of the secret settings, composed
+            by the observe RESTAction.
 paths:
   /admin/realms/{realm}/authentication/flows/{flowAlias}/executions/execution:
     post:
