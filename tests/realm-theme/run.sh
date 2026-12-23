@@ -349,6 +349,20 @@ until_rval $TRIES "$F" "$BC" && pass "drift: the controller repaired Keycloak ba
 echo "setting $F=$A out of band a second time: HTTP $(rset ".$F=$(jv "$A")") at $(now)"
 until_rval $TRIES "$F" "$BC" && pass "drift: repaired a second time" || fail "drift: second drift not repaired, Keycloak holds '$(rfield "$F")'"
 
+if [ "$T" = set ]; then
+  step "empty: an explicit empty list removes every member, and Keycloak omitting the empty field is not drift"
+  REALM=$SET
+  t=$(now)
+  kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" '{spec: {($f): []}}')" >/dev/null && echo "patched spec.$F to []"
+  until_rval $TRIES "$F" "" && pass "empty: Keycloak holds no $F" || fail "empty: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
+  t2=$(now)
+  sleep $(( iv * 5 / 2 ))
+  upd=$(kc -n $NS logs "$dep" --since-time="$t2" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
+  echo "measured: update calls for $SET over 2.5 polls after the list was emptied: $upd; Keycloak answers '$(rraw "$F")'"
+  [ "$upd" -eq 0 ] && pass "empty: no update call once the list is empty (the omitted field is not a permanent difference)" || fail "empty: $upd update call(s) with the list empty: the empty list loops"
+  ready $SET && pass "empty: $SET is Ready" || fail "empty: $SET is not Ready"
+fi
+
 step "unset: a CR that omits $F leaves Keycloak's value alone"
 REALM=$UNSET
 echo "measured: $F of a realm created without it = '$(rfield "$F")'"
