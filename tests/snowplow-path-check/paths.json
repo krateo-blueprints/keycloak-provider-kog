@@ -286,5 +286,17 @@
    "lease": "kogflow-eff3506017-0tiuorx04yf3qe0xcbggo0r59tpk",
    "body": {}
   }
+ },
+ {
+  "name": "NEG whole path from an item",
+  "path": "${ .path }",
+  "data": {
+   "path": "/apis/coordination.k8s.io/v1/namespaces/kogns/leases/kogflow-x"
+  }
+ },
+ {
+  "name": "NEG a function result with slashes plus a query",
+  "path": "${ def lp: \"/apis/coordination.k8s.io/v1/namespaces/kogns/leases/x\"; lp + \"?pretty=false\" }",
+  "data": {}
  }
 ]

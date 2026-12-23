@@ -23,6 +23,14 @@ func TestKogPaths(t *testing.T) {
 	}
 	for _, c := range cases {
 		out, err := Render(context.Background(), c.Path, c.Data)
+		if len(c.Name) > 3 && c.Name[:3] == "NEG" {
+			if err == nil {
+				t.Errorf("PATHCHECK FAIL %s: expected a refusal, got %s", c.Name, out)
+			} else {
+				t.Logf("PATHCHECK ok (refused as expected) %s: %v", c.Name, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Errorf("PATHCHECK FAIL %s: %v", c.Name, err)
 			continue
