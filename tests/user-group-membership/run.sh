@@ -27,6 +27,8 @@
 #   m. accountId   spec.accountId (optional, instead of username): the person is found BY THE ID. Join, a rename of the account (the membership stays,
 #                  status.username follows), leave, an id nobody has (waits and says so; a server-made id cannot appear later, so only the waiting is
 #                  tested), both fields and none refused at admission, expectedUserId with accountId refused, the field immutable and never added or removed.
+#   n. names       memberships by username for accounts called il.dot, il_under, il@example.com and a name with capitals, with and without expectedUserId:
+#                  found, joined, and left on delete
 #   MODE=upgrade   (default fresh) first installs the PUBLISHED chart ($PUBLISHED_KOG_VERSION), makes a membership by username with it, then upgrades to this
 #                  checkout: the CRD changes (username no longer required, accountId added) and the old object stays valid, Ready and a member.
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
@@ -640,6 +642,44 @@ kc -n $NS delete $KM ugm-exp-ok ugm-exp-wrong --wait=false >/dev/null 2>&1
 kc -n $NS delete $KU ugm-user2 --wait=false >/dev/null 2>&1
 until_cmd 60 5 cr_gone ugm-exp-ok && until_cmd 60 5 cr_gone ugm-exp-wrong && pass "EXPECTED: the section's memberships are deleted" || fail "EXPECTED: memberships not released"
 api DELETE "/users/$NEW_ID" >/dev/null
+
+step "n. usernames with a dot, an underscore, an at sign and a capital letter: found by name, with and without expectedUserId"
+# The account is made by KeycloakUser (its CR name cannot hold an at sign, so the CR name is a label and spec.username is the name). Keycloak stores
+# usernames in lower case, so a membership that spells the name with a capital must find the same account.
+named_user_cr() { # named_user_cr CRNAME USERNAME
+  user_cr "$1" | sed "s/^  username: .*/  username: \"$2\"/"
+}
+NAMED="ugm-n-dot:il.dot ugm-n-under:il_under ugm-n-at:il@example.com ugm-n-cap:il.capital@example.com"
+for pair in $NAMED; do
+  named_user_cr "${pair%%:*}" "${pair#*:}" | kc apply -f - >/dev/null
+done
+for pair in $NAMED; do
+  until_cmd 72 5 ready $KU "${pair%%:*}" && pass "NAMES: KeycloakUser ${pair#*:} Ready" || { fail "NAMES: ${pair#*:} not Ready"; kc -n $NS get $KU "${pair%%:*}" -o yaml | tail -20; }
+  [ -n "$(uid_of "${pair#*:}")" ] && pass "NAMES (control): ${pair#*:} exists in Keycloak, read by the same escaped admin query" || fail "NAMES: ${pair#*:} is not in Keycloak"
+done
+# one membership per (name spelling, expectedUserId or not)
+names_case() { # names_case CRNAME SPELLING [EXPECT]: the membership joins, the status names the account, the user leaves when it is deleted
+  local cr=$1 spell=$2 want=${3:-} lower id
+  lower=$(echo "$spell" | tr 'A-Z' 'a-z'); id=$(uid_of "$lower")
+  [ -n "$id" ] || { fail "NAMES: no account $lower"; return; }
+  [ -n "$want" ] && want=$id
+  member_cr "$cr" "$spell" /ugm-team-b "$NS" "$want" | kc apply -f - >/dev/null
+  n_in() { in_group "$lower" /ugm-team-b && [ "$(cr_json "$cr" | jq -r '.status.member')" = true ]; }
+  until_cmd 72 5 n_in && pass "NAMES: $spell ${want:+(with expectedUserId) }joined: $(held "$lower")" || { fail "NAMES: $spell did not join"; cr_json "$cr" | jq -c .status; return; }
+  [ "$(cr_json "$cr" | jq -r '.status.userId')" = "$id" ] && [ -z "$(reason_of "$cr")" ] && pass "NAMES: $spell status.userId is the account id, no reason" || fail "NAMES: $spell status is $(cr_json "$cr" | jq -c .status)"
+  kc -n $NS delete $KM "$cr" --wait=false >/dev/null 2>&1
+  until_cmd 60 5 cr_gone "$cr" && pass "NAMES: $spell membership deleted" || fail "NAMES: $cr is stuck"
+  in_group "$lower" /ugm-team-b && fail "NAMES: $spell is still in the group after the delete" || pass "NAMES: $spell left the group"
+}
+names_case ugm-n1 il.dot
+names_case ugm-n2 il.dot expect
+names_case ugm-n3 il_under
+names_case ugm-n4 il_under expect
+names_case ugm-n5 il@example.com
+names_case ugm-n6 il@example.com expect
+names_case ugm-n7 Il.Capital@Example.com
+names_case ugm-n8 Il.Capital@Example.com expect
+for pair in $NAMED; do kc -n $NS delete $KU "${pair%%:*}" --wait=false >/dev/null 2>&1; done
 
 step "m. spec.accountId: the person is found by the id of the account, whatever it is called"
 # The account is a fixture made through the admin API (a KeycloakUser would put its own name back after a rename). Renaming a username through the

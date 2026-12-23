@@ -1384,6 +1384,26 @@ ACC_RENAMED = {"id": AID, "username": "renamed-since"}
 OTHER = {"id": "id-2", "username": "member-e2e"}
 GIDS_ID = {"realm": "master", "group": "/team-a"}
 
+# usernames with a dot, an underscore, an "@" and capitals: escaped as ONE query value, matched case-insensitively, with and without expectedUserId
+for un_, esc_ in (("il.dot", "il.dot"), ("il_under", "il_under"), ("il@example.com", "il%40example.com"), ("Il.Mixed@Example.com", "Il.Mixed%40Example.com")):
+    for nm_, GS in (("observe", GO), ("apply", GA), ("delete", GD)):
+        check(f"{nm_}: the username {un_!r} is one escaped query value",
+              jq(unwrap(GS["user"]["path"]), gx(username=un_)) == "/admin/realms/master/users?exact=true&username=" + esc_)
+    usr_ = [{"id": "u-q", "username": un_.lower()}, {"id": "u-z", "username": "other"}]
+    for exp_ in (None, "u-q"):
+        d_ = gx(username=un_, user=usr_, grp=GF["group_a"], memberof=GF["member_of_a"])
+        if exp_:
+            d_["spec"]["expectedUserId"] = exp_
+        o_ = jq(OF, d_)
+        check(f"observe: the username {un_!r} finds the account (stored in lower case), expectedUserId {exp_}",
+              o_["member"] is True and o_["userId"] == "u-q" and o_["username"] == un_ and o_["reason"] == "", o_)
+        check(f"apply/delete: the username {un_!r} acts on that account only, expectedUserId {exp_}",
+              jq(GA["join"]["dependsOn"]["iterator"], dict(d_, user=usr_)) == [{"realm": "master", "uid": "u-q", "gid": "g-a"}]
+              and jq(GD["leave"]["dependsOn"]["iterator"], dict(d_, user=usr_)) == [{"realm": "master", "uid": "u-q", "gid": "g-a"}])
+    d_ = gx(username=un_, user=usr_, grp=GF["group_a"], memberof=GF["member_of_a"])
+    d_["spec"]["expectedUserId"] = "u-other"
+    check(f"observe (NEGATIVE control): {un_!r} with another expectedUserId is a mismatch", jq(OF, d_)["reason"].startswith("user id mismatch"))
+
 print("  -- spec.accountId")
 # the request: exactly the old one without accountId, the id as ONE escaped path segment with it
 OLD_PATH = '"/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri)'
