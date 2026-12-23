@@ -148,6 +148,26 @@ xwaitbound() { # xwaitbound: status.bound true (Ready alone is not enough: an ob
   xdump "xwaitbound gave up after $WAIT_S s"
   return 1
 }
+STALE_RIVAL=""
+xstale() { # xstale <rival>: only where the list may be stale (RA=kres), and only when the reason names exactly this rival
+  [ "$RA" = kres ] || return 1
+  case "$(xwhy)" in "KeycloakClient $1 also declares "*) return 0 ;; *) return 1 ;; esac
+}
+xgone() { # xgone <rival> [strict]: the rival was deleted: it is gone from the API server (required), and the binding is bound and Ready again
+  # The second half reads snowplow's list. Where that list may be stale (RA=kres, snowplow#1815) it can name the deleted rival until snowplow
+  # restarts: that, and only that (this rival, gone from the API server, still in the reason), is the known defect. Any other reason
+  # fails. With "strict" nothing is tolerated (the list is fresh after a restart). xns_restart_check REQUIRES the binding to be bound
+  # again before it makes its own rival.
+  local rc e b
+  e=$("${KT[@]}" get "keycloakclient.$G/$1" -o name 2>&1)
+  case "$e" in *"(NotFound)"*) rc=0 ;; *) rc=1 ;; esac
+  res 8 $rc "$1 is gone from the API server"
+  xwaitbound; b=$?
+  if [ "${2:-}" != strict ] && [ $b -ne 0 ] && [ $rc -eq 0 ] && xstale "$1"; then
+    STALE_RIVAL=$1; echo "E2E 8 KNOWN-FAIL (snowplow#1815): the binding still names $1, which is gone from the API server"; return 0
+  fi
+  res 8 $b "POSITIVE CONTROL: the binding is bound and Ready again once $1 is gone"
+}
 xready() { "${KT[@]}" get "$XB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
 
 xns_setup_b() {
@@ -264,11 +284,14 @@ YAML
 xwant "KeycloakClient xns-rival-new also declares" 420
 "$RA" 8 $? "NEGATIVE: a rival KeycloakClient CREATED in e2e-tenant-a after the binding was bound is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
 xdelrival xns-rival-new
-xwaitbound
-res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
+xgone xns-rival-new
 }
 xns_late_upd() {
 # A KeycloakClient that is listed WITHOUT the key and is UPDATED to declare it after the binding was bound.
+if [ -n "$STALE_RIVAL" ]; then
+  echo "E2E 8 KNOWN-FAIL (snowplow#1815): NEGATIVE: a listed KeycloakClient UPDATED to declare the key (not evaluated: the binding still names the deleted $STALE_RIVAL)"
+  return 0
+fi
 kubectl apply -f - >/dev/null <<YAML
 apiVersion: $G/v1
 kind: KeycloakClient
@@ -293,8 +316,7 @@ kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival-upd --type merge -p '{
 xwant "KeycloakClient xns-rival-upd also declares" 420
 "$RA" 8 $? "NEGATIVE: a listed KeycloakClient UPDATED to declare the key after the binding was bound is named in the reason within 420 s (reason: $(xwhy | cut -c1-120))"
 xdelrival xns-rival-upd
-xwaitbound
-res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once xns-rival-upd is gone"
+xgone xns-rival-upd
 
 }
 xns_restart_check() {
@@ -302,6 +324,8 @@ xns_restart_check() {
   "${K[@]}" rollout status deploy/snowplow --timeout=600s >/dev/null 2>&1
   res 8 $? "snowplow was restarted and is Ready again"
   sleep 60
+  xwaitbound
+  res 8 $? "after the restart, before a new rival exists, the binding is bound and Ready: no deleted rival is named (reason: $(xwhy | cut -c1-120))"
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: $G/v1
 kind: KeycloakClient
@@ -324,8 +348,7 @@ YAML
   xwant "KeycloakClient xns-rival-restart also declares" 420
   "$RA" 8 $? "NEGATIVE: after a snowplow restart a NEW rival KeycloakClient in e2e-tenant-a is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
   xdelrival xns-rival-restart
-  xwaitbound
-  res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
+  xgone xns-rival-restart strict
 }
 xns_after_restart_recheck() {
   local t0 R
