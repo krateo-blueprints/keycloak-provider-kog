@@ -397,6 +397,13 @@ xns_phase_post() {
   echo "== $(now) 8-restart in the upgrade arm: after one snowplow restart the rivals created BEFORE the upgrade and a new one are named (REQUIRED)"
   RA=res
   xns_restart_check
+  # The "listed client UPDATED to declare the key" scenario is skipped while a stale rival is still named (xns_late_upd). After the restart the list
+  # is fresh, so it runs once more, REQUIRED (RA=res), and only when it was skipped.
+  if [ -n "$STALE_RIVAL" ]; then
+    STALE_RIVAL=""; ra_saved=$RA; RA=res
+    xns_late_upd
+    RA=$ra_saved
+  fi
   xns_after_restart_recheck
 }
 if [ -n "${XNS_PHASE:-}" ]; then xns_phase_$XNS_PHASE; exit "$FAILS"; fi

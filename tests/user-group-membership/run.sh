@@ -835,12 +835,21 @@ for phase in "right after going forward" "after a minute"; do
   until_cmd 36 5 wb_by_name_ok && pass "WAYBACK: the memberships by name are Ready and members again $phase" || fail "WAYBACK: a membership by name is not healthy $phase"
 done
 wb_in ugm-wb-u2 && pass "WAYBACK: the person of the accountId object is still in the group after going forward" || fail "WAYBACK: the person of the accountId object left the group"
-# Forward again: the object has neither field, so the exactly-one rule refuses any edit of it (it has to be replaced by a username object). The
-# person is still in the group (asserted above), and the object can be deleted (below).
+# Forward again: the object has neither field. The cluster's version is printed because CRD validation ratcheting (a rule is not re-checked on a part of
+# the object an update does not change) decides what an edit of it does. An edit of the metadata is only MEASURED; a change of spec that leaves both
+# fields empty is refused by the exactly-one rule (a dry run, nothing is changed).
+echo "WAYBACK-MEASURE cluster version: $(kc version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion')"
 out=$(kc -n $NS label $KM ugm-wb-id ugm-test=1 --overwrite 2>&1); rc=$?
-[ $rc != 0 ] && echo "$out" | grep -q "exactly one of username and accountId" && pass "WAYBACK: an edit of the object that lost its field is refused with the exactly-one message: it has to be replaced by a username object" || fail "WAYBACK: an edit of the object without either field was not refused as expected (rc=$rc): $out"
-kc -n $NS delete $KM ugm-wb-name ugm-wb-repl2 ugm-wb-repl5 ugm-wb-id --ignore-not-found --wait=false >/dev/null 2>&1
-until_cmd 60 5 cr_gone ugm-wb-name && until_cmd 60 5 cr_gone ugm-wb-repl2 && until_cmd 60 5 cr_gone ugm-wb-repl5 && until_cmd 60 5 cr_gone ugm-wb-id && pass "WAYBACK: the objects are deleted (finalizers released)" || { fail "WAYBACK: an object is stuck"; kc -n $NS get $KM -o name; }
+echo "WAYBACK-MEASURE a label edit of the object without either field: rc=$rc $(echo "$out" | tr '\n' ' ' | cut -c1-200)"
+out=$(kc -n $NS patch $KM ugm-wb-id --type merge -p '{"spec":{"realm":"another-realm"}}' --dry-run=server 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "exactly one of username and accountId" && pass "WAYBACK: a change of the spec of the object without either field is refused with the exactly-one message: it has to be replaced by a username object" || fail "WAYBACK: a change of spec without either field was not refused as expected (rc=$rc): $out"
+# Its own delete: the finalizer is released although the object is invalid (the controller's update of it is not a change of spec), and what
+# happens to the person is MEASURED (the status still has userId, so the delete leaves the group unless the object is orphan).
+kc -n $NS delete $KM ugm-wb-id --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-wb-id && pass "WAYBACK: the object without either field is deleted and its finalizer is released (cluster $(kc version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion'))" || fail "WAYBACK: ugm-wb-id, without either field, is stuck"
+wb_in ugm-wb-u2 && echo "WAYBACK-MEASURE deleting the object without either field: the person STAYED in the group" || echo "WAYBACK-MEASURE deleting the object without either field: the person LEFT the group"
+kc -n $NS delete $KM ugm-wb-name ugm-wb-repl2 ugm-wb-repl5 --ignore-not-found --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-wb-name && until_cmd 60 5 cr_gone ugm-wb-repl2 && until_cmd 60 5 cr_gone ugm-wb-repl5 && pass "WAYBACK: the objects are deleted (finalizers released)" || { fail "WAYBACK: an object is stuck"; kc -n $NS get $KM -o name; }
 kc -n $NS delete $KU ugm-wb-u1 ugm-wb-u2 ugm-wb-u3 ugm-wb-u4 --ignore-not-found --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-wb-team --ignore-not-found --wait=false >/dev/null 2>&1
 fi
 
