@@ -819,6 +819,11 @@ for phase in "right after going back" "after a minute" "after three minutes"; do
   wb_in ugm-wb-u2 && pass "WAYBACK: the person of the accountId object is still in the group $phase (nobody left by going back)" || fail "WAYBACK: the person of the accountId object LEFT the group $phase"
 done
 echo "WAYBACK-MEASURE the accountId object on $PUBLISHED: spec=$(cr_json ugm-wb-id | jq -c .spec) status=$(cr_json ugm-wb-id | jq -c .status)"
+# Measured on the first run (published 0.31.0): right after going back the stored object still has accountId; once the older controller has written the
+# object, its CRD (which does not know the field) has pruned it, and the object has neither username nor accountId. The person stays in the group.
+[ -z "$(cr_json ugm-wb-id | jq -r '.spec.accountId // empty')" ] && [ -z "$(cr_json ugm-wb-id | jq -r '.spec.username // empty')" ] \
+  && pass "WAYBACK: on $PUBLISHED the accountId object has lost spec.accountId (the older CRD prunes it) and has no username either" \
+  || fail "WAYBACK: the accountId object kept its field on $PUBLISHED: $(cr_json ugm-wb-id | jq -c .spec)"
 step "w2. FORWARD again to this checkout"
 kog_install upgrade ./keycloak-config-kog-$KOGV.tgz > $WK/k4.log 2>&1 && pass "WAYBACK: helm upgrade forward to $KOGV" || { fail "WAYBACK: helm upgrade forward"; tail -20 $WK/k4.log; }
 waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "WAYBACK: every RestDefinition Ready again" || fail "WAYBACK: a RestDefinition is not Ready after going forward"
@@ -830,11 +835,10 @@ for phase in "right after going forward" "after a minute"; do
   until_cmd 36 5 wb_by_name_ok && pass "WAYBACK: the memberships by name are Ready and members again $phase" || fail "WAYBACK: a membership by name is not healthy $phase"
 done
 wb_in ugm-wb-u2 && pass "WAYBACK: the person of the accountId object is still in the group after going forward" || fail "WAYBACK: the person of the accountId object left the group"
-if [ -n "$(cr_json ugm-wb-id | jq -r '.spec.accountId // empty')" ]; then
-  until_cmd 36 5 wb_ok ugm-wb-u2 ugm-wb-id && pass "WAYBACK: the accountId object kept its field through both directions and is Ready and a member" || { fail "WAYBACK: the accountId object kept its field but is not healthy"; cr_json ugm-wb-id | jq -c .status; }
-else
-  echo "WAYBACK-MEASURE the accountId object LOST spec.accountId on the way back (spec now: $(cr_json ugm-wb-id | jq -c .spec)): such an object has to be replaced, as documented"
-fi
+# Forward again: the object has neither field, so the exactly-one rule refuses any edit of it (it has to be replaced by a username object). The
+# person is still in the group (asserted above), and the object can be deleted (below).
+out=$(kc -n $NS label $KM ugm-wb-id ugm-test=1 --overwrite 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "exactly one of username and accountId" && pass "WAYBACK: an edit of the object that lost its field is refused with the exactly-one message: it has to be replaced by a username object" || fail "WAYBACK: an edit of the object without either field was not refused as expected (rc=$rc): $out"
 kc -n $NS delete $KM ugm-wb-name ugm-wb-repl2 ugm-wb-repl5 ugm-wb-id --ignore-not-found --wait=false >/dev/null 2>&1
 until_cmd 60 5 cr_gone ugm-wb-name && until_cmd 60 5 cr_gone ugm-wb-repl2 && until_cmd 60 5 cr_gone ugm-wb-repl5 && until_cmd 60 5 cr_gone ugm-wb-id && pass "WAYBACK: the objects are deleted (finalizers released)" || { fail "WAYBACK: an object is stuck"; kc -n $NS get $KM -o name; }
 kc -n $NS delete $KU ugm-wb-u1 ugm-wb-u2 ugm-wb-u3 ugm-wb-u4 --ignore-not-found --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-wb-team --ignore-not-found --wait=false >/dev/null 2>&1
