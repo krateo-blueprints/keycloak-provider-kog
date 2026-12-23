@@ -18,7 +18,7 @@ permissions:
 
 env:
   # the one line to change for the next candidate
-  SNOWPLOW_SHA: 1634c1ed47aead1051fd6a89fdad1948f520f2de
+  SNOWPLOW_SHA: 9b2c608b90faf072a8b6086cb4c7412dd5901f53
 
 jobs:
   build:
