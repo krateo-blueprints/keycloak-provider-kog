@@ -29,13 +29,17 @@
 #                  tested), both fields and none refused at admission, expectedUserId with accountId refused, the field immutable and never added or removed.
 #   n. names       memberships by username for accounts called il.dot, il_under, il@example.com and a name with capitals, with and without expectedUserId:
 #                  found, joined, and left on delete
+#   w. way back    MODE=upgrade only, at the end: the chart goes back to the PUBLISHED one and forward again. Memberships by name stay Ready and the people
+#                  stay in their groups through both directions; an object that carries spec.accountId, which the published chart does not know, is
+#                  MEASURED (status, Ready, the field, the person) and only "nobody leaves a group" is asserted; replacing such objects by username
+#                  objects BEFORE going back (the documented order) is proven to work.
 #   MODE=upgrade   (default fresh) first installs the PUBLISHED chart ($PUBLISHED_KOG_VERSION), makes a membership by username with it, then upgrades to this
 #                  checkout: the CRD changes (username no longer required, accountId added) and the old object stays valid, Ready and a member.
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
 MODE=${MODE:-fresh}
 case "$MODE" in fresh|upgrade) ;; *) echo "MODE must be fresh or upgrade"; exit 64;; esac
-PUBLISHED=${PUBLISHED_KOG_VERSION:-0.30.0}
+PUBLISHED=${PUBLISHED_KOG_VERSION:-0.31.0}
 OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -757,6 +761,72 @@ acc_in ugm-acc-new && fail "ACCOUNT: still in the group after the delete (by id,
 api DELETE "/users/$ACC_ID" >/dev/null
 kc -n $NS delete $KG ugm-team-acc --wait=false >/dev/null 2>&1
 api PUT "" -d "{\"editUsernameAllowed\":${EDIT_BEFORE:-false}}" -o /dev/null -w 'realm editUsernameAllowed restored: HTTP %{http_code}\n'
+
+if [ "$MODE" = upgrade ]; then
+step "w. the way back to the published chart $PUBLISHED and forward again (MEASURED)"
+wb_user() { user_cr "$1" | kc apply -f - >/dev/null; }
+for u in ugm-wb-u1 ugm-wb-u2 ugm-wb-u3; do wb_user $u; done
+group_cr ugm-wb-team | kc apply -f - >/dev/null
+for u in ugm-wb-u1 ugm-wb-u2 ugm-wb-u3; do until_cmd 72 5 ready $KU $u && pass "WAYBACK: KeycloakUser $u Ready" || fail "WAYBACK: $u not Ready"; done
+until_cmd 72 5 ready $KG ugm-wb-team && pass "WAYBACK: KeycloakGroup ugm-wb-team Ready" || fail "WAYBACK: ugm-wb-team not Ready"
+WB1=$(uid_of ugm-wb-u1); WB2=$(uid_of ugm-wb-u2); WB3=$(uid_of ugm-wb-u3)
+member_cr ugm-wb-name ugm-wb-u1 /ugm-wb-team | kc apply -f - >/dev/null           # by name
+member_id_cr ugm-wb-id "$WB2" /ugm-wb-team | kc apply -f - >/dev/null              # by id: stays an accountId object through the way back
+member_id_cr ugm-wb-repl "$WB3" /ugm-wb-team | kc apply -f - >/dev/null           # by id first, replaced by a username object BEFORE going back
+wb_in() { in_group "$1" /ugm-wb-team; }
+wb_ok() { wb_in "$1" && [ "$(cr_json "$2" | jq -r '.status.member')" = true ] && ready $KM "$2"; }
+until_cmd 72 5 wb_ok ugm-wb-u1 ugm-wb-name && until_cmd 72 5 wb_ok ugm-wb-u2 ugm-wb-id && until_cmd 72 5 wb_ok ugm-wb-u3 ugm-wb-repl \
+  && pass "WAYBACK: before going back, the three memberships joined (by name, by id, by id to be replaced)" || { fail "WAYBACK: the setup did not converge"; for c in ugm-wb-name ugm-wb-id ugm-wb-repl; do cr_json $c | jq -c .status; done; }
+# the documented order: an object that carries accountId is replaced by one that carries the username before going back. Deleting it leaves the
+# group (the delete is by id), the new object joins again.
+kc -n $NS delete $KM ugm-wb-repl --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-wb-repl && pass "WAYBACK: the accountId object was deleted (its finalizer was released)" || fail "WAYBACK: ugm-wb-repl is stuck"
+wb_in ugm-wb-u3 && fail "WAYBACK: the person is still in the group after the accountId object was deleted" || pass "WAYBACK: the person left the group with the accountId object (expected: the delete leaves)"
+member_cr ugm-wb-repl2 ugm-wb-u3 /ugm-wb-team | kc apply -f - >/dev/null
+until_cmd 72 5 wb_ok ugm-wb-u3 ugm-wb-repl2 && pass "WAYBACK: the replacement by username joined the person again" || { fail "WAYBACK: the replacement did not join"; cr_json ugm-wb-repl2 | jq -c .status; }
+wb_snap() { # wb_snap PHASE: one MEASURED line per object, never a verdict
+  local c
+  for c in ugm-pre ugm-wb-name ugm-wb-repl2 ugm-wb-id; do
+    echo "WAYBACK-MEASURE $1 $c: $(cr_json $c 2>&1 | jq -c '{accountId: (.spec.accountId // null), username: (.spec.username // null), ready: ([.status.conditions[]? | select(.type == "Ready")][0].status // "none"), member: .status.member, userId: .status.userId, reason: .status.reason}' 2>&1)"
+  done
+  echo "WAYBACK-MEASURE $1 held: u1=$(held ugm-wb-u1) u2=$(held ugm-wb-u2) u3=$(held ugm-wb-u3) pre=$(held ugm-pre-user)"
+}
+wb_by_name_ok() { # the by-name objects: Ready, member, the person in the group
+  wb_ok ugm-wb-u1 ugm-wb-name && wb_ok ugm-wb-u3 ugm-wb-repl2 && in_group ugm-pre-user /ugm-pre-team && [ "$(cr_json ugm-pre | jq -r '.status.member')" = true ] && ready $KM ugm-pre
+}
+step "w1. BACK: helm upgrade to the published chart $PUBLISHED (without --reuse-values)"
+wb_snap before-back
+kog_install upgrade ./keycloak-config-kog-$PUBLISHED.tgz > $WK/k3.log 2>&1 && pass "WAYBACK: helm upgrade back to $PUBLISHED" || { fail "WAYBACK: helm upgrade back"; tail -20 $WK/k3.log; }
+waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "WAYBACK: every RestDefinition Ready on $PUBLISHED" || { fail "WAYBACK: a RestDefinition is not Ready on $PUBLISHED"; kc -n $NS get restdefinitions; }
+sleep 20
+kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -E -- '-usergroupmembership-controller$' | head -1) --timeout=300s >/dev/null && pass "WAYBACK: the membership controller rolled out on $PUBLISHED" || fail "WAYBACK: the controller did not roll out"
+for phase in "right after going back" "after a minute" "after three minutes"; do
+  case "$phase" in "after a minute") sleep 60;; "after three minutes") sleep 120;; esac
+  wb_snap "back/$phase"
+  until_cmd 36 5 wb_by_name_ok && pass "WAYBACK: the memberships by name are Ready and members, the people in their groups, on $PUBLISHED $phase" || fail "WAYBACK: a membership by name is not healthy on $PUBLISHED $phase"
+  wb_in ugm-wb-u2 && pass "WAYBACK: the person of the accountId object is still in the group $phase (nobody left by going back)" || fail "WAYBACK: the person of the accountId object LEFT the group $phase"
+done
+echo "WAYBACK-MEASURE the accountId object on $PUBLISHED: spec=$(cr_json ugm-wb-id | jq -c .spec) status=$(cr_json ugm-wb-id | jq -c .status)"
+step "w2. FORWARD again to this checkout"
+kog_install upgrade ./keycloak-config-kog-$KOGV.tgz > $WK/k4.log 2>&1 && pass "WAYBACK: helm upgrade forward to $KOGV" || { fail "WAYBACK: helm upgrade forward"; tail -20 $WK/k4.log; }
+waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "WAYBACK: every RestDefinition Ready again" || fail "WAYBACK: a RestDefinition is not Ready after going forward"
+sleep 20
+kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -E -- '-usergroupmembership-controller$' | head -1) --timeout=300s >/dev/null && pass "WAYBACK: the membership controller rolled out again" || fail "WAYBACK: the controller did not roll out again"
+for phase in "right after going forward" "after a minute"; do
+  [ "$phase" = "after a minute" ] && sleep 60
+  wb_snap "forward/$phase"
+  until_cmd 36 5 wb_by_name_ok && pass "WAYBACK: the memberships by name are Ready and members again $phase" || fail "WAYBACK: a membership by name is not healthy $phase"
+done
+wb_in ugm-wb-u2 && pass "WAYBACK: the person of the accountId object is still in the group after going forward" || fail "WAYBACK: the person of the accountId object left the group"
+if [ -n "$(cr_json ugm-wb-id | jq -r '.spec.accountId // empty')" ]; then
+  until_cmd 36 5 wb_ok ugm-wb-u2 ugm-wb-id && pass "WAYBACK: the accountId object kept its field through both directions and is Ready and a member" || { fail "WAYBACK: the accountId object kept its field but is not healthy"; cr_json ugm-wb-id | jq -c .status; }
+else
+  echo "WAYBACK-MEASURE the accountId object LOST spec.accountId on the way back (spec now: $(cr_json ugm-wb-id | jq -c .spec)): such an object has to be replaced, as documented"
+fi
+kc -n $NS delete $KM ugm-wb-name ugm-wb-repl2 ugm-wb-id --ignore-not-found --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-wb-name && until_cmd 60 5 cr_gone ugm-wb-repl2 && until_cmd 60 5 cr_gone ugm-wb-id && pass "WAYBACK: the objects are deleted (finalizers released)" || { fail "WAYBACK: an object is stuck"; kc -n $NS get $KM -o name; }
+kc -n $NS delete $KU ugm-wb-u1 ugm-wb-u2 ugm-wb-u3 --ignore-not-found --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-wb-team --ignore-not-found --wait=false >/dev/null 2>&1
+fi
 
 step "cleanup"
 kc -n $NS delete $KM ugm-in-a ugm-late ugm-pre --ignore-not-found --wait=false >/dev/null 2>&1
