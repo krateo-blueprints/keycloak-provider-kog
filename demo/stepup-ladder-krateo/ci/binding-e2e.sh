@@ -118,7 +118,7 @@ KB=(kubectl -n e2e-tenant-b)
 XB="keycloakclientflowbinding.$G/xns-e2e-binding"
 xwhy() { "${KT[@]}" get "$XB" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null; }
 # One line of the binding's state, so that the time line of a wait can be read from the log (when it was bound, when it was named).
-xdiag() { echo "    XNS-DIAG $(date -u +%H:%M:%SZ) $1 bound=$(xbound) ready=$(xready) why=$(xwhy | cut -c1-200)"; }
+xdiag() { echo "    XNS-DIAG $(date -u +%H:%M:%SZ)${XNS_T0:+ T0+$(elapsed "$XNS_T0")s} $1 bound=$(xbound) ready=$(xready) why=$(xwhy | cut -c1-200)"; }
 # What the binding's observe lists, read the same way (every KeycloakClient of the cluster and whether it declares an override), and what
 # snowplow says about its cache; printed when a required wait gives up.
 xdump() {
@@ -223,22 +223,22 @@ done
 res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
 
 }
-# Deletes a rival KeycloakClient: wait up to 120 s; if that gives up, remove the finalizers by hand and wait up to 60 s more. Every step is timed and
-# what the object looked like is printed, so that a slow delete, or the by-hand branch, shows in the log (it used to be silent).
+# The rival KeycloakClients of these scenarios name a Configuration that does not exist, ON PURPOSE (so that the controller never touches
+# Keycloak with them). rest-dynamic-controller does not release an object whose Configuration is missing: on delete it cannot load the
+# client info and holds the finalizer and retries, so a plain delete never finishes (CannotDeleteExternalResource in the events). That is the
+# controller's design, not something to wait for: the finalizers are removed FIRST, then the object is deleted, and that it is gone within
+# 60 s is a check of its own. XNS_T0 is the moment it was gone: the binding is measured from there (xdiag prints T0+N s).
+XNS_T0=
 xobj() { "${KT[@]}" get keycloakclient.$G/"$1" -o jsonpath='deletionTimestamp={.metadata.deletionTimestamp} finalizers={.metadata.finalizers} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.conditions[?(@.type=="Ready")].reason} message={.status.conditions[?(@.type=="Ready")].message}' 2>&1 | cut -c1-400; }
 xdelrival() { # xdelrival NAME
-  local t0 rc t1; t0=$(date +%s)
+  local t0 rc; t0=$(date +%s)
   echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: before: $(xobj "$1")"
-  "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1; rc=$?
-  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: first delete rc=$rc after $(elapsed "$t0") s; object now: $(xobj "$1")"
-  if [ "$rc" != 0 ]; then
-    t1=$(date +%s)
-    echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: BY-HAND BRANCH taken (the delete did not finish in 120 s); removing the finalizers"
-    "${KT[@]}" patch keycloakclient.$G "$1" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; echo "    XNS-DIAG patch rc=$?"
-    "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; rc=$?
-    echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: second delete rc=$rc after $(elapsed "$t1") s; object now: $(xobj "$1")"
-  fi
-  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: finished after $(elapsed "$t0") s in all; the cluster still holds: $(kubectl get keycloakclient.$G -A -o name 2>&1 | tr '\n' ' ')"
+  "${KT[@]}" patch keycloakclient.$G "$1" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
+  "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] && [ -z "$("${KT[@]}" get keycloakclient.$G/"$1" -o name 2>/dev/null)" ]
+  res 8 $? "the rival $1 is gone within 60 s once its finalizers are removed (the controller cannot release it: its Configuration is missing on purpose); took $(elapsed "$t0") s"
+  XNS_T0=$(date +%s)
+  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) T0: $1 is gone; the cluster holds: $(kubectl get keycloakclient.$G -A -o name 2>&1 | tr '\n' ' ')"
 }
 xns_late_new() {
 # A rival created after the binding was bound .
