@@ -23,6 +23,12 @@ Curated history; release notes live in GitHub Releases.
 
 **Not proven by the offline tests.** That snowplow accepts the `if` expression in `path` and the `.spec` in it, and that an id holding `/` is refused rather than split: those are the CI legs of `user-group-membership`.
 
+## Unreleased — KeycloakAuthenticationExecution: `spec.waitFor`, a sub-flow is switched on only when it is complete
+
+A sub-flow added to a flow that is in use was switched on as soon as it existed, before its own steps were all there; a sign-in in those seconds could be
+refused. `spec.waitFor` (`executions`, `configured`) keeps it `DISABLED` until its steps are there. Optional and only for sub-flows; without it nothing changes.
+New status fields on sub-flows, `steps` and `stepsConfigured`: the two numbers as they are now.
+
 ## Unreleased — KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
 
 **Why.** The execution kind adopts the steps of a realm's built-in flows (for example `reset-credential-email` of "reset credentials") and sets an
