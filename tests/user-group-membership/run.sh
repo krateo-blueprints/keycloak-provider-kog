@@ -213,12 +213,12 @@ YAML
 hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n krateo-system --wait > $WK/o1.log 2>&1 && pass "oasgen-provider-crds" || { fail "oasgen crds"; tail $WK/o1.log; exit 1; }
 hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n krateo-system -f $WK/oasgen-values.yaml --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
 
+if [ "$MODE" = upgrade ]; then KOGTGZ=./keycloak-config-kog-$PUBLISHED.tgz; KOGLABEL=$PUBLISHED; else KOGTGZ=./keycloak-config-kog-$KOGV.tgz; KOGLABEL=$KOGV; fi
 step "keycloak-config-kog $KOGLABEL, MODE=$MODE (the user, group and usergroupmembership kinds only)"
 only_kinds() { hm show values "$1" | python3 -c "
 import sys, yaml
 v = yaml.safe_load(sys.stdin)
 print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k not in ('user', 'group', 'usergroupmembership')))"; }
-if [ "$MODE" = upgrade ]; then KOGTGZ=./keycloak-config-kog-$PUBLISHED.tgz; KOGLABEL=$PUBLISHED; else KOGTGZ=./keycloak-config-kog-$KOGV.tgz; KOGLABEL=$KOGV; fi
 kog_install() { # kog_install install|upgrade TGZ
   hm "$1" keycloak-config-kog "$2" -n $NS $(only_kinds "$2") \
     --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system
