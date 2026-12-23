@@ -157,19 +157,18 @@ HTTP 500 to event queries by them.)
 
 ### Rotating SMTP credentials
 
-A change to the Secret's content alone does **not** reach Keycloak. A secretRef-resolved value is
-assembled into the request body and never becomes part of the CR, so drift detection never compares
-it (whether or not Keycloak masks it): the controller sends the current Secret value only when some
-other spec change triggers an update. Measured: the old password stayed in Keycloak after two
-resyncs, and the next spec change pushed the new one in a single PUT.
+Since oasgen-provider 0.65.0 (krateo-platformops/oasgen-provider#598) the controller notices when a Secret
+the update refers to was written, by its `resourceVersion`, and sends the realm again at its next
+resync (about 3 minutes); any write counts, also one that leaves the content as it was. The first resync
+of a CR only records the current state (`status.resolvedResolversDigest`). This is read from the
+controller's code; it is not measured with a realm's SMTP Secret. Before 0.65.0 a change to the Secret's
+content alone did not reach Keycloak until some other spec change (measured then).
 
-Rotate by creating a **new** Secret and pointing `smtpCredentialsRef.name` at it, then delete the old
-Secret. The spec change bumps the CR's generation, and the controller re-sends with the new Secret's
-values: measured between 2 seconds and about a minute after the change. Verify with a test email.
-Never edit the referenced Secret in place: that change is invisible to the controller. This works on
-every released rest-dynamic-controller version and holds for every other `*SecretRef` in this chart
-(IdP and client secrets). Re-applying on a Secret content change is tracked upstream as
-krateo-platformops/oasgen-provider#598.
+The measured way, on every version: create a **new** Secret and point `smtpCredentialsRef.name` at it, then delete the old
+Secret; the way back is the old name. The spec change bumps the CR's generation, and the controller re-sends with the new Secret's
+values: measured between 2 seconds and about a minute after the change. Verify with a test
+email: the CR's Ready says nothing about it, because Keycloak does not try the credentials when they are
+stored. The same holds for every other `*SecretRef` in this chart (IdP and client secrets).
 
 ### Token authentication (XOAUTH2), e.g. Microsoft 365
 
