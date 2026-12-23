@@ -1825,7 +1825,7 @@ check("realm answer: a realm without the binding's field (Keycloak shortens the 
       raises(ROF, rx(rlm={"realm": "r1"})) and raises(RAF, rx(rlm={"realm": "r1"})) and raises(RDF, rx(rlm={"realm": "r1"}, verify=HOLD)) and jq(RB_, rx(rlm={"realm": "r1"})) == [])
 # holder gone / holder unreadable
 check("takeover: nothing is taken while the holder is alive (GET by name: same uid)",
-      jq(HO, rx(**OTHER)) == [{"ns": "kogns", "n": "a"}] and jq(TO, rx(**OTHER, holderobj=HOBJ)) == [])
+      jq(HO, rx(**OTHER)) == [{"ns": "kogns", "n": "a", "u": "u1", "rv": "5"}] and jq(TO, rx(**OTHER, holderobj=HOBJ)) == [])
 check("takeover: a holder that is 404 is gone -> the claim is taken over with a PUT carrying its resourceVersion",
       jq(TO, rx(**OTHER, holderError=[{"code": 404}]))[0]["body"]["spec"]["holderIdentity"] == "u1"
       and jq(TO, rx(**OTHER, holderError=[{"code": 404}]))[0]["body"]["metadata"]["resourceVersion"] == "5")
@@ -1882,7 +1882,7 @@ def rbk(**kw):
 BUILTIN = [{"realm": "r1", "body": {"browserFlow": "browser"}}]
 check("delete: the holder alone, the realm holds the flow -> the built-in flow, then the claim is deleted with uid and resourceVersion preconditions",
       rbk(cur=HOLD) == BUILTIN
-      and jq(CDEL, rx(cur=HOLD)) == [{"path": LP.split("?")[0], "body": {"preconditions": {"uid": "L1", "resourceVersion": "5"}}}]
+      and jq(CDEL, rx(cur=HOLD)) == [{"lease": LP.split("?")[0].rsplit("/", 1)[1], "body": {"preconditions": {"uid": "L1", "resourceVersion": "5"}}}]
       and RD_["claimdel"]["verb"] == "DELETE" and jq(HAND, rx(cur=HOLD)) == [])
 check("delete: remembers what was bound: the spec was edited to another alias, the realm still holds `bound` -> the built-in flow",
       rbk(cur={"browserFlow": "my-flow-2"}, claimget=lease("u1", bound="my-flow-2")) == BUILTIN)
