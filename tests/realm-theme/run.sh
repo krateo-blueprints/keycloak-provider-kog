@@ -45,7 +45,7 @@ jv() { # a value as JSON, typed like the field
 cmpv() { if [ "$T" = set ]; then printf '%s' "$1" | tr ',' '\n' | sort | paste -sd, -; else printf '%s' "$1"; fi; }   # the form rfield prints: a set sorted, comma-joined
 revv() { printf '%s' "$1" | tr ',' '\n' | sed '1!G;h;$!d' | paste -sd, -; }   # the same members in the reverse order
 if [ "$T" = set ]; then
-  [ "$(printf '%s' "$B" | tr ',' '\n' | wc -l)" -ge 2 ] || { echo "for a set, THEME_B needs two members or more, or its reverse order is the same list" >&2; exit 2; }
+  [ "$(printf '%s' "$B" | tr ',' '\n' | grep -c .)" -ge 2 ] || { echo "for a set, THEME_B needs two members or more, or its reverse order is the same list" >&2; exit 2; }
   [ "$B" != "$(revv "$B")" ] || { echo "THEME_B reads the same reversed" >&2; exit 2; }
 fi
 AC=$(cmpv "$A"); BC=$(cmpv "$B"); UC=$(cmpv "$U")   # the forms Keycloak's value is compared with
