@@ -17,6 +17,7 @@ permissions:
   contents: read
 
 env:
+  # the one line to change for the next candidate
   SNOWPLOW_SHA: 1634c1ed47aead1051fd6a89fdad1948f520f2de
 
 jobs:
@@ -29,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: krateo-platformops/snowplow
-          ref: 1634c1ed47aead1051fd6a89fdad1948f520f2de
+          ref: ${{ env.SNOWPLOW_SHA }}
           path: snowplow
       - name: Build from the exact commit
         id: b
@@ -121,9 +122,9 @@ jobs:
           SKIP_L: ${{ matrix.skip_l }}
           ONLY_L: ${{ matrix.only_l }}
           SNOWPLOW_IMAGE_TAR: ${{ matrix.variant == 'candidate' && format('{0}/img/snowplow-candidate.tar', runner.temp) || '' }}
-          SNOWPLOW_IMAGE_NAME: snowplow-candidate:1634c1ed47ae
+          SNOWPLOW_IMAGE_NAME: snowplow-candidate:${{ substr(env.SNOWPLOW_SHA, 0, 12) }}
           SNOWPLOW_IMAGE_ID: ${{ matrix.variant == 'candidate' && needs.build.outputs.image_id || '' }}
-          SNOWPLOW_COMMIT: ${{ matrix.variant == 'candidate' && '1634c1ed47aead1051fd6a89fdad1948f520f2de' || '' }}
+          SNOWPLOW_COMMIT: ${{ matrix.variant == 'candidate' && env.SNOWPLOW_SHA || '' }}
           OUT: ${{ runner.temp }}/out
         run: ${{ matrix.script }} 2>&1 | tee "$RUNNER_TEMP/suite.log"; exit "${PIPESTATUS[0]}"
 
