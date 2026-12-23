@@ -52,6 +52,12 @@ The config PUT used `/admin/realms/{realm}/authenticator-config/{id}`, a path Ke
 differs (never applied before) is now updated once. oasgen-provider regenerates the CRD for the new status field; the delegation-wiring tests
 (`tests/delegation/run.py`) cover the composed status and the predicate, and `tests/execution-config/run.sh` proves it on a real Keycloak (workflow
 `execution-config`): adopt, a value-only change, repair of a change behind the controller's back, no flapping, requirement, orphan deletion, and a step with a secret setting (the registration form's reCAPTCHA step): no secret value in `.status`, no flapping, a compared change applied.
+
+## 0.28.1 — a version to go back to from 0.31.0
+
+oasgen-provider lets the status fields of a RestDefinition only be appended. 0.31.0 has four new ones on KeycloakAuthenticationExecution (`configValues`, `configNotCompared`,
+`steps`, `stepsConfigured`), so 0.28.0 is refused after it. 0.28.1 is 0.28.0 with these four declared and not filled: from 0.31.0 go back to 0.28.1, not to 0.28.0.
+
 ## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
 
 **Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist
