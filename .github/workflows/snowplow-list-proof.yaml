@@ -56,6 +56,8 @@ jobs:
   control:
     name: control (snowplow recipe 800) ${{ matrix.variant }}
     needs: [build]
+    # Run once already (10 of 10 on each side); switched off for the trials of the flow-binding case.
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
