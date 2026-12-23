@@ -15,6 +15,7 @@ Curated history; release notes live in GitHub Releases.
 
 A sub-flow added to a flow that is in use was switched on as soon as it existed, before its own steps were all there; a sign-in in those seconds could be
 refused. `spec.waitFor` (`executions`, `configured`) keeps it `DISABLED` until its steps are there. Optional and only for sub-flows; without it nothing changes.
+New status fields on sub-flows, `steps` and `stepsConfigured`: the two numbers as they are now.
 
 ## Unreleased — KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
 

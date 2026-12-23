@@ -115,6 +115,15 @@ spec:
             configured: (($m[0].authenticationConfig // null) != null),
             configValues: (if ($secret | index("*")) != null then {} else ($live | with_entries(.key as $k | select(($secret | index($k)) == null))) end),
             configNotCompared: $secret}
+        # a sub-flow also reports how many steps it holds (the numbers spec.waitFor compares): the entries after it with a deeper level
+        + (if $sub then
+             ((.executions // []) as $l
+              | ([range(0; $l | length) | select($l[.].id == $m[0].id)][0]) as $i
+              | ($l[($i + 1):]) as $rest
+              | ([range(0; $rest | length) | select(($rest[.].level // 0) == 0)][0]) as $end
+              | [$rest[0:($end // ($rest | length))][] | select((.requirement // "") != "DISABLED")] as $in
+              | {steps: ($in | length), stepsConfigured: ([$in[] | select((.authenticationConfig // "") != "")] | length)})
+           else {} end)
       end
     | . + $ids
 ---
@@ -336,7 +345,8 @@ spec:
       payload: '${ {id: .configId, alias: .alias, config: .config} }'
       continueOnError: true
       errorKey: configUpdateError
-  # Raising puts the progress in the CR's conditions, with the controller's normal retry backoff.
+  # Raising keeps the CR unready with the controller's normal retry backoff. snowplow may withhold the text of the message, so the
+  # progress is in the status (steps, stepsConfigured, written by the observe).
   filter: |-
 {{ include "keycloak-config-kog.executionGate" . | indent 4 }}
     state as $s

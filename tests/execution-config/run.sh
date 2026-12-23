@@ -395,8 +395,9 @@ FLOWALIAS=$WF mkexec ex-wait <<'YAML' | sed '/annotations:/,/deletion-policy/d' 
     configured: 1
 YAML
 poll 60 wreq_is DISABLED && pass "h: the sub-flow exists and is DISABLED" || fail "h: the sub-flow is $(wreq wait-block)"
-wmsg() { kc -n $NS get $KD ex-wait -o json | jq -e --arg m "$1" '[.status.conditions[]? | .message // ""] | any(contains($m))'; }
-poll 24 wmsg "0 of 2 steps, 0 of 1 configured" && pass "h: the conditions say how far it is" || fail "h: conditions: $(kc -n $NS get $KD ex-wait -o json | jq -c '[.status.conditions[]? | {type, status, message}]')"
+wsteps() { kc -n $NS get $KD ex-wait -o json | jq -e --argjson n "$1" --argjson c "$2" '.status.steps == $n and .status.stepsConfigured == $c'; }
+wstate() { kc -n $NS get $KD ex-wait -o json | jq -c '{steps: .status.steps, stepsConfigured: .status.stepsConfigured, conditions: [.status.conditions[]? | {type, status, message}]}'; }
+poll 24 wsteps 0 0 && pass "h: the status says how far it is (0 steps, 0 configured)" || fail "h: status: $(wstate)"
 FLOWALIAS=wait-block mkexec ex-wait-cond <<'YAML' | sed '/annotations:/,/deletion-policy/d' | kc apply -f - >/dev/null
   provider: conditional-user-attribute
   requirement: REQUIRED
@@ -406,7 +407,7 @@ FLOWALIAS=wait-block mkexec ex-wait-cond <<'YAML' | sed '/annotations:/,/deletio
     attribute_name: "x"
     attribute_expected_value: "y"
 YAML
-poll 60 wmsg "1 of 2 steps, 1 of 1 configured" && pass "h: with one of two steps it still waits and says so" || fail "h: conditions: $(kc -n $NS get $KD ex-wait -o json | jq -c '[.status.conditions[]? | {type, status, message}]')"
+poll 60 wsteps 1 1 && pass "h: with one of two steps it still waits and the status says so" || fail "h: status: $(wstate)"
 wreq_is DISABLED && ! ready_ex ex-wait && pass "h: it is still DISABLED and not Ready" || fail "h: the sub-flow is $(wreq wait-block)"
 T0=$(date +%s)
 FLOWALIAS=wait-block mkexec ex-wait-otp <<'YAML' | sed '/annotations:/,/deletion-policy/d' | kc apply -f - >/dev/null

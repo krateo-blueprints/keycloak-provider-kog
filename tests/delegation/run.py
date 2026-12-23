@@ -437,6 +437,21 @@ put, msg = gate(tree(req="CONDITIONAL"), requirement="DISABLED")
 check("waitFor: switching it off never waits", put == ["DISABLED"] and msg is None, (put, msg))
 put, msg = gate(tree(), waitFor=None)
 check("without waitFor the requirement is written at once, as before", put == ["CONDITIONAL"] and msg is None, (put, msg))
+
+
+def counts(listing, spec=WSUB):
+    s = observe({k: v for k, v in spec.items() if k != "waitFor"}, listing)
+    return s.get("steps"), s.get("stepsConfigured")
+
+
+check("status of a sub-flow: an empty one holds 0 steps", counts(tree()) == (0, 0), counts(tree()))
+check("status of a sub-flow: steps at any depth, not those of a sibling, not a DISABLED one",
+      counts(tree(inner=[COND, NEST, FORM, dict(COND, id="i4", requirement="DISABLED")], after=[OTHER, DEEP])) == (3, 1),
+      counts(tree(inner=[COND, NEST, FORM, dict(COND, id="i4", requirement="DISABLED")], after=[OTHER, DEEP])))
+s = observe({"realm": "krateo", "flowAlias": "parent", "provider": "auth-cookie"}, tree())
+check("status of a step that is not a sub-flow has no step count", s.get("found") is True and "steps" not in s and "stepsConfigured" not in s, s)
+s = observe(WSUB, [])
+check("an absent sub-flow has no step count", s.get("found") is False and "steps" not in s, s)
 x = dict(extras({"realm": "krateo", "flowAlias": "parent", "provider": "auth-cookie", "requirement": "REQUIRED", "waitFor": {"executions": 9}}, include_spec=True), list=tree())
 check("waitFor on a step that is not a sub-flow is ignored", [i["body"]["requirement"] for i in jq(REQ_IT, x)] == ["REQUIRED"])
 
