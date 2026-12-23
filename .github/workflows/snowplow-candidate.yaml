@@ -37,13 +37,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C snowplow rev-parse HEAD)" = "$SNOWPLOW_SHA" || { echo "checked out $(git -C snowplow rev-parse HEAD), not $SNOWPLOW_SHA"; exit 1; }
-          docker build --build-arg COMMIT_HASH="$SNOWPLOW_SHA" -t snowplow-candidate:${SNOWPLOW_SHA:0:12} snowplow/go/snowplow
+          docker build --build-arg COMMIT_HASH="$SNOWPLOW_SHA" -t snowplow-candidate:${SNOWPLOW_SHA} snowplow/go/snowplow
           # the commit the binary was built with, read from the binary itself
-          docker create --name sp-read snowplow-candidate:${SNOWPLOW_SHA:0:12} >/dev/null
+          docker create --name sp-read snowplow-candidate:${SNOWPLOW_SHA} >/dev/null
           docker cp sp-read:/bin/server ./server-bin && docker rm sp-read >/dev/null
           go version -m ./server-bin | grep -F "main.build=$SNOWPLOW_SHA" >/dev/null && echo "the binary carries main.build=$SNOWPLOW_SHA" || { echo "the binary does not carry the commit"; go version -m ./server-bin | grep -i 'ldflags\|build' | head; exit 1; }
-          echo "image_id=$(docker image inspect --format '{{.Id}}' snowplow-candidate:${SNOWPLOW_SHA:0:12})" >> "$GITHUB_OUTPUT"
-          docker save snowplow-candidate:${SNOWPLOW_SHA:0:12} -o snowplow-candidate.tar
+          echo "image_id=$(docker image inspect --format '{{.Id}}' snowplow-candidate:${SNOWPLOW_SHA})" >> "$GITHUB_OUTPUT"
+          docker save snowplow-candidate:${SNOWPLOW_SHA} -o snowplow-candidate.tar
           ls -l snowplow-candidate.tar
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -122,7 +122,7 @@ jobs:
           SKIP_L: ${{ matrix.skip_l }}
           ONLY_L: ${{ matrix.only_l }}
           SNOWPLOW_IMAGE_TAR: ${{ matrix.variant == 'candidate' && format('{0}/img/snowplow-candidate.tar', runner.temp) || '' }}
-          SNOWPLOW_IMAGE_NAME: snowplow-candidate:${{ substr(env.SNOWPLOW_SHA, 0, 12) }}
+          SNOWPLOW_IMAGE_NAME: snowplow-candidate:${{ env.SNOWPLOW_SHA }}
           SNOWPLOW_IMAGE_ID: ${{ matrix.variant == 'candidate' && needs.build.outputs.image_id || '' }}
           SNOWPLOW_COMMIT: ${{ matrix.variant == 'candidate' && env.SNOWPLOW_SHA || '' }}
           OUT: ${{ runner.temp }}/out
