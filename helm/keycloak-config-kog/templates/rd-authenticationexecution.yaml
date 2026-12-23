@@ -38,6 +38,8 @@ spec:
       - configured
       - configValues
       - configNotCompared
+      - steps
+      - stepsConfigured
     # The get verb's {executionId} path param is server-generated - resolved from
     # status.id via requestFieldMapping, never part of the spec.
     excludedSpecFields:

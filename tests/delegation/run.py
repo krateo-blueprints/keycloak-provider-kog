@@ -386,9 +386,74 @@ if pdel:
 # requirement PUT stage: matched entry echoed back with desired requirement
 d = extras(dict(COOKIE, requirement="REQUIRED"), include_spec=True)
 d["list"] = LISTING
-req_body = jq(unwrap(UPDATE_STAGES["requirement"]["payload"]), d)
+REQ_IT = UPDATE_STAGES["requirement"]["dependsOn"]["iterator"]
+items = jq(REQ_IT, d)
+req_body = jq(unwrap(UPDATE_STAGES["requirement"]["payload"]), items[0])
 check("requirement stage PUTs the matched entry with spec.requirement",
-      req_body.get("id") == "exec-cookie" and req_body.get("requirement") == "REQUIRED", req_body)
+      len(items) == 1 and req_body.get("id") == "exec-cookie" and req_body.get("requirement") == "REQUIRED", items)
+check("requirement stage: the matched entry is absent -> no PUT", jq(REQ_IT, dict(d, list=[])) == [])
+
+# spec.waitFor on a sub-flow: it stays DISABLED until its own steps are complete
+UPDATE_FILTER = ras["update"]["spec"]["filter"]
+WSUB = {"realm": "krateo", "flowAlias": "parent", "subFlow": True, "alias": "block", "requirement": "CONDITIONAL",
+        "waitFor": {"executions": 3, "configured": 1}}
+
+
+def tree(req="DISABLED", inner=(), after=()):
+    """a flow with a step before the sub-flow `block`, its inner steps, and what follows it"""
+    return ([{"id": "before", "providerId": "auth-cookie", "level": 0, "requirement": "ALTERNATIVE", "authenticationConfig": "c0"},
+             {"id": "block", "authenticationFlow": True, "displayName": "block", "level": 0, "requirement": req}]
+            + list(inner) + list(after))
+
+
+def gate(listing, **spec):
+    """(what is PUT, the message raised or None)"""
+    x = dict(extras(dict(WSUB, **spec), include_spec=True), list=listing)
+    put = jq(REQ_IT, x)
+    p = sh(["jq", "-c", UPDATE_FILTER], input=json.dumps(x))
+    return [i["body"].get("requirement") for i in put], (p.stderr.strip() if p.returncode else None)
+
+
+COND = {"id": "i1", "providerId": "conditional-user-attribute", "level": 1, "requirement": "REQUIRED", "authenticationConfig": "c1"}
+NEST = {"id": "i2", "authenticationFlow": True, "displayName": "have", "level": 1, "requirement": "CONDITIONAL"}
+FORM = {"id": "i3", "providerId": "auth-otp-form", "level": 2, "requirement": "ALTERNATIVE"}
+OTHER = {"id": "o1", "authenticationFlow": True, "displayName": "other", "level": 0, "requirement": "REQUIRED"}
+DEEP = {"id": "o2", "providerId": "auth-otp-form", "level": 1, "requirement": "REQUIRED", "authenticationConfig": "c9"}
+
+put, msg = gate(tree())
+check("waitFor: an empty sub-flow is not switched on, and the message says how far it is",
+      put == [] and msg and "sub-flow block stays DISABLED" in msg and "0 of 3 steps, 0 of 1 configured" in msg, (put, msg))
+put, msg = gate(tree(inner=[COND, NEST, dict(FORM, requirement="DISABLED")]))
+check("waitFor: a step that is still DISABLED does not count", put == [] and msg and "2 of 3 steps, 1 of 1 configured" in msg, (put, msg))
+put, msg = gate(tree(inner=[{k: v for k, v in COND.items() if k != "authenticationConfig"}, NEST, FORM]))
+check("waitFor: all steps on but the config missing -> still waiting", put == [] and msg and "3 of 3 steps, 0 of 1 configured" in msg, (put, msg))
+put, msg = gate(tree(inner=[COND], after=[OTHER, DEEP, DEEP]))
+check("waitFor: the steps of a sibling sub-flow do not count", put == [] and msg and "1 of 3 steps, 1 of 1 configured" in msg, (put, msg))
+put, msg = gate(tree(inner=[COND, NEST, FORM], after=[OTHER, DEEP]))
+check("waitFor: complete (steps at any depth) -> switched on, nothing raised", put == ["CONDITIONAL"] and msg is None, (put, msg))
+put, msg = gate(tree(req="CONDITIONAL", inner=[COND]), requirement="REQUIRED")
+check("waitFor: a sub-flow that is already on is never held back", put == ["REQUIRED"] and msg is None, (put, msg))
+put, msg = gate(tree(req="CONDITIONAL"), requirement="DISABLED")
+check("waitFor: switching it off never waits", put == ["DISABLED"] and msg is None, (put, msg))
+put, msg = gate(tree(), waitFor=None)
+check("without waitFor the requirement is written at once, as before", put == ["CONDITIONAL"] and msg is None, (put, msg))
+
+
+def counts(listing, spec=WSUB):
+    s = observe({k: v for k, v in spec.items() if k != "waitFor"}, listing)
+    return s.get("steps"), s.get("stepsConfigured")
+
+
+check("status of a sub-flow: an empty one holds 0 steps", counts(tree()) == (0, 0), counts(tree()))
+check("status of a sub-flow: steps at any depth, not those of a sibling, not a DISABLED one",
+      counts(tree(inner=[COND, NEST, FORM, dict(COND, id="i4", requirement="DISABLED")], after=[OTHER, DEEP])) == (3, 1),
+      counts(tree(inner=[COND, NEST, FORM, dict(COND, id="i4", requirement="DISABLED")], after=[OTHER, DEEP])))
+s = observe({"realm": "krateo", "flowAlias": "parent", "provider": "auth-cookie"}, tree())
+check("status of a step that is not a sub-flow has no step count", s.get("found") is True and "steps" not in s and "stepsConfigured" not in s, s)
+s = observe(WSUB, [])
+check("an absent sub-flow has no step count", s.get("found") is False and "steps" not in s, s)
+x = dict(extras({"realm": "krateo", "flowAlias": "parent", "provider": "auth-cookie", "requirement": "REQUIRED", "waitFor": {"executions": 9}}, include_spec=True), list=tree())
+check("waitFor on a step that is not a sub-flow is ignored", [i["body"]["requirement"] for i in jq(REQ_IT, x)] == ["REQUIRED"])
 
 # config presence gating: create-config only when none attached
 cfg_items = iterate(UPDATE_STAGES["configcreate"], LOA2COND, LOA2_LISTING)
