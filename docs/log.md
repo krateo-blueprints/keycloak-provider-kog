@@ -11,6 +11,18 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — KeycloakUserGroupMembership.accountId: memberships can be bound to an account id
+
+**Why.** A membership found its person by username, and a username can change (a rename) or later belong to somebody else. `expectedUserId` (0.29.0) refuses another account under the name, but a renamed account is then reported as "user id mismatch" and has to be recreated. An account id never changes.
+
+**What.** `spec.accountId` (optional, 1 to 255 characters, immutable) instead of `username`. The CRD requires exactly one of the two (CEL; `username` is no longer in `required`), allows `expectedUserId` only with `username`, and refuses adding or removing any of the three on an existing object. The user stage of the observe, apply and delete RESTActions asks `GET /admin/realms/{realm}/users/{id}` (the id as one escaped path segment) when `spec.accountId` is set, and the exact username search otherwise: the path is one define (`keycloak-config-kog.membershipUserPath`) and the choice of the account stays in the one define that every stage uses (`keycloak-config-kog.membershipUser`). `404` is "user not found in realm <realm>: account id <id>" (waits, no failure); any other failure raises as before; so does an answer that is not an object with exactly the asked id (the observe and delete filters raise, every iterator acts on nothing). `status.userId` is the id found and `status.username` the name the account has now.
+
+**Decisions.** The `identifiers` of the RestDefinition are unchanged (`realm`, `username`, `group`): they are immutable in oasgen-provider, and every RESTAction already receives the whole spec, so the fields are read from `.spec`. An identifier missing from the spec is read from the status by rest-dynamic-controller, which for an `accountId` object is the name the account had at the last observe; the define reads only `spec.accountId`, so that name never decides anything. An object without `accountId` is unchanged: same requests, same status, same messages (asserted offline, and compared with the previous chart over 3000 evaluations of every path, iterator and filter).
+
+**Upgrade.** The CRD is regenerated: `username` stops being required and `accountId` is added. An object made before stays valid, with its username, and keeps its membership (`user-group-membership` runs an upgrade leg from the published chart).
+
+**Not proven by the offline tests.** That snowplow accepts the `if` expression in `path` and the `.spec` in it, and that an id holding `/` is refused rather than split: those are the CI legs of `user-group-membership`.
+
 ## Unreleased — KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
 
 **Why.** The execution kind adopts the steps of a realm's built-in flows (for example `reset-credential-email` of "reset credentials") and sets an

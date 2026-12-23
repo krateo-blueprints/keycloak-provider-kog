@@ -91,7 +91,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakAuthenticationExecution` | delegated — see below | `(realm, flowAlias, provider \| alias)` |
 | `KeycloakServiceAccountRoleMapping` | delegated — see below (0.8.0) | `(realm, clientId, roleClientId)` |
 | `KeycloakUserRealmRoleMapping` | delegated — see below | `(realm, username)` |
-| `KeycloakUserGroupMembership` | delegated — see below (0.23.0) | `(realm, username, group)` |
+| `KeycloakUserGroupMembership` | delegated — see below (0.23.0) | `(realm, username or accountId, group)` |
 | `KeycloakSubGroup` | delegated — see below | `(realm, parent path, name)` |
 
 `KeycloakClientFlowBinding` has a **second-writer guard**: if a `KeycloakClient` in any namespace declares
@@ -296,7 +296,7 @@ spec:
   group: /platform
 ```
 
-- **Identifiers:** `realm`, `username`, `group`. The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
+- **Identifiers:** `realm`, `username`, `group` (`accountId` can stand in for `username`, see below). The username is matched exactly and case-insensitively (Keycloak stores it in lower case).
 - **`group` is a path, not a name.** A group name is unique only among the groups of one parent, so a realm may hold several groups with the same
   name; the path (`/platform`, `/platform/admins`) is unique. It must be a full path: a leading slash, non-empty segments separated by single slashes, no trailing slash, no `.` or `..` segment, at most 1024 characters (enforced at admission by the CRD schema: `^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$`). The RESTActions resolve it with one `GET /group-by-path/<path>`, spliced with snowplow's `segments()` (each `/`-separated piece escaped as one segment; snowplow refuses a plain value holding a slash, literal or `%2F`, as `InvalidPath`). `segments()` appears only on that GET; the `PUT` and `DELETE` of the membership use the resolved ids. Needs snowplow 1.12.66 or later.
 - **Create joins, delete leaves.** `PUT` and `DELETE /users/{id}/groups/{groupId}` are both idempotent. Deleting the CR removes only this membership
@@ -310,7 +310,8 @@ spec:
 - **A user or a group that does not exist yet is waited for**, not an error: the CR is not Ready, the join is a no-op, `status.reason` names what is missing
   (`user not found in realm <realm>: <username>` or `group not found in realm <realm>: <path>`), and it converges once it exists.
 - **`expectedUserId` (optional) guards against a name that now belongs to somebody else.** The user is found by NAME; if its account was deleted and the name taken again, the membership would otherwise be joined to the stranger, and a delete would remove the stranger's own membership. With `spec.expectedUserId` set, an account found under the name with any other id is a **mismatch**: `status.member` is `false` with `status.reason` `user id mismatch in realm <realm>: <username>` (the ids are not in it), the apply sends no `PUT`, and the delete sends no `DELETE` and verifies nothing, so the object goes and the stranger's membership stays. No account under the name is `user not found`, as before. The rule is written once (`keycloak-config-kog.membershipUser` in `_helpers.tpl`) and every stage that picks the user uses it. Unset, the stages behave as before. The field is immutable once set (`self == oldSelf`) and cannot be added to or removed from an existing object (a rule on the spec).
-- **Status fields:** `member`, `userId`, `groupId`, `reason`.
+- **Memberships can be bound to an account id (`accountId`, optional, instead of `username`).** Exactly one of `username` and `accountId` is set (a CEL rule in the CRD, so `username` is no longer in `required`). With `accountId` the person is found **by the id of the account** (`GET /admin/realms/{realm}/users/{id}`, the id escaped as one path segment), whatever the account is called and also after it is renamed; no lookup by name happens, and a `username` that rest-dynamic-controller copies from the status into the request is ignored. `status.userId` is the id found and `status.username` the name the account has now (it is an identifier of the RestDefinition, which are immutable in oasgen-provider, so it stays one; for an `accountId` object it is written by the observe and is never an input). `accountId` is 1 to 255 characters, immutable, not allowed together with `expectedUserId` (which stays allowed only with `username`), and neither `username`, `accountId` nor `expectedUserId` can be added to or removed from an existing object. An id nobody has (`404`) is like a user that does not exist yet: `status.member=false`, `status.reason` is `user not found in realm <realm>: account id <id>`, nothing fails, and it converges once an account has that id. An answer that is not a clear `404` is never read as "absent": any other failure raises (the observe fails, a delete holds its finalizer), and so does an answer that is not one object carrying exactly the asked id. An object without `accountId` sends the same requests and composes the same status and messages as before.
+- **Status fields:** `member`, `userId`, `groupId`, `reason` (and `username`, the name the account has now, for an object that uses `accountId`).
 - **Bounds.** The membership test reads all the groups of the user in one call (`GET /users/{id}/groups`), without paging.
 - **Namespace allowlist.** The `admission` ValidatingAdmissionPolicy matches the whole `resourceGroup`, so this kind is covered with no further wiring.
 

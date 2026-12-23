@@ -35,6 +35,15 @@ name taken again). When the field is set, the account found under the name count
 observe says member false with the reason above (the two ids never appear in it), the apply sends no PUT, and the delete sends no DELETE and verifies
 nothing - the object just goes, leaving the stranger's own membership alone. The rule is written ONCE (the define "keycloak-config-kog.membershipUser" in
 _helpers.tpl) and every stage that picks the user ($usr) uses it. No account under the name is "not found", as before. Field unset: the stages behave as before.
+
+ACCOUNT ID (spec.accountId, optional, instead of username). The person is found BY THE ID of the account, whatever the account is called, also after a
+rename: the user stage is GET /users/<id> (one escaped path segment; the define "keycloak-config-kog.membershipUserPath") and the answer is ONE object, not
+a list. A 404 means nobody has the id: "user not found in realm <realm>: account id <id>", without failing, and it converges when the account exists.
+Anything else is never read as "absent": a failure other than 404 raises (the failure rule above), and so does an answer that is not an object carrying
+exactly the asked id (the observe and the delete filters raise, every iterator acts on nothing). The username is then ignored, also the one that
+rest-dynamic-controller copies from the status into the extras (an identifier is read from the spec, else from the status): the define reads only
+spec.accountId. status.username is the name the account has NOW, and status.userId its id. The identifiers of the RestDefinition stay (they are immutable
+in oasgen-provider): the RESTActions receive the whole spec, and an identifier that is absent is simply not among the extras.
 */}}
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -50,7 +59,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
+      path: '${ {{ include "keycloak-config-kog.membershipUserPath" . }} }'
       continueOnError: true
       errorKey: userError
     - name: grp
@@ -82,11 +91,13 @@ spec:
     then error("Keycloak lookup failed: the membership's existence is unknown") else . end
     | .username as $u
     | .group as $gp
-    | {realm: .realm, username: $u, group: $gp} as $ids
     | {{ include "keycloak-config-kog.membershipUser" . }}
+    | (if $unsure then error("Keycloak lookup failed: the answer for the account is not the account that was asked for") else . end)
+    | ({realm: .realm, group: $gp}
+       + (if $aid == "" then {username: $u} elif $usr != null then {username: $usr.username} else {} end)) as $ids
     | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
     | (if $mismatch then "user id mismatch in realm \(.realm): \($u)"
-       elif $usr == null then "user not found in realm \(.realm): \($u)"
+       elif $usr == null then "user not found in realm \(.realm): \($who)"
        elif $g == null then "group not found in realm \(.realm): \($gp)"
        else "" end) as $reason
     | if ($usr == null) or ($g == null) or ((.memberof | type) != "array")
@@ -115,7 +126,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
+      path: '${ {{ include "keycloak-config-kog.membershipUserPath" . }} }'
     - name: grp
       dependsOn:
         name: user
@@ -157,7 +168,7 @@ spec:
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
-      path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
+      path: '${ {{ include "keycloak-config-kog.membershipUserPath" . }} }'
       continueOnError: true
       errorKey: userError
     - name: grp
@@ -200,9 +211,13 @@ spec:
       errorKey: verifyError
   filter: |-
     def hard($e): ([($e // []) | .[] | select((type != "object") or (.code != 404))] | length) > 0;
-    (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp.id else null end) as $gid
+    .username as $u
+    | {{ include "keycloak-config-kog.membershipUser" . }}
+    | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp.id else null end) as $gid
     | if hard(.userError) or hard(.grpError) or hard(.leaveError) or hard(.verifyError)
       then error("Keycloak call failed: the removal of the group membership is not confirmed")
+      elif $unsure
+      then error("Keycloak call failed: the answer for the account is not the account that was asked for")
       elif $gid != null and ([.verify // [] | arrays | .[] | .id] | any(. == $gid))
       then error("the user is still a member of the group")
       else {} end

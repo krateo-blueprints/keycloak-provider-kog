@@ -24,8 +24,16 @@
 #   l. expectedUserId  spec.expectedUserId (optional): the right id is a member; a wrong id is no member, joins nothing and says "user id mismatch" without
 #                  either id; an account deleted and its name taken by somebody else is a mismatch, deleting the object leaves the stranger's own
 #                  membership alone; the field cannot be changed or added afterwards; without it nothing changes (every section above)
+#   m. accountId   spec.accountId (optional, instead of username): the person is found BY THE ID. Join, a rename of the account (the membership stays,
+#                  status.username follows), leave, an id nobody has (waits and says so; a server-made id cannot appear later, so only the waiting is
+#                  tested), both fields and none refused at admission, expectedUserId with accountId refused, the field immutable and never added or removed.
+#   MODE=upgrade   (default fresh) first installs the PUBLISHED chart ($PUBLISHED_KOG_VERSION), makes a membership by username with it, then upgrades to this
+#                  checkout: the CRD changes (username no longer required, accountId added) and the old object stays valid, Ready and a member.
 # Needs kind, kubectl, helm, jq, curl, python3, openssl, docker. Exit status: number of FAIL lines.
 set -uo pipefail
+MODE=${MODE:-fresh}
+case "$MODE" in fresh|upgrade) ;; *) echo "MODE must be fresh or upgrade"; exit 64;; esac
+PUBLISHED=${PUBLISHED_KOG_VERSION:-0.30.0}
 OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -93,6 +101,7 @@ KOGV=0.0.0-ci
 cp -R "$ROOT/helm/keycloak-config-kog" $WK/kog-src
 sed -i.bak "s/CHART_VERSION/$KOGV/g" $WK/kog-src/Chart.yaml && rm -f $WK/kog-src/Chart.yaml.bak
 hm package $WK/kog-src -d $WK/pull > /dev/null && echo "keycloak-config-kog $KOGV (this checkout $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null))" | tee -a $OUT/versions.txt
+[ "$MODE" = upgrade ] && pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $PUBLISHED
 
 step "namespaces, ESO"
 kc create ns krateo-system >/dev/null; kc create ns keycloak-system >/dev/null
@@ -202,14 +211,18 @@ YAML
 hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n krateo-system --wait > $WK/o1.log 2>&1 && pass "oasgen-provider-crds" || { fail "oasgen crds"; tail $WK/o1.log; exit 1; }
 hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n krateo-system -f $WK/oasgen-values.yaml --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
 
-step "keycloak-config-kog $KOGV (the user, group and usergroupmembership kinds only)"
+step "keycloak-config-kog $KOGLABEL, MODE=$MODE (the user, group and usergroupmembership kinds only)"
 only_kinds() { hm show values "$1" | python3 -c "
 import sys, yaml
 v = yaml.safe_load(sys.stdin)
 print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k not in ('user', 'group', 'usergroupmembership')))"; }
-hm install keycloak-config-kog ./keycloak-config-kog-$KOGV.tgz -n $NS $(only_kinds ./keycloak-config-kog-$KOGV.tgz) \
-  --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k1.log 2>&1 \
-  && pass "keycloak-config-kog $KOGV" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
+if [ "$MODE" = upgrade ]; then KOGTGZ=./keycloak-config-kog-$PUBLISHED.tgz; KOGLABEL=$PUBLISHED; else KOGTGZ=./keycloak-config-kog-$KOGV.tgz; KOGLABEL=$KOGV; fi
+kog_install() { # kog_install install|upgrade TGZ
+  hm "$1" keycloak-config-kog "$2" -n $NS $(only_kinds "$2") \
+    --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system
+}
+kog_install install $KOGTGZ > $WK/k1.log 2>&1 \
+  && pass "keycloak-config-kog $KOGLABEL" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
 waitfor 120 kc -n $NS get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n $NS get externalsecret,secretstore; exit 1; }
 waitfor 180 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n $NS get restdefinitions; exit 1; }
 kc -n $NS get restdefinitions -o json | jq -r '.items[] | .metadata.name as $n | (.status.conditions // [])[] | select(.type == "StatusFieldsResolved") | "\($n) StatusFieldsResolved=\(.status)"'
@@ -318,6 +331,22 @@ spec:
 ${expect}
 YAML
 }
+member_id_cr() { # member_id_cr CRNAME ACCOUNTID GROUPPATH: the person is named by the id of the account
+  cat <<YAML
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUserGroupMembership
+metadata:
+  name: $1
+  namespace: $NS
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: $NS
+  realm: $REALM
+  accountId: "$2"
+  group: "$3"
+YAML
+}
 cr_json() { kc -n $NS get $KM "$1" -o json; }
 reason_of() { cr_json "$1" | jq -r '.status.reason // ""'; }
 # in_group USER GROUPPATH: the detector every membership assertion uses (admin API, read only)
@@ -358,6 +387,33 @@ ss_assert() { # ss_assert TAG: the verdict of the samples taken since ss_reset
   fi
 }
 ss_reset() { SS_TOTAL=0; SS_BAD=0; }
+
+if [ "$MODE" = upgrade ]; then
+step "BEFORE the upgrade: a membership by username made on the published chart $PUBLISHED"
+user_cr ugm-pre-user | kc apply -f - >/dev/null
+group_cr ugm-pre-team | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KU ugm-pre-user && until_cmd 72 5 ready $KG ugm-pre-team && pass "PRE: the user and the group are Ready" || { fail "PRE: user or group not Ready"; exit 1; }
+member_cr ugm-pre ugm-pre-user /ugm-pre-team | kc apply -f - >/dev/null
+pre_member() { in_group ugm-pre-user /ugm-pre-team && [ "$(cr_json ugm-pre | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 pre_member && pass "PRE: the membership made by $PUBLISHED joined: $(held ugm-pre-user)" || { fail "PRE: the membership did not join on $PUBLISHED"; cr_json ugm-pre | jq -c .status; exit 1; }
+PRE_UID=$(kc -n $NS get $KM ugm-pre -o jsonpath='{.metadata.uid}')
+[ -z "$(cr_json ugm-pre | jq -r '.spec.accountId // ""')" ] && pass "PRE: the object has a username and no accountId" || fail "PRE: the object has an accountId"
+step "UPGRADE $PUBLISHED -> this checkout, without --reuse-values"
+kog_install upgrade ./keycloak-config-kog-$KOGV.tgz > $WK/k2.log 2>&1 && pass "helm upgrade to $KOGV" || { fail "helm upgrade"; tail -20 $WK/k2.log; exit 1; }
+waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready after the upgrade" || fail "a RestDefinition is not Ready after the upgrade"
+sleep 20
+kc -n $NS rollout status $(kc -n $NS get deploy -o name | grep -E -- '-usergroupmembership-controller$' | head -1) --timeout=300s >/dev/null && pass "the membership controller rolled out" || fail "the membership controller did not roll out"
+kc get crd keycloakusergroupmemberships.keycloak.ogen.krateo.io -o json | jq -e '.spec.versions[] | select(.served) | .schema.openAPIV3Schema.properties.spec | (.properties.accountId != null) and ((.required // []) | index("username") == null)' >/dev/null \
+  && pass "the CRD changed: accountId is a field and username is no longer required" || fail "the CRD did not change as expected"
+for phase in "right after the upgrade" "after a minute of reconciling"; do
+  [ "$phase" != "right after the upgrade" ] && sleep 60
+  waitfor 36 ready $KM ugm-pre && pass "PRE: the old object is Ready $phase" || { fail "PRE: the old object is not Ready $phase"; cr_json ugm-pre | jq -c .status; }
+  [ "$(cr_json ugm-pre | jq -r '.status.member')" = true ] && in_group ugm-pre-user /ugm-pre-team && pass "PRE: still a member $phase: $(held ugm-pre-user)" || fail "PRE: no longer a member $phase"
+done
+[ "$(kc -n $NS get $KM ugm-pre -o jsonpath='{.metadata.uid}')" = "$PRE_UID" ] && pass "PRE: the upgrade kept the object" || fail "PRE: the object was replaced"
+[ -z "$(reason_of ugm-pre)" ] && pass "PRE: no reason after the upgrade" || fail "PRE: reason after the upgrade: $(reason_of ugm-pre)"
+kc -n $NS label $KM ugm-pre ugm-test=1 --overwrite >/dev/null 2>&1 && pass "PRE: the old object can still be updated (a label), the new rules do not refuse it" || fail "PRE: an update of the old object was refused"
+fi
 
 step "a. a user with no group, and two groups, all through the chart's own kinds"
 user_cr ugm-user | kc apply -f - >/dev/null
@@ -585,15 +641,91 @@ kc -n $NS delete $KU ugm-user2 --wait=false >/dev/null 2>&1
 until_cmd 60 5 cr_gone ugm-exp-ok && until_cmd 60 5 cr_gone ugm-exp-wrong && pass "EXPECTED: the section's memberships are deleted" || fail "EXPECTED: memberships not released"
 api DELETE "/users/$NEW_ID" >/dev/null
 
+step "m. spec.accountId: the person is found by the id of the account, whatever it is called"
+# The account is a fixture made through the admin API (a KeycloakUser would put its own name back after a rename). Renaming a username through the
+# admin API needs the realm setting editUsernameAllowed, which is set here and restored at the end of the section.
+EDIT_BEFORE=$(api GET "" | jq -r '.editUsernameAllowed')
+api PUT "" -d '{"editUsernameAllowed":true}' -o /dev/null -w 'realm editUsernameAllowed=true: HTTP %{http_code}\n'
+api POST /users -d '{"username":"ugm-acc-old","enabled":true}' >/dev/null
+ACC_ID=$(uid_of ugm-acc-old)
+[ -n "$ACC_ID" ] && pass "ACCOUNT (setup): the account exists, id $ACC_ID (admin API fixture)" || { fail "ACCOUNT: the account was not made"; }
+group_cr ugm-team-acc | kc apply -f - >/dev/null
+until_cmd 72 5 ready $KG ugm-team-acc && pass "KeycloakGroup ugm-team-acc Ready" || fail "ugm-team-acc not Ready"
+[ "$(held ugm-acc-old)" = '[]' ] && pass "ACCOUNT (precondition): the account holds no group" || fail "ACCOUNT: the account holds $(held ugm-acc-old)"
+member_id_cr ugm-acc "$ACC_ID" /ugm-team-acc | kc apply -f - >/dev/null
+acc_in() { in_group "$1" /ugm-team-acc; }
+acc_member() { acc_in ugm-acc-old && [ "$(cr_json ugm-acc | jq -r '.status.member')" = true ]; }
+until_cmd 72 5 acc_member && pass "ACCOUNT: joined by id: $(held ugm-acc-old)" || { fail "ACCOUNT: not joined by id"; cr_json ugm-acc | jq -c .status; kc -n $NS logs deploy/keycloak-config-kog-usergroupmembership-controller --tail=30 2>&1 | tail -30; }
+[ "$(cr_json ugm-acc | jq -r '.status.userId')" = "$ACC_ID" ] && [ "$(cr_json ugm-acc | jq -r '.status.username')" = ugm-acc-old ] && [ -z "$(reason_of ugm-acc)" ] \
+  && pass "ACCOUNT: status.userId is the id, status.username the name the account has now, no reason" || fail "ACCOUNT: status is $(cr_json ugm-acc | jq -c .status)"
+until_cmd 72 5 ready $KM ugm-acc && pass "ACCOUNT: the CR is Ready" || fail "ACCOUNT: not Ready"
+[ "$(cr_json ugm-acc | jq -r '.spec.username // "unset"')" = unset ] && pass "ACCOUNT: the object carries no username" || fail "ACCOUNT: the object carries a username"
+# the account is renamed: the membership stays, and the status follows the new name
+api PUT "/users/$ACC_ID" -d '{"username":"ugm-acc-new"}' -o /dev/null -w 'rename: HTTP %{http_code}\n'
+[ "$(kc_field ugm-acc-new id)" = "$ACC_ID" ] && [ -z "$(uid_of ugm-acc-old)" ] && pass "ACCOUNT (setup): the account is now called ugm-acc-new, same id" || fail "ACCOUNT: the rename did not take effect (is editUsernameAllowed honoured?)"
+acc_named() { [ "$(cr_json ugm-acc | jq -r '.status.username')" = ugm-acc-new ]; }
+until_cmd 72 5 acc_named && pass "ACCOUNT: after the rename the status reports the new name: $(cr_json ugm-acc | jq -c '{userId: .status.userId, username: .status.username, member: .status.member}')" || { fail "ACCOUNT: status.username did not follow the rename"; cr_json ugm-acc | jq -c .status; }
+acc_in ugm-acc-new && [ "$(cr_json ugm-acc | jq -r '.status.member')" = true ] && [ -z "$(reason_of ugm-acc)" ] && pass "ACCOUNT: renamed, and still a member: $(held ugm-acc-new)" || fail "ACCOUNT: the membership did not survive the rename"
+until_cmd 36 5 ready $KM ugm-acc && pass "ACCOUNT: still Ready after the rename" || fail "ACCOUNT: not Ready after the rename"
+# a membership by the OLD name does not find the account (the control: the name is a different lookup)
+member_cr ugm-acc-byname ugm-acc-old /ugm-team-acc | kc apply -f - >/dev/null
+byname_named() { [ "$(reason_of ugm-acc-byname)" = "user not found in realm $REALM: ugm-acc-old" ]; }
+until_cmd 60 5 byname_named && pass "ACCOUNT (control): a membership by the OLD name does not find the account: $(reason_of ugm-acc-byname)" || fail "ACCOUNT: reason of the by-name control is '$(reason_of ugm-acc-byname)'"
+kc -n $NS delete $KM ugm-acc-byname --wait=false >/dev/null 2>&1
+# the object cannot be changed afterwards
+out=$(kc -n $NS patch $KM ugm-acc --type merge -p '{"spec":{"accountId":"another-id"}}' 2>&1); rc=$?
+[ $rc != 0 ] && echo "$out" | grep -q "accountId is immutable" && pass "ACCOUNT: a change of accountId is refused" || fail "ACCOUNT: a change was not refused (rc=$rc): $out"
+out=$(kc -n $NS patch $KM ugm-acc --type merge -p '{"spec":{"accountId":null}}' 2>&1); rc=$?
+[ $rc != 0 ] && pass "ACCOUNT: removing accountId is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "ACCOUNT: removing accountId was accepted"
+out=$(kc -n $NS patch $KM ugm-acc --type merge -p '{"spec":{"username":"ugm-acc-new"}}' 2>&1); rc=$?
+[ $rc != 0 ] && pass "ACCOUNT: adding a username to an accountId object is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "ACCOUNT: adding a username was accepted"
+out=$(kc -n $NS patch $KM ugm-in-a --type merge -p "{\"spec\":{\"accountId\":\"$ACC_ID\"}}" 2>&1); rc=$?
+[ $rc != 0 ] && pass "ACCOUNT: adding accountId to a username object is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "ACCOUNT: adding accountId to a username object was accepted"
+out=$(kc -n $NS patch $KM ugm-in-a --type merge -p '{"spec":{"username":null}}' 2>&1); rc=$?
+[ $rc != 0 ] && pass "ACCOUNT: removing the username of a username object is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-200)" || fail "ACCOUNT: removing the username was accepted"
+kc -n $NS patch $KM ugm-acc --type merge -p "{\"spec\":{\"accountId\":\"$ACC_ID\"}}" >/dev/null 2>&1 && pass "ACCOUNT (control): patching the same accountId is accepted" || fail "ACCOUNT: the same value was refused"
+# admission: exactly one of the two; expectedUserId only with a username; bounds
+dry() { # dry LABEL EXPECTED-TEXT YAML-FROM-STDIN: a server dry run that must be refused, naming the rule
+  local label=$1 want=$2 out; out=$(kc apply --dry-run=server -f - 2>&1); local rc=$?
+  [ $rc != 0 ] && echo "$out" | grep -q "$want" && pass "ACCOUNT schema: $label is refused: $(echo "$out" | tr '\n' ' ' | cut -c1-220)" || fail "ACCOUNT schema: $label was not refused with '$want' (rc=$rc): $out"
+}
+member_id_cr ugm-acc-both "$ACC_ID" /ugm-team-acc | sed 's/^  group:/  username: ugm-acc-new\n  group:/' | dry "both username and accountId" "exactly one of username and accountId"
+member_id_cr ugm-acc-none "$ACC_ID" /ugm-team-acc | grep -v 'accountId:' | dry "neither username nor accountId" "exactly one of username and accountId"
+member_id_cr ugm-acc-exp "$ACC_ID" /ugm-team-acc | sed 's/^  group:/  expectedUserId: "x"\n  group:/' | dry "accountId with expectedUserId" "only together with username"
+member_id_cr ugm-acc-empty "" /ugm-team-acc | dry "an empty accountId" "accountId"
+member_id_cr ugm-acc-long "$(printf 'a%.0s' $(seq 1 256))" /ugm-team-acc | dry "an accountId of 256 characters" "accountId"
+member_id_cr ugm-acc-ctrl "$ACC_ID" /ugm-team-acc | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "ACCOUNT schema (control): accountId alone is accepted" || fail "ACCOUNT schema: accountId alone was refused"
+member_cr ugm-acc-ctrl2 ugm-user /ugm-team-a | kc apply --dry-run=server -f - >/dev/null 2>&1 && pass "ACCOUNT schema (control): username alone is accepted" || fail "ACCOUNT schema: username alone was refused"
+# an id nobody has: it waits and says so (the id is made by the server, so it cannot appear later: only the waiting is tested, not a convergence)
+NOBODY=00000000-0000-4000-8000-000000000000
+member_id_cr ugm-acc-nobody "$NOBODY" /ugm-team-acc | kc apply -f - >/dev/null
+nobody_named() { [ "$(reason_of ugm-acc-nobody)" = "user not found in realm $REALM: account id $NOBODY" ]; }
+until_cmd 60 5 nobody_named && pass "ACCOUNT: an id nobody has is named in status.reason: $(reason_of ugm-acc-nobody)" || { fail "ACCOUNT: reason is '$(reason_of ugm-acc-nobody)'"; cr_json ugm-acc-nobody | jq -c .status; }
+sleep 30
+[ "$(cr_json ugm-acc-nobody | jq -r '.status.member')" = false ] && pass "ACCOUNT: status.member is false for an id nobody has" || fail "ACCOUNT: status.member is $(cr_json ugm-acc-nobody | jq -r '.status.member')"
+[ "$(held ugm-acc-new)" = '["/ugm-team-acc"]' ] && pass "ACCOUNT: the unknown id joined nobody else: $(held ugm-acc-new)" || fail "ACCOUNT: the account holds $(held ugm-acc-new)"
+echo "NOTE the unknown id does not converge here: the server makes the ids, so the account cannot be created under a chosen id; only the waiting is proven"
+kc -n $NS delete $KM ugm-acc-nobody --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-acc-nobody && pass "ACCOUNT: deleting the membership of an id nobody has releases the finalizer" || fail "ACCOUNT: ugm-acc-nobody is stuck"
+# leave by id
+kc -n $NS delete $KM ugm-acc --wait=false >/dev/null 2>&1
+until_cmd 60 5 cr_gone ugm-acc && pass "ACCOUNT: deleting the membership released its finalizer" || fail "ACCOUNT: ugm-acc is stuck"
+acc_in ugm-acc-new && fail "ACCOUNT: still in the group after the delete (by id, the account having been renamed)" || pass "ACCOUNT: left the group (found by id, after a rename)"
+[ -n "$(uid_of ugm-acc-new)" ] && [ -n "$(gid_of ugm-team-acc)" ] && pass "ACCOUNT: the account and the group still exist" || fail "ACCOUNT: the account or the group is gone"
+api DELETE "/users/$ACC_ID" >/dev/null
+kc -n $NS delete $KG ugm-team-acc --wait=false >/dev/null 2>&1
+api PUT "" -d "{\"editUsernameAllowed\":${EDIT_BEFORE:-false}}" -o /dev/null -w 'realm editUsernameAllowed restored: HTTP %{http_code}\n'
+
 step "cleanup"
-kc -n $NS delete $KM ugm-in-a ugm-late --wait=false >/dev/null 2>&1
+kc -n $NS delete $KM ugm-in-a ugm-late ugm-pre --ignore-not-found --wait=false >/dev/null 2>&1
+kc -n $NS delete $KU ugm-pre-user --ignore-not-found --wait=false >/dev/null 2>&1; kc -n $NS delete $KG ugm-pre-team --ignore-not-found --wait=false >/dev/null 2>&1
 kc -n $NS delete $KG ugm-team-late --wait=false >/dev/null 2>&1
-until_cmd 120 5 cr_gone ugm-in-a && until_cmd 60 5 cr_gone ugm-late && pass "memberships deleted" || fail "memberships not released"
+until_cmd 120 5 cr_gone ugm-in-a && until_cmd 60 5 cr_gone ugm-late && until_cmd 60 5 cr_gone ugm-pre && pass "memberships deleted" || fail "memberships not released"
 kc -n $NS delete $KU ugm-user --wait=false >/dev/null 2>&1
 kc -n $NS delete $KG ugm-team-a ugm-team-b --wait=false >/dev/null 2>&1
 all_gone() { [ -z "$(kc -n $NS get $KU,$KG,$KM -o name 2>/dev/null)" ]; }
 until_cmd 72 5 all_gone || { echo "still present:"; kc -n $NS get $KU,$KG,$KM -o name; }
 [ -z "$(uid_of ugm-user)" ] && pass "ugm-user removed from Keycloak" || fail "ugm-user still in Keycloak"
-[ -z "$(gid_of ugm-team-a)" ] && [ -z "$(gid_of ugm-team-b)" ] && [ -z "$(gid_of ugm-team-late)" ] && pass "the three groups are removed from Keycloak" || fail "a group is still in Keycloak"
+[ -z "$(gid_of ugm-team-a)" ] && [ -z "$(gid_of ugm-team-b)" ] && [ -z "$(gid_of ugm-team-late)" ] && [ -z "$(gid_of ugm-team-acc)" ] && [ -z "$(gid_of ugm-pre-team)" ] && pass "the groups are removed from Keycloak" || fail "a group is still in Keycloak"
 echo "SUMMARY oasgen=$OASGENV FAILS=$FAILS $(now)"
 exit $FAILS

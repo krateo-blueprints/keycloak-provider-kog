@@ -180,12 +180,12 @@ tests:
       # the rule itself: set, and an account with another id
       - matchRegex:
           path: spec.filter
-          pattern: '\(\.spec\.expectedUserId // ""\) as \$want \| \$found != null and \$want != "" and \(\$found\.id // ""\) != \$want'
+          pattern: '\(\.spec\.expectedUserId // ""\) as \$want \| \$aid == "" and \$found != null and \$want != "" and \(\$found\.id // ""\) != \$want'
         documentIndex: 0
       # a mismatch is "nothing to act on" for apply and delete: $usr is null
       - matchRegex:
           path: spec.api[2].dependsOn.iterator
-          pattern: 'if \$mismatch then null else \$found end\) as \$usr'
+          pattern: 'if \$mismatch or \$unsure then null else \$found end\) as \$usr'
         documentIndex: 2
       - matchRegex:
           path: spec.filter
@@ -212,3 +212,62 @@ tests:
       - notMatchRegex:
           path: data["usergroupmembership.yaml"]
           pattern: "required:\\n      - username\\n      - group\\n      - expectedUserId"
+
+  - it: declares accountId instead of username, exactly one of the two, immutable, and neither can be added or removed later
+    template: templates/configmaps.yaml
+    documentSelector:
+      path: metadata.name
+      value: kog-usergroupmembership
+    asserts:
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "required:\\n      - group\\n      x-kubernetes-validations"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "has\\(self.username\\) != has\\(self.accountId\\)"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "exactly one of username and accountId must be set"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "expectedUserId is allowed only together with username"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "has\\(self.accountId\\) == has\\(oldSelf.accountId\\)"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "has\\(self.username\\) == has\\(oldSelf.username\\)"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "accountId is immutable after create"
+      - matchRegex:
+          path: data["usergroupmembership.yaml"]
+          pattern: "maxLength: 255"
+
+  - it: finds the account by its id in the ONE place that picks the user, and asks for it by GET /users/<id>
+    template: templates/restactions-usergroupmembership.yaml
+    asserts:
+      - matchRegex:
+          path: spec.api[0].path
+          pattern: 'users/" \+ \(\.spec\.accountId \| @uri\)'
+        documentIndex: 0
+      - matchRegex:
+          path: spec.api[0].path
+          pattern: 'users/" \+ \(\.spec\.accountId \| @uri\)'
+        documentIndex: 1
+      - matchRegex:
+          path: spec.api[0].path
+          pattern: 'users/" \+ \(\.spec\.accountId \| @uri\)'
+        documentIndex: 2
+      - matchRegex:
+          path: spec.filter
+          pattern: 'if \$unsure then error'
+        documentIndex: 0
+      - matchRegex:
+          path: spec.filter
+          pattern: 'elif \$unsure'
+        documentIndex: 2
+      - matchRegex:
+          path: spec.filter
+          pattern: 'user not found in realm \\\(\.realm\): \\\(\$who\)'
+        documentIndex: 0
