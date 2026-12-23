@@ -117,21 +117,35 @@ KT=(kubectl -n e2e-tenant-a)
 KB=(kubectl -n e2e-tenant-b)
 XB="keycloakclientflowbinding.$G/xns-e2e-binding"
 xwhy() { "${KT[@]}" get "$XB" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null; }
+# One line of the binding's state, so that the time line of a wait can be read from the log (when it was bound, when it was named).
+xdiag() { echo "    XNS-DIAG $(date -u +%H:%M:%SZ) $1 bound=$(xbound) ready=$(xready) why=$(xwhy | cut -c1-200)"; }
+# What the binding's observe lists, read the same way (every KeycloakClient of the cluster and whether it declares an override), and what
+# snowplow says about its cache; printed when a required wait gives up.
+xdump() {
+  echo "    XNS-DIAG dump $(date -u +%H:%M:%SZ): $1"
+  "${KT[@]}" get "$XB" -o jsonpath='{.status}' 2>&1 | cut -c1-1500; echo
+  kubectl get keycloakclient.$G -A -o json 2>&1 | jq -r '.items[] | "    XNS-DIAG client \(.metadata.namespace)/\(.metadata.name) clientId=\(.spec.clientId) browserOverride=\(.spec.authenticationFlowBindingOverrides.browser // "none")"' 2>&1 | head -20
+  "${K[@]}" logs deploy/snowplow --tail=400 2>&1 | grep -i -E "declin|cache|kclients|restaction|stale|dirty|evict" | tail -25 | cut -c1-260
+}
 xwant() { # xwant <substring> [seconds]
-  local t0; t0=$(date +%s)
+  local t0 last=0; t0=$(date +%s)
   while [ "$(elapsed "$t0")" -lt "${2:-300}" ]; do
-    case "$(xwhy)" in *"$1"*) return 0 ;; esac
+    case "$(xwhy)" in *"$1"*) xdiag "xwant '$1' satisfied after $(elapsed "$t0") s"; return 0 ;; esac
+    [ $(( $(elapsed "$t0") - last )) -ge 60 ] && { last=$(elapsed "$t0"); xdiag "xwant '$1' $last s"; }
     sleep 10
   done
+  xdiag "xwant '$1' gave up after ${2:-300} s"
   return 1
 }
 xbound() { "${KT[@]}" get "$XB" -o jsonpath='{.status.bound}' 2>/dev/null; }
 xwaitbound() { # xwaitbound: status.bound true (Ready alone is not enough: an observe that finds no client is Ready too)
-  local t0; t0=$(date +%s)
+  local t0 last=-60; t0=$(date +%s)
   while [ "$(elapsed "$t0")" -lt "$WAIT_S" ]; do
-    [ "$(xbound)" = true ] && [ "$(xready)" = True ] && return 0
+    [ "$(xbound)" = true ] && [ "$(xready)" = True ] && { xdiag "xwaitbound satisfied after $(elapsed "$t0") s"; return 0; }
+    [ $(( $(elapsed "$t0") - last )) -ge 60 ] && { last=$(elapsed "$t0"); xdiag "xwaitbound $last s"; }
     sleep 10
   done
+  xdump "xwaitbound gave up after $WAIT_S s"
   return 1
 }
 xready() { "${KT[@]}" get "$XB" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
