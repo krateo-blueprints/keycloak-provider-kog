@@ -223,6 +223,23 @@ done
 res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
 
 }
+# Deletes a rival KeycloakClient: wait up to 120 s; if that gives up, remove the finalizers by hand and wait up to 60 s more. Every step is timed and
+# what the object looked like is printed, so that a slow delete, or the by-hand branch, shows in the log (it used to be silent).
+xobj() { "${KT[@]}" get keycloakclient.$G/"$1" -o jsonpath='deletionTimestamp={.metadata.deletionTimestamp} finalizers={.metadata.finalizers} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.conditions[?(@.type=="Ready")].reason} message={.status.conditions[?(@.type=="Ready")].message}' 2>&1 | cut -c1-400; }
+xdelrival() { # xdelrival NAME
+  local t0 rc t1; t0=$(date +%s)
+  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: before: $(xobj "$1")"
+  "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1; rc=$?
+  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: first delete rc=$rc after $(elapsed "$t0") s; object now: $(xobj "$1")"
+  if [ "$rc" != 0 ]; then
+    t1=$(date +%s)
+    echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: BY-HAND BRANCH taken (the delete did not finish in 120 s); removing the finalizers"
+    "${KT[@]}" patch keycloakclient.$G "$1" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; echo "    XNS-DIAG patch rc=$?"
+    "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; rc=$?
+    echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: second delete rc=$rc after $(elapsed "$t1") s; object now: $(xobj "$1")"
+  fi
+  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: finished after $(elapsed "$t0") s in all; the cluster still holds: $(kubectl get keycloakclient.$G -A -o name 2>&1 | tr '\n' ' ')"
+}
 xns_late_new() {
 # A rival created after the binding was bound .
 kubectl apply -f - >/dev/null <<YAML
@@ -246,8 +263,7 @@ spec:
 YAML
 xwant "KeycloakClient xns-rival-new also declares" 420
 "$RA" 8 $? "NEGATIVE: a rival KeycloakClient CREATED in e2e-tenant-a after the binding was bound is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
-"${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-  || { "${KT[@]}" patch keycloakclient.$G xns-rival-new --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+xdelrival xns-rival-new
 xwaitbound
 res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
 }
@@ -276,8 +292,7 @@ res 8 $? "POSITIVE CONTROL: with xns-rival-upd listed and declaring no key the b
 kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival-upd --type merge -p '{"spec":{"authenticationFlowBindingOverrides":{"browser":"00000000-0000-0000-0000-000000000000"}}}' >/dev/null
 xwant "KeycloakClient xns-rival-upd also declares" 420
 "$RA" 8 $? "NEGATIVE: a listed KeycloakClient UPDATED to declare the key after the binding was bound is named in the reason within 420 s (reason: $(xwhy | cut -c1-120))"
-"${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-  || { "${KT[@]}" patch keycloakclient.$G xns-rival-upd --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+xdelrival xns-rival-upd
 xwaitbound
 res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once xns-rival-upd is gone"
 
@@ -308,8 +323,7 @@ spec:
 YAML
   xwant "KeycloakClient xns-rival-restart also declares" 420
   "$RA" 8 $? "NEGATIVE: after a snowplow restart a NEW rival KeycloakClient in e2e-tenant-a is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
-  "${KT[@]}" delete keycloakclient.$G/xns-rival-restart --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-    || { "${KT[@]}" patch keycloakclient.$G xns-rival-restart --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-restart --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+  xdelrival xns-rival-restart
   xwaitbound
   res 8 $? "POSITIVE CONTROL: the binding is bound and Ready again once that rival is gone"
 }
