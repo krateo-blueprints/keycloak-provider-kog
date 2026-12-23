@@ -11,6 +11,11 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.28.1 — a version to go back to from 0.31.0
+
+oasgen-provider lets the status fields of a RestDefinition only be appended. 0.31.0 has four new ones on KeycloakAuthenticationExecution (`configValues`, `configNotCompared`,
+`steps`, `stepsConfigured`), so 0.28.0 is refused after it. 0.28.1 is 0.28.0 with these four declared and not filled: from 0.31.0 go back to 0.28.1, not to 0.28.0.
+
 ## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
 
 **Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist

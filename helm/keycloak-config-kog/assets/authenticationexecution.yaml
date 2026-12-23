@@ -132,6 +132,22 @@ components:
           type: boolean
           description: Synthetic (observe RESTAction) - whether an authenticator config is
             attached.
+        configValues:
+          type: object
+          additionalProperties:
+            type: string
+          description: Not filled by this version; declared so that a later version that fills it can go back to this one.
+        configNotCompared:
+          type: array
+          items:
+            type: string
+          description: Not filled by this version (see configValues).
+        steps:
+          type: integer
+          description: Not filled by this version (see configValues).
+        stepsConfigured:
+          type: integer
+          description: Not filled by this version (see configValues).
     AuthenticationExecutionRepresentation:
       type: object
       description: Single-execution representation (GET by server id). Used only by the
@@ -184,6 +200,22 @@ components:
         configured:
           type: boolean
           description: Synthetic typing entry - composed by the observe RESTAction.
+        configValues:
+          type: object
+          additionalProperties:
+            type: string
+          description: Not filled by this version; declared so that a later version that fills it can go back to this one.
+        configNotCompared:
+          type: array
+          items:
+            type: string
+          description: Not filled by this version (see configValues).
+        steps:
+          type: integer
+          description: Not filled by this version (see configValues).
+        stepsConfigured:
+          type: integer
+          description: Not filled by this version (see configValues).
 paths:
   /admin/realms/{realm}/authentication/flows/{flowAlias}/executions/execution:
     post:
