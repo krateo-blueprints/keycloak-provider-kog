@@ -11,7 +11,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## 0.32.0 (unreleased)
+## 2026-12-24 — 0.32.0: memberships can be bound to an account id; the languages of a realm
 
 ### KeycloakUserGroupMembership.accountId: memberships can be bound to an account id
 
