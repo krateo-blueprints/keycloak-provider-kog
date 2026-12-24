@@ -6,6 +6,18 @@ keycloak:
   # slash. Injected into every OAS asset's `servers[0].url` via Helm `tpl`.
   # In-cluster default points at the Service created by the operator blueprint.
   baseUrl: "http://keycloak-service.keycloak-system.svc.cluster.local:8080"
+  # TLS for internal connections, as an option (off by default; with name empty nothing is rendered). The CA that signed the
+  # certificate of baseUrl, for the calls snowplow makes with the endpoint Secret (snowplow.endpointSecretName): the same ExternalSecret
+  # that writes the token also writes `certificate-authority-data` into it, read from the Secret named here (base64 of the PEM, which every
+  # kind of endpoint accepts). The Secret must hold ONLY the public certificate (for example one that trust-manager writes): NEVER the Secret
+  # in which a CA issuer keeps its private key, because the reader of this chart could then read the key. namespace empty = the release's.
+  # The Secret must exist BEFORE this is switched on: while it is missing the endpoint ExternalSecret cannot be written, so the token
+  # in the endpoint Secret is not renewed either. Needs an https baseUrl and the delegated kinds. After a renewal the endpoint Secret follows within auth.externalSecret.refreshInterval:
+  # keep the old and the new CA side by side in the key for longer than that.
+  caSecretRef:
+    namespace: ""
+    name: ""
+    key: ""
 
 # ---------------------------------------------------------------------------
 # Admin bearer token (delivered + rotated by External Secrets Operator)
@@ -35,6 +47,15 @@ auth:
     # and the admin calls always go to the same Keycloak (including a path prefix in baseUrl, e.g. a
     # Keycloak served under /keycloak). Set it only to mint the token somewhere else.
     tokenEndpoint: ""
+    # TLS for internal connections, as an option (off by default; with name and key empty nothing is rendered). The CA that signed the
+    # certificate of the Keycloak URL above, for the token call the Webhook generator makes: spec.caProvider of the generator, naming a
+    # ConfigMap or a Secret of the release namespace and the key that holds the CA in PEM form. Needs an https token endpoint (the render
+    # refuses it with an http one). This is ONE connection of three: the calls of the generated controllers (README, "TLS for internal
+    # connections") are not set here.
+    caProvider:
+      type: ConfigMap
+      name: ""
+      key: ""
     clientId: "krateo-kog"
     # The client secret itself comes from a pre-existing Secret (not in values).
     # Ignored when auth.bootstrap.enabled: the client id and secret then come from the

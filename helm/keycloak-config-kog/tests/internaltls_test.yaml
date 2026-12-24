@@ -1,0 +1,232 @@
+suite: TLS for internal connections (auth.externalSecret.caProvider)
+templates:
+  - templates/externalsecret.yaml
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: renders no caProvider by default
+    template: templates/externalsecret.yaml
+    documentSelector:
+      path: kind
+      value: Webhook
+    asserts:
+      - isKind:
+          of: Webhook
+      - notExists:
+          path: spec.caProvider
+  - it: renders the CA of the token call as spec.caProvider of the generator
+    template: templates/externalsecret.yaml
+    documentSelector:
+      path: kind
+      value: Webhook
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.caProvider.name: internal-ca
+      auth.externalSecret.caProvider.key: ca.crt
+    asserts:
+      - equal:
+          path: spec.caProvider
+          value:
+            type: ConfigMap
+            name: internal-ca
+            key: ca.crt
+  - it: takes a Secret as the source
+    template: templates/externalsecret.yaml
+    documentSelector:
+      path: kind
+      value: Webhook
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.caProvider.type: Secret
+      auth.externalSecret.caProvider.name: internal-ca
+      auth.externalSecret.caProvider.key: ca.crt
+    asserts:
+      - equal:
+          path: spec.caProvider.type
+          value: Secret
+  - it: refuses a name without a key
+    template: templates/externalsecret.yaml
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.caProvider.name: internal-ca
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs both name and key"
+  - it: refuses a key without a name
+    template: templates/externalsecret.yaml
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.caProvider.key: ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs both name and key"
+  - it: refuses a CA with an http base URL
+    template: templates/externalsecret.yaml
+    set:
+      auth.externalSecret.caProvider.name: internal-ca
+      auth.externalSecret.caProvider.key: ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "is not an https URL"
+  - it: refuses a CA with an http token endpoint
+    template: templates/externalsecret.yaml
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.tokenEndpoint: http://tokens.example.com/token
+      auth.externalSecret.caProvider.name: internal-ca
+      auth.externalSecret.caProvider.key: ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "is not an https URL"
+  - it: refuses a source kind that is not ConfigMap or Secret
+    template: templates/externalsecret.yaml
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.caProvider.type: Other
+      auth.externalSecret.caProvider.name: internal-ca
+      auth.externalSecret.caProvider.key: ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be one of"
+  - it: renders no CA of the endpoint Secret by default
+    template: templates/externalsecret.yaml
+    documentSelector:
+      path: metadata.name
+      value: keycloak-admin-endpoint
+    asserts:
+      - isKind:
+          of: ExternalSecret
+      - notExists:
+          path: spec.data
+      - notExists:
+          path: spec.target.template.data.certificate-authority-data
+  - it: writes the CA from a Secret into the endpoint Secret
+    documentSelector:
+      path: metadata.name
+      value: keycloak-admin-endpoint
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.namespace: certs
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - matchRegex:
+          path: spec.target.template.data.certificate-authority-data
+          pattern: "b64enc"
+      - equal:
+          path: spec.data[0].remoteRef
+          value:
+            key: public-ca
+            property: ca.crt
+      - equal:
+          path: spec.data[0].sourceRef.storeRef.name
+          value: krateo-system-kog-ca
+  - it: lets the reader get exactly that one Secret
+    documentSelector:
+      path: kind
+      value: Role
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.namespace: certs
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - secrets
+              resourceNames:
+                - public-ca
+              verbs:
+                - get
+      - equal:
+          path: metadata.namespace
+          value: certs
+  - it: refuses a caSecretRef with only a name
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.name: public-ca
+    asserts:
+      - failedTemplate:
+          errorPattern: "keycloak.caSecretRef needs both name and key"
+  - it: refuses a caSecretRef with an http base URL
+    set:
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "keycloak.caSecretRef is set but keycloak.baseUrl"
+  - it: refuses a caSecretRef when the ExternalSecret is off
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      auth.externalSecret.enabled: false
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.externalSecret.enabled is false"
+  - it: refuses a caSecretRef when no delegated kind is enabled
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+      restDefinitions.authenticationexecution.enabled: false
+      restDefinitions.serviceaccountrolemapping.enabled: false
+      restDefinitions.clientoptionalclientscope.enabled: false
+      restDefinitions.clientdefaultclientscope.enabled: false
+      restDefinitions.clientflowbinding.enabled: false
+      restDefinitions.realmflowbinding.enabled: false
+      restDefinitions.userrealmrolemapping.enabled: false
+      restDefinitions.usergroupmembership.enabled: false
+      restDefinitions.subgroup.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "no delegated kind is enabled"
+  - it: puts the release namespace into the reader's name when the CA Secret is in another namespace
+    documentSelector:
+      path: kind
+      value: Role
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.namespace: certs
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - equal:
+          path: metadata.name
+          value: krateo-system-kog-ca-reader
+  - it: keeps the short name when the CA Secret is in the release namespace
+    documentSelector:
+      path: kind
+      value: Role
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kog-ca-reader
+  - it: cuts a long name to 63 characters with a hash
+    release:
+      name: a-very-long-release-name-that-goes-on-and-on
+      namespace: a-very-long-namespace-name-of-an-installation
+    documentSelector:
+      path: kind
+      value: Role
+    set:
+      keycloak.baseUrl: https://keycloak.example.com
+      keycloak.caSecretRef.namespace: certs
+      keycloak.caSecretRef.name: public-ca
+      keycloak.caSecretRef.key: ca.crt
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: "^[a-z0-9-]{1,63}$"
+      - matchRegex:
+          path: metadata.name
+          pattern: "-[0-9a-f]{8}-reader$"

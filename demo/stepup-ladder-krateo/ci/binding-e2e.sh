@@ -284,16 +284,20 @@ res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
 # The rival KeycloakClients of these scenarios name a Configuration that does not exist, ON PURPOSE (so that the controller never touches
 # Keycloak with them). rest-dynamic-controller does not release an object whose Configuration is missing: on delete it cannot load the
 # client info and holds the finalizer and retries, so a plain delete never finishes (CannotDeleteExternalResource in the events). That is the
-# controller's design, not something to wait for: the finalizers are removed FIRST, then the object is deleted, and that it is gone within
+# controller's design, not something to wait for: the object is deleted FIRST, then the finalizers are removed (the API server
+# refuses a new finalizer on an object that is being deleted; in the other order the controller can put its own back in between), and that it is gone within
 # 60 s is a check of its own. XNS_T0 is the moment it was gone: the binding is measured from there (xdiag prints T0+N s).
 XNS_T0=
 xobj() { "${KT[@]}" get keycloakclient.$G/"$1" -o jsonpath='deletionTimestamp={.metadata.deletionTimestamp} finalizers={.metadata.finalizers} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.conditions[?(@.type=="Ready")].reason} message={.status.conditions[?(@.type=="Ready")].message}' 2>&1 | cut -c1-400; }
 xdelrival() { # xdelrival NAME
-  local t0 rc; t0=$(date +%s)
+  local t0 rc left; t0=$(date +%s)
   echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: before: $(xobj "$1")"
+  "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=false >/dev/null 2>&1
   "${KT[@]}" patch keycloakclient.$G "$1" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
-  "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; rc=$?
-  [ "$rc" = 0 ] && [ -z "$("${KT[@]}" get keycloakclient.$G/"$1" -o name 2>/dev/null)" ]
+  rc=1; for _ in $(seq 1 60); do # gone = the API server answered (exit 0) and has no such object; an error is not "gone"
+    left=$("${KT[@]}" get keycloakclient.$G/"$1" -o name --ignore-not-found 2>/dev/null) && [ -z "$left" ] && { rc=0; break; }; sleep 1
+  done
+  [ "$rc" = 0 ]
   res 8 $? "the rival $1 is gone within 60 s once its finalizers are removed (the controller cannot release it: its Configuration is missing on purpose); took $(elapsed "$t0") s"
   XNS_T0=$(date +%s)
   echo "    XNS-DIAG $(date -u +%H:%M:%SZ) T0: $1 is gone; the cluster holds: $(kubectl get keycloakclient.$G -A -o name 2>&1 | tr '\n' ' ')"

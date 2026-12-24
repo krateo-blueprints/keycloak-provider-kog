@@ -122,7 +122,10 @@ kubectl -n krateo-system create secret generic keycloak-admin-token --from-liter
 
 Create a confidential **service-account client** `krateo-kog` (with the
 `realm-management` roles you need — e.g. `manage-clients`, `manage-realm`) and
-put its secret in a `keycloak-kog-client` Secret. That Secret **must** carry the
+put its secret in a `keycloak-kog-client` Secret. On Keycloak 26.8.2 or later also give the client the built-in
+client scope `kc-admin-api` as a **default** scope (in the console: Clients, `krateo-kog`, Client scopes, Add client
+scope, `kc-admin-api`, Default); without it the admin REST API answers 401 to every call. See
+`docs/usage.md`, "Default client scopes on an existing client". That Secret **must** carry the
 label ESO requires for webhook generators:
 
 ```bash

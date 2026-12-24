@@ -102,3 +102,51 @@ def state:
                 and (($n < $wn) or ($c < $wc)))}
     end;
 {{- end -}}
+
+{{- /* TLS for internal connections, as an option: the CA of the token call (auth.externalSecret.caProvider). Renders nothing; it only refuses.
+One named check so that it can be changed in one place. */ -}}
+{{- define "keycloak-config-kog.checkCA" -}}
+{{- $ca := (.Values.auth.externalSecret).caProvider | default dict -}}
+{{- if or $ca.name $ca.key -}}
+{{- if not (and $ca.name $ca.key) -}}
+{{- fail "auth.externalSecret.caProvider needs both name and key: the name of the ConfigMap or Secret and the key that holds the CA in PEM form" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" (include "keycloak-config-kog.tokenEndpoint" .)) -}}
+{{- fail (printf "auth.externalSecret.caProvider is set but the token endpoint %q is not an https URL: a CA belongs to a connection with TLS; set keycloak.baseUrl (or auth.externalSecret.tokenEndpoint) to https, or leave caProvider empty" (include "keycloak-config-kog.tokenEndpoint" .)) -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" .Values.keycloak.baseUrl) -}}
+{{- fail (printf "auth.externalSecret.caProvider is set but keycloak.baseUrl %q is not an https URL: a CA belongs to a connection with TLS" .Values.keycloak.baseUrl) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* TLS for internal connections, as an option: the CA of the endpoint Secret (keycloak.caSecretRef). Renders nothing; it only refuses. */ -}}
+{{- define "keycloak-config-kog.checkCASecret" -}}
+{{- $cs := (.ctx.Values.keycloak).caSecretRef | default dict -}}
+{{- if or $cs.name $cs.key $cs.namespace -}}
+{{- if not (and $cs.name $cs.key) -}}
+{{- fail "keycloak.caSecretRef needs both name and key: the name of the Secret that holds only the public CA certificate, and the key in it" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" .ctx.Values.keycloak.baseUrl) -}}
+{{- fail (printf "keycloak.caSecretRef is set but keycloak.baseUrl %q is not an https URL: a CA belongs to a connection with TLS" .ctx.Values.keycloak.baseUrl) -}}
+{{- end -}}
+{{- if not .ctx.Values.auth.externalSecret.enabled -}}
+{{- fail "keycloak.caSecretRef is set but auth.externalSecret.enabled is false: the endpoint Secret that carries the CA is written by that ExternalSecret" -}}
+{{- end -}}
+{{- if not .delegated -}}
+{{- fail "keycloak.caSecretRef is set but no delegated kind is enabled: only the endpoint Secret of the delegated kinds carries the CA, so it would have no effect" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Name of the objects that read the CA Secret (keycloak.caSecretRef): <release>-ca, and <namespace>-<release>-ca when the Secret is in
+another namespace, because the Role and RoleBinding then live THERE and two releases of the same name in different namespaces would meet.
+At most 56 characters (the suffix -reader keeps it within 63): longer names are cut and given a hash of the whole. */ -}}
+{{- define "keycloak-config-kog.caName" -}}
+{{- $ns := ((.Values.keycloak).caSecretRef).namespace | default .Release.Namespace -}}
+{{- $n := printf "%s-ca" .Release.Name -}}
+{{- if ne $ns .Release.Namespace -}}{{- $n = printf "%s-%s-ca" .Release.Namespace .Release.Name -}}{{- end -}}
+{{- if gt (len $n) 56 -}}{{- $n = printf "%s-%s" ($n | trunc 47 | trimSuffix "-") (sha256sum $n | trunc 8) -}}{{- end -}}
+{{- $n -}}
+{{- end -}}
+

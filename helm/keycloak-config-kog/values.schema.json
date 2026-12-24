@@ -14,6 +14,35 @@
           "title": "Keycloak base URL",
           "description": "Base URL of the Keycloak server the generated controllers call (no trailing slash). Injected into every OAS asset's servers[0].url via Helm tpl. The in-cluster default points at the Service created by the operator blueprint.",
           "default": "http://keycloak-service.keycloak-system.svc.cluster.local:8080"
+        },
+        "caSecretRef": {
+          "type": "object",
+          "title": "CA of the Keycloak URL (endpoint Secret)",
+          "description": "TLS for internal connections, as an option: the Secret that holds the CA that signed the certificate of baseUrl, written into the endpoint Secret as certificate-authority-data. name empty (the default) renders nothing. The Secret must hold only the public certificate, never the Secret in which a CA issuer keeps its private key. Needs an https baseUrl and the delegated kinds.",
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "title": "Namespace",
+              "description": "Namespace of the Secret. Empty = the release namespace.",
+              "default": "",
+              "maxLength": 253
+            },
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "description": "Name of the Secret that holds only the public CA certificate. Empty = no CA.",
+              "default": "",
+              "maxLength": 253
+            },
+            "key": {
+              "type": "string",
+              "title": "Key",
+              "description": "Key in the Secret that holds the CA in PEM form (one or several certificates). Required when name is set.",
+              "default": "",
+              "maxLength": 253
+            }
+          }
         }
       }
     },
@@ -81,6 +110,39 @@
               "title": "Token endpoint",
               "description": "Keycloak's client_credentials token endpoint the generator POSTs to. Empty (the default) = <keycloak.baseUrl>/realms/master/protocol/openid-connect/token, so the token comes from the Keycloak the controllers call.",
               "default": ""
+            },
+            "caProvider": {
+              "type": "object",
+              "title": "CA of the token endpoint",
+              "description": "TLS for internal connections, as an option: the CA that signed the certificate of the token endpoint, as spec.caProvider of the Webhook generator. name and key empty (the default) renders nothing. Needs an https token endpoint.",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "title": "Kind of the source",
+                  "description": "ConfigMap or Secret, in the release namespace.",
+                  "enum": [
+                    "ConfigMap",
+                    "Secret"
+                  ],
+                  "default": "ConfigMap",
+                  "maxLength": 16
+                },
+                "name": {
+                  "type": "string",
+                  "title": "Name",
+                  "description": "Name of the ConfigMap or Secret that holds the CA. Empty = no CA.",
+                  "default": "",
+                  "maxLength": 253
+                },
+                "key": {
+                  "type": "string",
+                  "title": "Key",
+                  "description": "Key that holds the CA in PEM form. Required when name is set.",
+                  "default": "",
+                  "maxLength": 253
+                }
+              }
             },
             "clientId": {
               "type": "string",
