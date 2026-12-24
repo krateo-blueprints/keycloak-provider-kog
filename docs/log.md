@@ -11,6 +11,23 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.33.0 — TLS for internal connections as an option
+
+**Why.** A Keycloak server that is reached over https with a certificate of a private certificate authority needs that authority on each connection that calls it. These values name it.
+
+**What.** Two optional values, both off by default; with nothing set the render is identical to 0.32.1.
+
+- Documentation: the pages that tell a person to create the client `krateo-kog` (README, QUICKSTART, configuration) now say that Keycloak 26.8.2 or later needs the built-in client scope `kc-admin-api` as a default scope on it, and point to `docs/usage.md`.
+- Documentation: `docs/api.md` says what a write to a Secret does to every `KeycloakUser` that takes its password from it, and when to set `applyOn: create`.
+- `auth.externalSecret.caProvider` (`type` ConfigMap or Secret, `name`, `key`): the authority for the token call, rendered as `spec.caProvider` of the External Secrets Webhook generator.
+- `keycloak.caSecretRef` (`namespace`, `name`, `key`): a Secret that holds only the public certificate. The ExternalSecret that already writes the token into the endpoint Secret also writes `certificate-authority-data` (base64 of the PEM, which every kind of endpoint accepts), reading the Secret through an External Secrets Kubernetes SecretStore whose ServiceAccount may `get` exactly that one Secret.
+
+The render refuses a name without a key, a CA while the URL is not https, `auth.externalSecret.enabled` false and no delegated kind enabled (the option would do nothing). The controller pods' part is set in oasgen-provider's values, not in this chart; the README names it.
+
+**Decisions.** The Secret must exist before the option is switched on: while it is missing the endpoint ExternalSecret cannot be written, so the token in the endpoint Secret is not renewed. After a renewal the endpoint Secret follows within `auth.externalSecret.refreshInterval`, so the old and the new authority have to sit side by side for longer than that.
+
+**Upgrade.** No change when the values are left empty. This version carries the declared status field `reason` of 0.32.1, so it can go back to 0.32.1.
+
 ## 0.32.1 — a version to go back to from a later one
 
 oasgen-provider lets the status fields of a RestDefinition only be appended. A later version adds `reason` to KeycloakAuthenticationExecution, so 0.32.0 would be refused after it. 0.32.1 is 0.32.0 with `reason` declared ahead as a status field: no change in behaviour, nothing in it writes the field. Later versions can go back to this one.

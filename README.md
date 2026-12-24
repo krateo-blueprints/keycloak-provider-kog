@@ -47,6 +47,8 @@ helm install oasgen-provider krateo/oasgen-provider -n krateo-system --create-na
 kubectl -n krateo-system create secret generic keycloak-kog-client \
   --from-literal=clientSecret='<krateo-kog client secret>'
 kubectl -n krateo-system label secret keycloak-kog-client external-secrets.io/type=webhook
+# Keycloak 26.8.2 or later: the `krateo-kog` client must hold the built-in client scope `kc-admin-api` as a
+# default scope; without it the admin REST API answers 401 (see docs/usage.md, "Default client scopes on an existing client").
 
 helm install keycloak-config-kog ./chart -n krateo-system \
   --set keycloak.baseUrl=https://<KEYCLOAK_HOST>
@@ -77,6 +79,44 @@ surface is documented in
 `defaultLocale`. All three are optional; left out, the realm keeps what it holds. An older chart prunes `supportedLocales` at
 admission without an error, so install the chart before applying a realm that uses it. Details in
 [docs/usage.md](docs/usage.md#realm-languages-supportedlocales).
+
+### TLS for internal connections
+
+An option, off by default; with nothing set the render is the one of the release before. The calls to the Keycloak server run over three
+connections, and this chart covers one of them:
+
+| Connection | Who makes it | Where the CA is set |
+|---|---|---|
+| The admin token (client_credentials) | External Secrets' Webhook generator, rendered by this chart | here: `auth.externalSecret.caProvider` (`type` ConfigMap or Secret, `name`, `key` holding the CA in PEM form; the namespace is the release's) |
+| The calls of the RESTActions of the delegated kinds | snowplow, which reads the endpoint Secret `snowplow.endpointSecretName`: its `certificate-authority-data` key holds the CA, written here as base64 of the PEM, which every kind of endpoint accepts | here: `keycloak.caSecretRef` (`namespace`, `name`, `key`). The same ExternalSecret that writes the token reads the CA from that Secret through a Kubernetes SecretStore that may `get` only that one Secret |
+| The calls of the generated kinds | the rest-dynamic-controller pods that oasgen-provider starts | **not in this chart**: oasgen-provider's own values, installation-wide: `rdc.volumes` and `rdc.volumeMounts` (the CA, mounted in every namespace that runs a controller; the ConfigMap or Secret must exist in each) and `rdc.env` (for example `SSL_CERT_DIR` with the system directory first and the mount second) |
+
+For the controller pods the CA is set in oasgen-provider's values, installation-wide, **not in this chart**. Example (the ConfigMap must exist in every namespace that runs a controller):
+
+```yaml
+rdc:
+  volumes:
+    - name: internal-ca
+      configMap:
+        name: example-ca
+  volumeMounts:
+    - name: internal-ca
+      mountPath: /etc/krateo-ca
+  env:
+    - name: SSL_CERT_DIR
+      value: /etc/ssl/certs:/etc/krateo-ca
+```
+
+A renewed server certificate needs nothing here; when the certificate authority itself changes, keep the old and the new one side by side and restart the controllers, because they read the folder once at start.
+
+The Secret named in `keycloak.caSecretRef` must hold **only the public certificate** (for example a Secret that trust-manager writes). Never name the Secret in which a CA issuer keeps its private key: the reader of this chart could then read the key. The generator's `caProvider` may name the same Secret (`type: Secret`) when it lives in the release namespace.
+
+The Secret must exist **before** `keycloak.caSecretRef` is switched on: while it is missing, the endpoint ExternalSecret cannot be written, so the token in the endpoint Secret is not renewed either (the e2e test measures what the Secret and the condition show).
+
+After a renewal the endpoint Secret follows within `auth.externalSecret.refreshInterval` (30 s by default), so the old and the new CA have to be in the key side by side for longer than that, and the old one is removed only afterwards.
+
+`auth.externalSecret.caProvider` or `keycloak.caSecretRef` set with an http URL, with only one of `name` and `key`, with `auth.externalSecret.enabled` false, or (for `caSecretRef`) with no delegated kind enabled, stops the render with a sentence
+that says which.
 
 ## Examples
 

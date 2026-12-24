@@ -390,6 +390,56 @@ and the controller identity the chart renders).
 `temporary: true` is sent on create like any credential field, so Keycloak adds `UPDATE_PASSWORD`; `requiredActions` is create-only
 as before. A new initial password for a user that already exists is a deliberate act outside this resource (reset it in Keycloak).
 
+### Passwords taken from one Secret
+
+Several `KeycloakUser` objects can take their password from keys of one Secret (`credentials[].valueSecretRef`, one key each).
+Measured on Keycloak 26.8.3 with KOG 0.32.0 and 0.28.0 (0.28.0 twice: moved from 0.32.0 in place, and installed fresh; two users of a realm, one Secret with a key each, a person's own password set in Keycloak, then the Secret written):
+
+- **Any write to the Secret counts for every user that reads it**, also a write that touches only another key, or only a label: the Secret's `resourceVersion`
+  changes and, with `applyOn: always` (also what an absent field means), the controller sends the password of each of those users again. Writing nothing sends nothing
+  (5 minutes without a write: no request to Keycloak; measured on 0.32.0).
+- **Without a password history** the password in the Secret is accepted again and **overwrites the one the person set**. The person's own password stopped working
+  and the Secret's worked: first seen between 30 and 91 seconds after the write to the Secret (three runs), and between 61 and 152 seconds after a write of only a label (two runs,
+  one on each release). The controller looks at intervals and the samples are 30 seconds apart, so these are ranges and not speeds of a release. The users stay Ready and Synced
+  throughout: nothing says it happened. The credential's creation date changes for every user that reads the Secret, also for the
+  ones whose password did not change.
+- **Deleting the Secret and creating it again with the same values** sends the passwords again as well (the credential's creation date changed, about 8 seconds after the
+  new Secret).
+- **With a password history in the realm** (`passwordPolicy` with `passwordHistory(5)`) Keycloak refuses the same password again: HTTP 400, "Invalid password: must not be equal to any of
+  last 5 passwords". The `KeycloakUser` objects are Ready=False with reason `ResourceNotUpToDate` and Synced=False (`update failed: unexpected status: 400`), for every user that reads
+  the Secret, also those whose password is the one Keycloak already holds. The person's own password keeps working and the Secret's does not. Leaving the Secret alone does not repair it: the failed update is repeated.
+  What helps is `applyOn: create` on the credential (measured below), or a value in the Secret that the history does not hold (not measured). Same on 0.28.0 and 0.32.0, also after a write of only a label (Ready=False first seen between 61 and 92 seconds after it on 0.28.0).
+
+What to do:
+
+- For people, set `applyOn: create` on the credential: the password is sent only when the user is created. Measured with the same steps (no history in the realm): after the write to the Secret the user stays
+  Ready and Synced, the person's own password keeps working, the credential is not touched (id and creation date unchanged; the user itself is still updated, without the credential).
+  A later change of the key in the Secret does not reach Keycloak either (the new value does not sign in): a new password for an existing person is set in Keycloak.
+  It also holds for a user that exists already: with `applyOn: create` added to the object after the person had changed the password (0.28.0), adding it changed nothing for the password
+  (304 seconds observed, the user is updated once without the credential), and a write to the Secret afterwards left the person's own password alone (304 seconds, credential id and creation date unchanged),
+  without and with `passwordHistory(5)`. The user without `applyOn` in the same realm had its credential sent again, or went Ready=False with the history.
+- For a technical account whose password must follow the Secret (a rotation), give each account its own Secret, so that a write for one account does not reach the others (not measured: a rotation to a value the history does not hold).
+
+```yaml
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: alice
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: demo
+  username: alice
+  credentials:
+    - type: password
+      temporary: true
+      applyOn: create          # a later write to the Secret never resets what alice chose
+      valueSecretRef:
+        name: initial-passwords   # a Secret in the namespace of the KeycloakUser
+        key: alice
+```
+
 ## `KeycloakRealm.emailTheme`
 
 `spec.emailTheme` (string, optional) names the theme Keycloak uses for the emails it sends from the realm (set-password,
