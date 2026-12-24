@@ -177,6 +177,10 @@ components:
           type: integer
           description: Synthetic (observe RESTAction), sub-flows only - the number of those that
             have an authenticator config (what spec.waitFor.configured is compared with).
+        reason:
+          type: string
+          maxLength: 1024
+          description: Synthetic - why the step is not as declared; empty when there is nothing to say. Declared ahead, not written by this version.
     AuthenticationExecutionRepresentation:
       type: object
       description: Single-execution representation (GET by server id). Used only by the
@@ -249,6 +253,9 @@ components:
           type: integer
           description: Synthetic typing entry - sub-flows only, the number of those that have an
             authenticator config, composed by the observe RESTAction.
+        reason:
+          type: string
+          description: Synthetic typing entry - why the step is not as declared; empty when there is nothing to say. Declared ahead, not written by this version.
 paths:
   /admin/realms/{realm}/authentication/flows/{flowAlias}/executions/execution:
     post:
