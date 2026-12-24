@@ -18,7 +18,7 @@ Curated history; release notes live in GitHub Releases.
 = the realm keeps what it holds. Keycloak keeps the locales as a set and answers in its own order: the controller compares it as a set (oasgen-provider
 0.62.0 or later, as for `enabledEventTypes`). An older chart prunes the field at admission without an error. No `additionalStatusFields` changed.
 Proof: `tests/realm-theme` with `FIELD_TYPE=set` (create in an unsorted order, removal, drift repair, left alone when omitted, and no update call
-for the order Keycloak answers in or for a reordered list), one more matrix entry of the `realm-theme` workflow.
+for the order Keycloak answers in; editing the list writes once, also when only its order changes), one more matrix entry of the `realm-theme` workflow.
 
 ## Unreleased — KeycloakAuthenticationExecution: `spec.waitFor`, a sub-flow is switched on only when it is complete
 

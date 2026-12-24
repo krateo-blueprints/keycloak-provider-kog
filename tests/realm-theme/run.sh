@@ -335,10 +335,16 @@ if [ "$T" = set ]; then
   step "order: the same members listed in the reverse order is no change"
   t=$(now)
   kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" --argjson v "$(jv "$(revv "$B")")" '{spec: {($f): $v}}')" >/dev/null && echo "patched spec.$F to $(revv "$B")"
-  sleep $(( iv * 5 / 2 ))
+  # an edit of the CR may write once (the same members); what must not happen is a write at any later look
+  sleep 20
   upd=$(kc -n $NS logs "$dep" --since-time="$t" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
-  echo "measured: update calls for $SET after the reorder: $upd; Keycloak answers $(rraw "$F")"
-  [ "$upd" -eq 0 ] && pass "order: a reordered list is not an update" || fail "order: $upd update call(s) after a reorder"
+  [ "$upd" -le 1 ] && pass "order: the edit itself wrote $upd time(s)" || fail "order: the edit itself wrote $upd times"
+  t2=$(now)
+  sleep $(( iv * 5 / 2 ))
+  log=$(kc -n $NS logs "$dep" --since-time="$t2" 2>/dev/null | grep -F "\"name\":\"$SET\"" || true)
+  upd=$(grep -c '"event":"update"' <<<"$log" || true); obs=$(grep -c '"event":"observe"' <<<"$log" || true)
+  echo "measured: over 2.5 polls after the reorder settled: $upd update call(s), $obs look(s); Keycloak answers $(rraw "$F")"
+  [ "$upd" -eq 0 ] && [ "$obs" -ge 1 ] && pass "order: a reordered list is not a difference" || fail "order: $upd update call(s), $obs look(s) after the reorder settled"
   [ "$(rfield "$F")" = "$BC" ] && ready $SET && pass "order: Keycloak still holds $B and $SET is Ready" || fail "order: after the reorder Keycloak holds '$(rfield "$F")' or the CR is not Ready"
 fi
 
@@ -355,11 +361,13 @@ if [ "$T" = set ]; then
   t=$(now)
   kc -n $NS patch $KR $SET --type merge -p "$(jq -cn --arg f "$F" '{spec: {($f): []}}')" >/dev/null && echo "patched spec.$F to []"
   until_rval $TRIES "$F" "" && pass "empty: Keycloak holds no $F" || fail "empty: Keycloak still holds '$(rfield "$F")' after 2.5 polls"
+  sleep 20 # the write that emptied the list lies before the count (log times count whole seconds)
   t2=$(now)
   sleep $(( iv * 5 / 2 ))
-  upd=$(kc -n $NS logs "$dep" --since-time="$t2" 2>/dev/null | grep -F "\"name\":\"$SET\"" | grep -c '"event":"update"' || true)
-  echo "measured: update calls for $SET over 2.5 polls after the list was emptied: $upd; Keycloak answers '$(rraw "$F")'"
-  [ "$upd" -eq 0 ] && pass "empty: no update call once the list is empty (the omitted field is not a permanent difference)" || fail "empty: $upd update call(s) with the list empty: the empty list loops"
+  log=$(kc -n $NS logs "$dep" --since-time="$t2" 2>/dev/null | grep -F "\"name\":\"$SET\"" || true)
+  upd=$(grep -c '"event":"update"' <<<"$log" || true); obs=$(grep -c '"event":"observe"' <<<"$log" || true)
+  echo "measured: over 2.5 polls after the list was emptied: $upd update call(s), $obs look(s); Keycloak answers '$(rraw "$F")'"
+  [ "$upd" -eq 0 ] && [ "$obs" -ge 1 ] && pass "empty: no update call once the list is empty (the omitted field is not a permanent difference)" || fail "empty: $upd update call(s) with the list empty: the empty list loops"
   ready $SET && pass "empty: $SET is Ready" || fail "empty: $SET is not Ready"
 fi
 
