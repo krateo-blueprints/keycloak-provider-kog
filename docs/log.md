@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.32.1 — a version to go back to from a later one
+
+oasgen-provider lets the status fields of a RestDefinition only be appended. A later version adds `reason` to KeycloakAuthenticationExecution, so 0.32.0 would be refused after it. 0.32.1 is 0.32.0 with `reason` declared ahead as a status field: no change in behaviour, nothing in it writes the field. Later versions can go back to this one.
+
 ## 2026-12-24 — 0.32.0: memberships can be bound to an account id; the languages of a realm
 
 ### KeycloakUserGroupMembership.accountId: memberships can be bound to an account id

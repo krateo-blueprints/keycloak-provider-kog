@@ -40,6 +40,8 @@ spec:
       - configNotCompared
       - steps
       - stepsConfigured
+      # Declared, not filled: status fields of a RestDefinition can only be appended, so a later release that has this one can go back to this version.
+      - reason
     # The get verb's {executionId} path param is server-generated - resolved from
     # status.id via requestFieldMapping, never part of the spec.
     excludedSpecFields:
