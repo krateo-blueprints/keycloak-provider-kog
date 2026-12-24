@@ -330,7 +330,14 @@ A_ID=$(gid tenants/team-a)
 [ "$(kids tenants)" = '["team-a"]' ] && pass "control: the parent holds exactly [team-a], nothing undeclared was created" || fail "children of tenants: $(kids tenants)"
 [ -z "$(gid tenants/team-zzz)" ] && pass "control: an undeclared name does not exist" || fail "undeclared group exists"
 echo "status of sg-a: $(kc -n $NS get $KD sg-a -o json | jq -c '.status | {found, id, parentId, attributesInSync, reason}')"
-[ "$(kc -n $NS get $KD sg-a -o jsonpath='{.status.id}')" = "$A_ID" ] && pass "status.id is the Keycloak id" || fail "status.id mismatch"
+# oasgen < 1.16.0 can say Ready before the next observe has written status.id (oasgen#1282, see j.): there the id gets five minutes to appear, and the
+# early Ready is a labelled KNOWN-FAIL. With STAMP_EXPECT=fixed the id must be there at the first read. A wrong id is a FAIL on every version.
+sida() { kc -n $NS get $KD sg-a -o jsonpath='{.status.id}'; }
+if [ -z "$(sida)" ] && [ "${STAMP_EXPECT:-}" != fixed ]; then
+  echo "KNOWN-FAIL (oasgen#1282): sg-a is Ready and status.id is not there yet"; T0=$(date +%s)
+  until_cmd 60 5 eval '[ -n "$(sida)" ]' && echo "NOTE  status.id appeared after $(( $(date +%s) - T0 )) s"
+fi
+SID=$(sida); [ -n "$SID" ] && [ "$SID" = "$A_ID" ] && pass "status.id is the Keycloak id" || fail "status.id is '$SID', the group's id is '$A_ID'"
 sg sg-a /tenants team-a '{"tier":["gold"]}' | kc apply -f - >/dev/null; sleep 20
 [ "$(gid tenants/team-a)" = "$A_ID" ] && [ "$(nkids tenants team-a)" = 1 ] && pass "idempotent: re-apply changes nothing" || fail "re-apply changed the group"
 
