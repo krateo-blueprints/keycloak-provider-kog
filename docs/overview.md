@@ -123,13 +123,13 @@ Three constraints the initial spike surfaced (now applied to all RDs):
 
 Executions **inside** a flow are not a plain `RestDefinition`. Keycloak's
 `authentication/executions` API is create-then-mutate — an execution is created at
-`.../executions/execution` (its `priority` ordering weight is honored at create but
-**immutable** afterwards), and its `requirement` is a separate flow-scoped PUT. So
+`.../executions/execution` (its `priority` ordering weight is honored at create and moved afterwards
+by the flow-scoped PUT from Keycloak 25.0.0), and its `requirement` is that same flow-scoped PUT. So
 `KeycloakAuthenticationExecution` **delegates observe/create/update/delete to Snowplow
 `RESTAction`s** (`observeApiRef`/`createApiRef`/`updateApiRef`/`deleteApiRef`) — full
 reconcile, no plugin, no operator code. Ordering is **declarative**: `spec.priority`
 is Keycloak's native ascending weight (use spaced values, 10/20/30), sent at create;
-priority drift converges by delete + re-create. This surface requires Snowplow + authn
+priority drift converges by that PUT (Keycloak 25 or later; nothing is deleted to move a step). This surface requires Snowplow + authn
 wired into the rdc deployment (`URL_SNOWPLOW`/`URL_AUTHN`). See
 [ARCHITECTURE.md](./ARCHITECTURE.md#authentication-flows--executions-mfa--acr) and
 [configuration](./configuration.md).

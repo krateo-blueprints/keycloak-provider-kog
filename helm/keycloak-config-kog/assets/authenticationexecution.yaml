@@ -6,7 +6,7 @@ info:
     execution (or subflow) INSIDE an authentication flow. Unlike the other assets, this
     resource is NOT reconciled through plain verbs alone - Keycloak's executions API is
     create-then-mutate (requirement is set by a separate flow-scoped PUT, priority is
-    immutable after create) - so the RestDefinition delegates its lifecycle to Snowplow
+    sent at create and moved by that same PUT from Keycloak 25.0.0) - so the RestDefinition delegates its lifecycle to Snowplow
     RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef). This OAS exists
     to (a) generate the CRD spec shape from the create request body, (b) declare the
     findby verb the controller requires for level-based convergence, and (c) declare the
@@ -90,10 +90,9 @@ components:
             by ASCENDING priority - lower runs first). Sent verbatim on create, so the
             execution lands in the right position by construction (verified live on
             Keycloak 26.0.8). Use spaced values (10, 20, 30) so later insertions need no
-            renumbering. Priority is immutable in Keycloak once created - on priority
-            drift the reconcile deletes and recreates the execution (for a subflow this
-            recreates its children too, over the following reconciles). Unset = position
-            not managed (Keycloak assigns).
+            renumbering. A changed priority is applied in place by the flow-scoped PUT
+            from Keycloak 25.0.0 (the entry keeps its id and its config); on older versions
+            it is reported in status.reason. Unset = position not managed (Keycloak assigns).
         configAlias:
           type: string
           description: Alias for the authenticator config entry (defaults to the CR
@@ -180,7 +179,10 @@ components:
         reason:
           type: string
           maxLength: 1024
-          description: Synthetic - why the step is not as declared; empty when there is nothing to say. Declared ahead, not written by this version.
+          description: Synthetic (observe RESTAction), steps and sub-flows - why this object has no step of its own, or why its step is not
+            as declared (another object of the same configuration holds the provider and priority, or declares none while another object has the
+            provider in the flow, or the step has another priority than declared), empty when there is nothing to say. It is set so that the cause
+            reaches the user, because the text of an error raised in a RESTAction does not.
     AuthenticationExecutionRepresentation:
       type: object
       description: Single-execution representation (GET by server id). Used only by the
@@ -255,7 +257,8 @@ components:
             authenticator config, composed by the observe RESTAction.
         reason:
           type: string
-          description: Synthetic typing entry - why the step is not as declared; empty when there is nothing to say. Declared ahead, not written by this version.
+          description: Synthetic typing entry - the reason the object has no step of its own or its step is not as declared, composed by the
+            observe RESTAction (empty when there is nothing to say).
 paths:
   /admin/realms/{realm}/authentication/flows/{flowAlias}/executions/execution:
     post:

@@ -86,7 +86,7 @@ The KOG exposes the *login-configuration* surface too:
 **The executions *inside* a flow are not a plain RestDefinition.** Keycloak's
 `authentication/executions` API is **create-then-mutate** — an execution is
 created at `.../executions/execution` (its `priority` ordering weight is honored
-at create — verified live on 26.0.8 — but **immutable afterwards**), and its
+at create — verified live on 26.0.8; a changed priority is applied by the flow-scoped `PUT` from Keycloak 25.0.0, read in the source), and its
 `requirement` is set by a `PUT` to a *different* path (`.../executions`). The
 plain OAS `verbsDescription` (one path per verb) cannot sequence that.
 
@@ -99,7 +99,10 @@ straight into the reconcile loop (verified in `krateo-rest-dynamic-controller`:
 child** (execution *or* subflow, `spec.subFlow`) of the flow named by
 `spec.flowAlias`; nesting = pointing `flowAlias` at a subflow's alias (aliases
 are realm-unique). Natural key: `(realm, flowAlias, provider)` for executions,
-`(realm, flowAlias, alias)` for subflows.
+`(realm, flowAlias, alias)` for subflows. A flow can hold several executions of one provider, so an
+execution is found by its **key**, not by the provider alone: the id in `status.id`, else an unowned entry with the object's provider and
+priority, else the only unowned one (the other objects of the same configuration are read through the Kubernetes API; docs/api.md has
+the rules). The jq is written once (`executionKey` in `_helpers.tpl`) and spliced into every stage.
 
 - **`observeApiRef`** (`*-authenticationexecution-observe`) GETs the flow's
   executions, selects this one among the **level-0** entries and composes
@@ -113,10 +116,9 @@ are realm-unique). Natural key: `(realm, flowAlias, provider)` for executions,
   **by construction** (no move operations). Create is re-invoked each reconcile
   until observe reports existence, so the non-idempotent POST is safe *precisely
   because observe gates it* (it fires only when absent).
-- **`updateApiRef`** re-lists, PUTs the desired `requirement`, converges
-  **priority drift by delete + re-create** (priority is immutable in Keycloak;
-  two iterator stages gated on the same drift condition — an empty iterator
-  array is the "does not apply" case), and applies the authenticator `config`
+- **`updateApiRef`** re-lists, PUTs the entry once with the desired `requirement` and `priority` (a changed priority
+  needs Keycloak 25.0.0 or later), and the observe reports in `status.reason` when the entry with this id does not have
+  the priority (nothing is deleted to move it), and applies the authenticator `config`
   (POST `.../executions/{id}/config` when none is attached, idempotent PUT
   `.../authentication/config/{id}` otherwise).
 - **`deleteApiRef`** re-lists and DELETEs by id, tolerating an already-gone
@@ -180,12 +182,10 @@ Operational findings from that run (wire these into any real deployment):
    rejected by the API server. This chart's asset declares the observe-composed
    fields on the get response schema for exactly that reason.
 
-**Documented limitations (all converge, none corrupt):** priority drift is
-converged by recreate — the recreated execution lands `DISABLED` (and a
-recreated **subflow** lands empty; its children CRs re-create themselves on
-their following reconciles), so requirement/config settle one-two resyncs later;
-config drift covers the DECLARED keys only (the observe also reads the attached config; a key Keycloak holds that the CR does not declare is not compared, and the update PUT sends the declared keys); duplicate providers under the same
-parent are not distinguishable (declare one CR per `(flowAlias, provider)`);
+**Documented limitations (all converge, none corrupt):** a changed priority is
+applied in place from Keycloak 25.0.0 (on older versions the observe reports it in `status.reason`);
+config drift covers the DECLARED keys only (the observe also reads the attached config; a key Keycloak holds that the CR does not declare is not compared, and the update PUT sends the declared keys); several steps of one provider under the same
+parent are told apart by `spec.priority` (give each its own; see docs/api.md), a step made by hand that no object stands for is left alone;
 the **natural-key fields are create-only** — editing `provider`/`flowAlias`/
 `alias`/`subFlow` on a live CR re-targets the reconcile at a *new* execution and
 orphans the old one (delete + re-create the CR instead); mutation-stage errors

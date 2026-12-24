@@ -15,7 +15,7 @@ spec:
     # `flowAlias` (top-level flow alias or subflow alias - aliases are realm-unique).
     # Keycloak's executions API is create-then-mutate: create at .../executions/execution
     # (the `priority` ordering weight is honored at create - verified live on 26.0.8 -
-    # but IMMUTABLE afterwards), requirement via a flow-scoped PUT. So the four
+    # and moved afterwards by the flow-scoped PUT from Keycloak 25.0.0), requirement via that same PUT. So the four
     # lifecycle verbs are DELEGATED to Snowplow RESTActions via
     # observeApiRef/createApiRef/updateApiRef/deleteApiRef (see
     # templates/restactions-authenticationexecution.yaml and docs/ARCHITECTURE.md).
@@ -40,7 +40,6 @@ spec:
       - configNotCompared
       - steps
       - stepsConfigured
-      # Declared, not filled: status fields of a RestDefinition can only be appended, so a later release that has this one can go back to this version.
       - reason
     # The get verb's {executionId} path param is server-generated - resolved from
     # status.id via requestFieldMapping, never part of the spec.
@@ -63,7 +62,7 @@ spec:
           - inPath: executionId
             inCustomResource: status.id
     # Observe: list the parent flow's executions, select this one (level 0 +
-    # provider / subflow alias), compose {found,id,requirement,index,level,priority,configured,configValues,configNotCompared}
+    # provider / subflow alias, and for a step the object's own entry by the key, see executionKey in _helpers.tpl), compose {found,id,requirement,index,level,priority,configured,configValues,configNotCompared}
     # (configValues: the values of the attached authenticator config, from GET .../authentication/config/{id}, WITHOUT the settings Keycloak
     # describes as secret (GET .../authentication/config-description/{providerId}); configNotCompared: the names of those settings).
     observeApiRef:
@@ -72,16 +71,17 @@ spec:
       # Absent => create (composes with createApiRef; the non-idempotent POST is
       # gated by this observe, so it only fires while the execution is missing).
       notFoundExpr:
-        inline: '(.status.found // false) | not'
+        inline: '((.status.found // false) | not) and ((.status.reason // "") == "")'
       # Drift => update: requirement mismatch, priority mismatch (Keycloak's native
-      # ordering weight, immutable post-create => the update RESTAction recreates), a
+      # ordering weight, moved in place from Keycloak 25.0.0, else reported in status.reason), a
       # declared-but-missing authenticator config, or a declared config key whose value differs
       # from what Keycloak holds. A secret setting (and every setting when Keycloak's description of the step cannot be read) is NOT compared:
       # its value is never read into the status. An empty value and a missing key count as equal (Keycloak does not keep an empty value). Only the DECLARED keys are compared: a key Keycloak holds that
       # the CR does not declare is not drift (the update PUT, when it runs, sends the declared keys).
       upToDateExpr:
         inline: >-
-          ((.status.requirement // "") == (.spec.requirement // "DISABLED"))
+          ((.status.reason // "") == "")
+          and ((.status.requirement // "") == (.spec.requirement // "DISABLED"))
           and ((.spec.priority == null) or ((.status.priority // -1) == .spec.priority))
           and ((.spec.config == null) or (.status.configured // false))
           and (((.status.configValues // {}) as $live | (.status.configNotCompared // []) as $skip

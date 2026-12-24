@@ -156,8 +156,8 @@ normal required spec field.
 ## KeycloakAuthenticationExecution — the delegated contract
 
 `KeycloakAuthenticationExecution` is not a plain `RestDefinition`. Keycloak's
-`authentication/executions` API is create-then-mutate (`priority` honored at create,
-immutable afterwards; `requirement` via a flow-scoped PUT), so the four lifecycle verbs
+`authentication/executions` API is create-then-mutate (`priority` honored at create; `requirement`
+and, from Keycloak 25.0.0, `priority` by a flow-scoped PUT), so the four lifecycle verbs
 are **delegated to Snowplow `RESTAction`s** through `observeApiRef` / `createApiRef` /
 `updateApiRef` / `deleteApiRef` (`chart/templates/rd-authenticationexecution.yaml` +
 `restactions-authenticationexecution.yaml`).
@@ -172,15 +172,40 @@ are **delegated to Snowplow `RESTAction`s** through `observeApiRef` / `createApi
   `upToDateExpr` detects requirement / priority / config drift.
 - **create** — `POST …/executions/execution`, fired only while the execution is
   missing.
-- **update** — requirement mismatch, priority mismatch (immutable weight ⇒ recreate),
-  or a declared-but-missing authenticator config.
+- **update** — requirement mismatch, priority mismatch (one PUT of the entry with the new priority, which needs Keycloak 25.0.0 or later; the flow is read again and, if the
+  priority is not the declared one, `status.reason` says so and nothing is deleted), or a declared-but-missing authenticator config.
 - **delete** — plus a finalizer-verified `GET …/executions/{executionId}` that must
   404 before the finalizer is released.
+
+**A step's config is written before the step is switched on.** Keycloak creates a step `DISABLED`. For a step that declares `spec.config` the update writes the config
+first and switches the requirement on only when Keycloak shows a config on the step (the flow is read again in the same pass for this). Until then the requirement stays
+as it is, `status.reason` says that the config is not on the step yet, and the object retries by itself. A step that is already on is never switched off by this: if
+its config is missing, only the config is put back. Without `spec.config` nothing changes.
 
 **Adding a sub-flow to a flow people already sign in through.** The steps of a sub-flow are separate objects, written one after the other, and a half-built
 sub-flow that is already on can refuse people. With `spec.waitFor` (`executions: N`, `configured: M`; sub-flows only) it stays `DISABLED`, as Keycloak creates
 it, until it holds N steps (at any depth, requirement not `DISABLED`), M of them with an authenticator config. `status.steps` and `status.stepsConfigured` hold the
 same two numbers as they are now (sub-flows only), and it is switched on by itself once both are reached. A sub-flow that is already on is never switched off by the gate.
+
+**Which entry an object is.** A flow can hold several steps of one kind (two `conditional-user-attribute` steps in one sub-flow, say), so an
+object is not found by its provider alone. For a step, in this order: (1) the entry whose id is in the object's `status.id`, if it is a
+step of this flow with this provider and the object is its owner (when several objects carry one id, the oldest by `creationTimestamp`, then
+namespace, then name, is); (2) else an entry nobody owns with this provider and the object's `spec.priority` (two of them: the lower index
+is taken, the other is only named in the message and never deleted); (3) else the only entry nobody owns, when no other object has this provider in
+this flow; (4) else the step is created. So give every object of one provider in one flow its own `spec.priority`. Only objects with the same
+`configurationRef`, realm and `flowAlias` count, whichever namespace they live in. An entry that carries another object's id is never taken,
+changed or deleted by this one. Another object of the same configuration that declares or holds the same provider and priority makes the object
+refuse to create the step or to move its priority: `status.reason` names it, the object is not Ready, and the step is created, or moved, as soon as the priority is free (nothing raises: the text of a raised error does not reach the user, and a failed create would leave the object unable to tell whether the step exists). A sub-flow is still found by its display name.
+The other objects are read through the Kubernetes API (cluster-wide `list` of this kind, which the chart grants the controller with
+`executionIdentity`, as for `KeycloakClientFlowBinding`); if that list fails or is refused the observe raises (only that: the text is not shown, the cause is in the controller's log), nothing is written, and a
+delete waits. A step made by hand that no object stands for is left alone.
+A step object that declares no `spec.priority` while another object has the same provider in the flow (and has no entry of its own yet) gets `status.reason` "set spec.priority on both" and creates nothing. A Keycloak before 25.0.0 does not report the priority of a step in the listing and ignores it at create, so two steps of
+one provider cannot be told apart there: the second object gets a `status.reason` and creates nothing (a single step per provider is unaffected).
+**Swapping the priorities of two steps** (10 and 20 to 20 and 10) is refused for both, `status.reason` names the other; go through a third value (10 to 30, 20 to 10, 30 to 20).
+**Condition before the upgrade.** The controller's authn user (`keycloakauthenticationexecutions-<resourceGroup>-v1alpha1`) must be allowed to `list`
+`keycloakauthenticationexecutions` of the resource group, cluster-wide. The chart grants it while `executionIdentity.enabled` is not `false`; with it switched
+off, give the user that right yourself before the upgrade. Without it every step object (not sub-flows) is held until the right exists: the observe raises, nothing is written to Keycloak, and a delete waits.
+Going back: 0.33.0 and 0.32.1 can be applied; 0.32.0 and older are refused by Helm (the status fields of a RestDefinition can only be appended, and `reason` was added in 0.32.1). With these versions keep to one step of each kind per flow: take the second one out before you go back. Flows with one step of each kind need nothing.
 
 Ordering is declarative: `spec.priority` is Keycloak's native ascending weight (use
 spaced values, 10/20/30). The full delegation model is in

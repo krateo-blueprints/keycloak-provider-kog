@@ -46,6 +46,8 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
 
       - name: Stamp the CHART_VERSION placeholder for CI
         run: |
@@ -67,6 +69,14 @@ jobs:
           python3 -m pip install --quiet pyyaml
           jq --version
           python3 tests/delegation/run.py
+
+      - name: Execution key tests (tests/execution-key)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 tests/execution-key/run.py
+          python3 tests/execution-key/wiring.py
+          python3 tests/execution-key/config-first-analysis-selftest.py
 
       - name: Ready-sample classifier (tests/lib/test-ready-samples.sh)
         run: bash tests/lib/test-ready-samples.sh
@@ -91,6 +101,8 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
 
       - name: Start Keycloak ${{ matrix.keycloak }} (start-dev, throwaway)
         run: |
@@ -135,6 +147,8 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
 
       - name: Stamp the CHART_VERSION placeholder for CI
         run: |
