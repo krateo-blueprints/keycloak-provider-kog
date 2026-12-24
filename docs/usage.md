@@ -213,6 +213,29 @@ Client secrets of Microsoft Entra applications **expire** (at most 24 months). R
 routine, not exceptional: create the new Secret and repoint the ref as described above, before the old
 secret expires.
 
+## Realm languages: `supportedLocales`
+
+`KeycloakRealm` carries the languages of the realm's sign-in pages, account pages and mails, next to the two fields it
+already had:
+
+```yaml
+spec:
+  internationalizationEnabled: true
+  supportedLocales:
+    - en
+    - it
+  defaultLocale: en
+```
+
+- `supportedLocales` is a set. Keycloak returns it in its own order, so the controller compares it as a set (oasgen-provider
+  0.62.0 or later, the same floor as `enabledEventTypes`): listing the members in another order changes nothing, removing
+  one is an update, and `[]` removes them all. Leave the field out and the realm keeps what it holds.
+- Keycloak does not check the codes against the installed themes. A language no theme has texts for shows English.
+- The three fields work together: the list is used only while `internationalizationEnabled` is `true`.
+- The field exists from the chart version that adds it. An older chart's `KeycloakRealm` CRD does not know it, so the
+  API server PRUNES it at admission without an error: a realm applied with it on an older chart silently has no languages.
+  Install the chart first, then the realm.
+
 ## Realm user profile (0.7.0)
 
 Keycloak (24 and later) keeps one declarative **user profile** per realm: the list of user attributes

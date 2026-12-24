@@ -11,7 +11,9 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## Unreleased — KeycloakUserGroupMembership.accountId: memberships can be bound to an account id
+## 0.32.0 (unreleased)
+
+### KeycloakUserGroupMembership.accountId: memberships can be bound to an account id
 
 **Why.** A membership found its person by username, and a username can change (a rename) or later belong to somebody else. `expectedUserId` (0.29.0) refuses another account under the name, but a renamed account is then reported as "user id mismatch" and has to be recreated. An account id never changes.
 
@@ -21,9 +23,18 @@ Curated history; release notes live in GitHub Releases.
 
 **Upgrade.** The CRD is regenerated: `username` stops being required and `accountId` is added. An object made before stays valid, with its username, and keeps its membership (`user-group-membership` runs an upgrade leg from the published chart).
 
-**Going back.** A chart older than this one cannot serve an object that carries `accountId`; replace such objects by `username` objects before going back (docs/api.md, KeycloakUserGroupMembership). The `user-group-membership` upgrade leg goes back to the published chart and forward again. Measured (CI, published 0.31.0): memberships by name stay Ready and the people stay in their groups in both directions; an `accountId` object keeps its member state, but the older CRD prunes the field once the older controller writes the object, leaving neither field; a change of its spec is then refused by this chart (it has to be replaced), and deleting it works. On clusters without CRD validation ratcheting (read in the Kubernetes documentation, not measured) even the removal of its finalizer can be refused, so replace such objects before going back. The replacement order with `krateo.io/deletion-policy: orphan` on the old object leaves nobody out of the group; the plain order took 7 s out of the group in that run.
+**Going back.** A chart older than this one cannot serve an object that carries `accountId`; replace such objects by `username` objects before going back (docs/api.md, KeycloakUserGroupMembership). The `user-group-membership` upgrade leg goes back to the published chart and forward again. Measured (CI, published 0.31.0): memberships by name stay Ready and the people stay in their groups in both directions; an `accountId` object keeps its member state, but the older CRD prunes the field once the older controller writes the object, leaving neither field; a change of its spec is then refused by this chart (it has to be replaced), and deleting it works (Kubernetes v1.37.0: the finalizer is released and the person leaves the group; a label edit of such an object is accepted with a warning). Not measured: clusters without CRD validation ratcheting, where even the removal of its finalizer could be refused, so replace such objects before going back. The replacement order with `krateo.io/deletion-policy: orphan` on the old object leaves nobody out of the group; the plain order took 7 s and 11 s out of the group in two runs.
 
 **Not proven by the offline tests.** That snowplow accepts the `if` expression in `path` and the `.spec` in it, and that an id holding `/` is refused rather than split: those are the CI legs of `user-group-membership`.
+
+### KeycloakRealm: `supportedLocales`
+
+`KeycloakRealm.spec.supportedLocales` (array of strings, `uniqueItems: true`, so the CRD gets `x-kubernetes-list-type: set`) was missing although
+`internationalizationEnabled` and `defaultLocale` were there, so a realm could not be given a second language through the chart. Optional; omitted
+= the realm keeps what it holds. Keycloak keeps the locales as a set and answers in its own order: the controller compares it as a set (oasgen-provider
+0.62.0 or later, as for `enabledEventTypes`). An older chart prunes the field at admission without an error. No `additionalStatusFields` changed.
+Proof: `tests/realm-theme` with `FIELD_TYPE=set` (create in an unsorted order, removal, drift repair, left alone when omitted, and no update call
+for the order Keycloak answers in; editing the list writes once, also when only its order changes), one more matrix entry of the `realm-theme` workflow.
 
 ## Unreleased — KeycloakAuthenticationExecution: `spec.waitFor`, a sub-flow is switched on only when it is complete
 
