@@ -36,13 +36,13 @@ Curated history; release notes live in GitHub Releases.
 Proof: `tests/realm-theme` with `FIELD_TYPE=set` (create in an unsorted order, removal, drift repair, left alone when omitted, and no update call
 for the order Keycloak answers in; editing the list writes once, also when only its order changes), one more matrix entry of the `realm-theme` workflow.
 
-## Unreleased — KeycloakAuthenticationExecution: `spec.waitFor`, a sub-flow is switched on only when it is complete
+## 2026-12-23 — 0.31.0: KeycloakAuthenticationExecution: `spec.waitFor`, a sub-flow is switched on only when it is complete
 
 A sub-flow added to a flow that is in use was switched on as soon as it existed, before its own steps were all there; a sign-in in those seconds could be
 refused. `spec.waitFor` (`executions`, `configured`) keeps it `DISABLED` until its steps are there. Optional and only for sub-flows; without it nothing changes.
 New status fields on sub-flows, `steps` and `stepsConfigured`: the two numbers as they are now.
 
-## Unreleased — KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
+## 2026-12-23 — 0.31.0: KeycloakAuthenticationExecution: the config VALUES are compared, and the config update path is Keycloak's
 
 **Why.** The execution kind adopts the steps of a realm's built-in flows (for example `reset-credential-email` of "reset credentials") and sets an
 authenticator config on them. Drift detection of that config was presence-only: once a config was attached, changing a value in `spec.config` (say
@@ -83,7 +83,7 @@ differs (never applied before) is now updated once. oasgen-provider regenerates 
 oasgen-provider lets the status fields of a RestDefinition only be appended. 0.31.0 has four new ones on KeycloakAuthenticationExecution (`configValues`, `configNotCompared`,
 `steps`, `stepsConfigured`), so 0.28.0 is refused after it. 0.28.1 is 0.28.0 with these four declared and not filled: from 0.31.0 go back to 0.28.1, not to 0.28.0.
 
-## 2026-12-22 — KeycloakRealmFlowBinding (unreleased)
+## 2026-12-22 — 0.28.0: KeycloakRealmFlowBinding
 
 **Why.** A new realm cannot name a custom authentication flow when it is created (Keycloak answers 500: the flow does not exist yet and cannot exist
 before the realm), and a realm flow can only be rebound, never unbound.
@@ -98,7 +98,7 @@ Both flow bindings (realm and client) take an optional `spec.waitFor` (`executio
 so a flow applied together with its steps is never live half-built; without it the behaviour is as before. Proven by the `realm-flow-binding` workflow, including a sign-in loop
 that sees no failed sign-in while flow, steps and binding are applied and deleted.
 
-## 2026-12-22 — unreleased: `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
+## 2026-12-22 — 0.28.0: `KeycloakIdentityProvider.postBrokerLoginFlowAlias`
 
 **Why.** Requiring a second factor at every sign-in route needs the flow that runs after a sign-in through an identity provider to be declared, as
 `firstBrokerLoginFlowAlias` already is.
@@ -109,7 +109,7 @@ that sees no failed sign-in while flow, steps and binding are applied and delete
 removes the flow, and **any update that does not name the flow removes one set by hand**; an unknown alias leaves Keycloak as it was and shows on the CR
 (`Ready=False`, `Synced=False` "update failed: unexpected status: 500"); a flow in use cannot be deleted, so unbind first.
 
-## 2026-12-22 — unreleased: `KeycloakRealm.editUsernameAllowed`
+## 2026-12-22 — 0.30.0: `KeycloakRealm.editUsernameAllowed`
 
 **Why.** A username names one person in the records of every connected system, so an installation may want it fixed. A realm could not declare
 the setting, so a change made in the console stayed.
@@ -120,7 +120,7 @@ omits it leaves Keycloak's value alone. The proof `tests/realm-theme/run.sh` now
 value to set by hand in the "unset" arm (`THEME_U`), and the workflow `realm-theme` runs the boolean as a third field on the same oasgen and
 Keycloak versions.
 
-## 2026-12-22 — unreleased: `KeycloakRealm.accountTheme`
+## 2026-12-22 — 0.28.0: `KeycloakRealm.accountTheme`
 
 **Why.** A realm's account console could not be given a theme declaratively, so a realm using a custom account theme had
 it set by hand.
@@ -180,7 +180,7 @@ Keycloak 26's names and types. All are optional and an omitted field is not sent
 `tests/realm-password-policy/run.sh` (workflow `realm-password-policy`) proves that, with a hand-set policy and brute force surviving an update, and
 the declared path: read-back, weak password refused and strong accepted, lockout after 5 failures and recovery after the wait, expiry (a user re-imported with a past credential createdDate), and SSO session caps (max lifespan and idle timeout measured).
 
-## 2026-12-19 — unreleased: `KeycloakUserProfile` applies a policy added to an otherwise matching profile
+## 2026-12-19 — 0.24.0: `KeycloakUserProfile` applies a policy added to an otherwise matching profile
 
 Keycloak returns `unmanagedAttributePolicy` from `GET /users/profile` only once a policy is set, and the default compare skips a spec key the
 observed object lacks. So adding the policy to a profile whose attributes already matched read "up to date" and was never sent (measured in the
@@ -188,7 +188,7 @@ observed object lacks. So adding the policy to a profile whose attributes alread
 minutes after the policy was added). The RestDefinition now lists `unmanagedAttributePolicy` in `requirePresentFields`; a spec that leaves the
 policy out is not compared. Proof: step F of `tests/user-attributes/run.sh`.
 
-## 2026-12-17 — unreleased: `KeycloakUser.attributes` (create-only)
+## 2026-12-19 — 0.24.0: `KeycloakUser.attributes` (create-only)
 
 **Why.** A realm standing in for an external identity provider needs test users with attributes (for example `department=engineering`)
 that a client mapper puts into a claim or SAML attribute, which the broker then maps to a group. The user kind had no way to declare
@@ -331,7 +331,7 @@ namespace a rival is detected. Those assertions stay in the rehearsal as `KNOWN-
 if they start to pass. Until it ships, do not declare `authenticationFlowBindingOverrides` on a KeycloakClient whose client
 has a KeycloakClientFlowBinding.
 
-## 2026-12-12 — unreleased: `KeycloakRealm.emailTheme`
+## 2026-12-12 — 0.20.0: `KeycloakRealm.emailTheme`
 
 `spec.emailTheme` is added next to `loginTheme`, for realms whose set-password and verify-email mails use a custom email
 theme. It is one property in `assets/realm.yaml`; create, update and the drift comparison take it from the request schema,
@@ -339,7 +339,7 @@ as for `loginTheme`, so there is no RestDefinition change and no new status fiel
 value alone. Proof: `tests/realm-email-theme/run.sh` on a real Keycloak (create, update, drift repair, unset), workflow
 `realm-email-theme`.
 
-## 2026-12-09 — unreleased: `KeycloakUser.enabled` and `requiredActions` are create-only (#111)
+## 2026-12-10 — 0.19.1: `KeycloakUser.enabled` and `requiredActions` are create-only (#111)
 
 **Why.** Two owners wrote a user's `enabled`: this chart's controller and identity-lifecycle, which deactivates a leaver
 through the admin API. With `enabled: true` declared the controller re-enabled the account at its next poll (measured on
@@ -609,7 +609,7 @@ oasgen-provider 0.83.0 a findby **refuses** two matching items, and Keycloak's d
 match. Adding `configurationFields` to an RD that had none is accepted by admission (measured with a server dry-run),
 and the provider regenerates the Configuration CRD on the `spec.resource` hash change.
 
-## 2026-11-17 — unreleased: floors 0.78.0; KeycloakUser `groups` is create-only
+## 2026-11-18 — 0.11.0: floors 0.78.0; KeycloakUser `groups` is create-only
 
 **Floors raised to oasgen-provider and oasgen-provider-crd `>= 0.78.0`.** oasgen-provider retracted
 0.77.0: on a findby-addressed kind a create whose outcome cannot be determined stays Creating forever
