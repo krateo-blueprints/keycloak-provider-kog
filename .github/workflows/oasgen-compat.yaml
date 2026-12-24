@@ -1,0 +1,82 @@
+name: oasgen-compat
+
+# Compatibility check of oasgen-provider and rest-dynamic-controller releases against keycloak-config-kog and the released
+# krateo-keycloak-realm chart, on a throwaway kind cluster with a real Keycloak: see tests/oasgen-compat/run.sh. Run by hand
+# (workflow_dispatch, or a push to the branch ci/oasgen-compat, which uses the defaults below); public charts and images only, no secrets.
+on:
+  push:
+    branches:
+      - ci/oasgen-compat
+    paths:
+      - "tests/oasgen-compat/**"
+      - ".github/workflows/oasgen-compat.yaml"
+  workflow_dispatch:
+    inputs:
+      oasgen_from:
+        description: "oasgen-provider release installed first"
+        default: "1.16.0"
+      oasgen_to:
+        description: "oasgen-provider release to upgrade to (empty or equal to the first: a fresh install of it)"
+        default: "1.19.0"
+      kog_version:
+        description: "keycloak-config-kog release, or local for this checkout"
+        default: "0.27.0"
+      realm_chart_version:
+        description: "released krateo-keycloak-realm chart"
+        default: "0.24.0"
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: oasgen ${{ matrix.from }} to ${{ matrix.to }} / kog ${{ inputs.kog_version || '0.27.0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - from: "${{ inputs.oasgen_from || '1.16.0' }}"
+            to: "${{ inputs.oasgen_to || '1.19.0' }}"
+          - from: "1.18.0"
+            to: "${{ inputs.oasgen_to || '1.19.0' }}"
+          - from: "${{ inputs.oasgen_to || '1.19.0' }}"
+            to: "${{ inputs.oasgen_to || '1.19.0' }}"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Install pyyaml
+        run: python3 -m pip install --quiet pyyaml
+
+      - name: Prove
+        env:
+          OASGEN_FROM: ${{ matrix.from }}
+          OASGEN_TO: ${{ matrix.to }}
+          KOG_VERSION: ${{ inputs.kog_version || '0.27.0' }}
+          REALM_CHART_VERSION: ${{ inputs.realm_chart_version || '0.24.0' }}
+          OUT: ${{ runner.temp }}/out
+        run: tests/oasgen-compat/run.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### oasgen ${{ matrix.from }} to ${{ matrix.to }}, kog ${{ inputs.kog_version || '0.27.0' }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |^TABLE|^SUMMARY|^admin events|^restart|^images|^RestDefinitions|^CRDs' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: oasgen-compat-${{ matrix.from }}-to-${{ matrix.to }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
