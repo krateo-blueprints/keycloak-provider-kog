@@ -14,12 +14,6 @@ name: stepup-ladder-rehearsal
 # edit is recorded in the uploaded artifact, never a failure.
 on:
   workflow_dispatch:
-    inputs:
-      only:
-        description: 'Run only the arms whose name contains this text (empty = all); the other jobs start and skip every step'
-        required: false
-        default: ''
-        type: string
   pull_request:
     paths:
       - "demo/stepup-ladder-krateo/**"
@@ -123,33 +117,19 @@ jobs:
             keycloak: "26.8.3"
             chart_version: "0.10.0"
     steps:
-      # The "only" input of a manual run. A job cannot be skipped by its matrix values, so every step but this one is gated on it. The job name is
-      # not available to a step: the same text is built here (keep the two in step).
-      - name: Gate (the "only" input of a manual run)
-        id: gate
-        env:
-          ARM: rehearse (kog ${{ matrix.kog }}${{ matrix.upgrade_from && format(' upgraded from {0}', matrix.upgrade_from) || '' }}, oasgen ${{ matrix.oasgen }}, authn ${{ matrix.authn }}${{ matrix.snowplow && format(', snowplow {0}', matrix.snowplow) || '' }}${{ matrix.keycloak && format(', Keycloak {0}', matrix.keycloak) || '' }})
-          ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}
-        run: |
-          if [ -z "$ONLY" ] || [[ "$ARM" == *"$ONLY"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "skipped: '$ARM' does not contain '$ONLY'"; fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.run == 'true'
         with:
           # The upgrade arm extracts the demo at the merge base with main.
           fetch-depth: 0
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        if: steps.gate.outputs.run == 'true'
 
       # Installs the kind binary only; ci/rehearse.sh creates its own cluster with an explicit kubeconfig.
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
-        if: steps.gate.outputs.run == 'true'
         with:
           install_only: true
 
       - name: Rehearse
-        if: steps.gate.outputs.run == 'true'
         env:
           KOG_VERSION: ${{ matrix.kog }}
           # Empty = the script default (the published blueprint chart 0.4.2, Keycloak 26.6.3); 0.10.0 carries operator and server 26.8.3.
@@ -165,7 +145,7 @@ jobs:
         run: demo/stepup-ladder-krateo/ci/rehearse.sh
 
       - name: Summary (claims and verdicts only)
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always()
         env:
           OUT: ${{ runner.temp }}/out
         run: |
@@ -185,7 +165,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always()
         with:
           name: rehearsal-kog-${{ matrix.kog }}${{ matrix.upgrade_from && format('-from-{0}', matrix.upgrade_from) || '' }}-oasgen-${{ matrix.oasgen }}-authn-${{ matrix.authn }}${{ matrix.snowplow && format('-snowplow-{0}', matrix.snowplow) || '' }}${{ matrix.keycloak && format('-kc{0}', matrix.keycloak) || '' }}
           path: ${{ runner.temp }}/out
