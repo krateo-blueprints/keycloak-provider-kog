@@ -106,7 +106,7 @@ subjects:
 ---
 {{- /* KeycloakClientFlowBinding lists the KeycloakClient CRs of ITS OWN namespace to detect a second writer of the same
 override key (restactions-clientflowbinding.yaml), and a binding may live in any namespace, so the grant is cluster-wide.
-It is the narrowest one that works: ONLY `list`, ONE resource, bound to ONLY this controller's authn identity (a `User`
+It is the narrowest one that works: ONLY `list`, TWO resources (the KeycloakClient CRs for the second-writer guard, and its own kind to find the owner of a slot), bound to ONLY this controller's authn identity (a `User`
 named after its authn ServiceAccount CR above), never to the group krateo:rdc that every delegated kind's controller
 shares. */}}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -137,6 +137,79 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: User
     name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.clientflowbinding.kind) .Values.resourceGroup }}
+{{- end }}
+{{- /* The CLAIM of a flow-binding slot (see the claim in _helpers.tpl): a coordination.k8s.io Lease in the release namespace. The controller of a
+flow-binding kind needs, for its own identity ONLY (a `User` named after its authn ServiceAccount CR above): get, create, update and delete on
+leases of that ONE namespace, and get and list of its own kind cluster-wide (the holder of a claim lives in any namespace; the list is read
+only to find a successor). Nothing else, and not the shared group krateo:rdc. */}}
+{{- range $k := list "realmflowbinding" "clientflowbinding" }}
+{{- $d := get $kogRD $k }}
+{{- if and $d.enabled (ne (toString $ei.enabled) "false") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $.Release.Namespace }}-{{ $.Release.Name }}-{{ $k }}-read-bindings
+  labels:
+    {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
+rules:
+  - apiGroups:
+      - {{ $.Values.resourceGroup }}
+    resources:
+      - {{ lower $d.kind }}s
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $.Release.Namespace }}-{{ $.Release.Name }}-{{ $k }}-read-bindings
+  labels:
+    {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $.Release.Namespace }}-{{ $.Release.Name }}-{{ $k }}-read-bindings
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $d.kind) $.Values.resourceGroup }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $.Release.Name }}-{{ $k }}-claims
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
+rules:
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - update
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-{{ $k }}-claims
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Release.Name }}-{{ $k }}-claims
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $d.kind) $.Values.resourceGroup }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
