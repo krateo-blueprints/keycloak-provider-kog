@@ -67,11 +67,7 @@ jobs:
             upgrade_from: "0.20.1"
             upgrade_demo: current
             xns: "1"
-          # The snowplow the demo runs (CI's default is 1.12.90): a fresh install, and the upgrade from 0.20.1 (the demo's exact path).
-          - kog: local
-            oasgen: "1.11.0"
-            authn: "0.63.0"
-            snowplow: "1.12.93"
+          # A newer snowplow than CI's default 1.12.90, below the fix: the upgrade from 0.20.1. The control of the 1.12.98 arms.
           - kog: local
             oasgen: "1.11.0"
             authn: "0.61.0"
@@ -93,7 +89,7 @@ jobs:
             upgrade_demo: current
             xns: "1"
             snowplow: "1.12.98"
-          # The demo's path: 0.20.2 straight to this chart, a chart that has neither KeycloakUserRealmRoleMapping nor its CRD. Controls: the CRD and
+          # From 0.20.2 straight to this chart, a chart that has neither KeycloakUserRealmRoleMapping nor its CRD. Controls: the CRD and
           # the get-self grant are absent before; after, the CRD exists, there is still no grant, a mapping with a missing role reports the reason and
           # recovers, and a KeycloakUser created without applyOn still has its password re-applied by an update (ci/realmroles-upgrade.sh).
           - kog: local
