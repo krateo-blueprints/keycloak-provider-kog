@@ -31,6 +31,8 @@ KC_PUBLIC_URL=https://keycloak.example.com
 KC_URL=http://keycloak-service.keycloak-system.svc.cluster.local:8080
 AUTHN_URL=http://authn.krateo-system.svc.cluster.local:8082
 KOGV=${KOG_VERSION:?KOG_VERSION} REALMV=${REALM_VERSION:-0.7.5} OASGENV=${OASGEN_VERSION:?OASGEN_VERSION} SNOWV=${SNOWPLOW_VERSION:-1.12.90} AUTHNV=${AUTHN_VERSION:-0.61.0} KCCHARTV=${KC_CHART_VERSION:-0.4.2}
+# binding-e2e.sh decides what is a known defect by the snowplow version (snowplow#1815 is fixed from 1.12.98): it must be told, and it fails when it is not.
+export SNOWPLOW_VERSION=$SNOWV
 cleanup() {
   rc=$?
   echo "== cleanup rc=$rc $(now)"

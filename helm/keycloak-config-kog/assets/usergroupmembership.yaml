@@ -6,7 +6,7 @@ info:
     ONE group. Keycloak ignores `groups` on a user update (it applies only at create), and the membership
     endpoints address the user and the group only by server UUIDs, so the RestDefinition delegates its lifecycle
     to Snowplow RESTActions (observeApiRef/createApiRef/updateApiRef/deleteApiRef) that resolve the user by
-    username and the group by path. Keycloak has no per-membership GET (the user's group list is the only read),
+    username (or by account id, spec.accountId) and the group by path. Keycloak has no per-membership GET (the user's group list is the only read),
     so no get verb is declared - existence is the observe RESTAction's membership test (notFoundExpr) and the
     delete RESTAction verifies its own outcome. This OAS exists to generate the CRD spec shape from the create
     request body. The status fields are typed by the RestDefinition's observeApiRef.statusSchema. Declares the
@@ -29,23 +29,31 @@ components:
       description: The membership of ONE user (username) in ONE group (group, by path). The CR owns that ONE
         membership; the user's other memberships are never read for convergence nor touched. Creating the CR
         joins, deleting it leaves (the user and the group are untouched). A membership removed by hand is joined
-        again on a later reconcile. The natural key is (realm, username, group); username and group are
+        again on a later reconcile. The natural key is (realm, username or accountId, group); username, accountId and group are
         immutable (a change is refused at admission, because it would join the new target and leave the old
         membership in place - delete the CR and create another to move), and realm is effectively create-only
         like the other delegated kinds. Until the user and the group both exist the CR stays unready and
         retries; status.reason says which is missing.
       required:
-      - username
       - group
       x-kubernetes-validations:
+      - rule: has(self.username) != has(self.accountId)
+        message: exactly one of username and accountId must be set
+      - rule: '!has(self.expectedUserId) || has(self.username)'
+        message: expectedUserId is allowed only together with username (accountId already names the account by its id)
       - rule: has(self.expectedUserId) == has(oldSelf.expectedUserId)
         message: expectedUserId can neither be added to nor removed from an existing membership, it is set when the object is created
+      - rule: has(self.username) == has(oldSelf.username)
+        message: username can neither be added to nor removed from an existing membership, it is set when the object is created
+      - rule: has(self.accountId) == has(oldSelf.accountId)
+        message: accountId can neither be added to nor removed from an existing membership, it is set when the object is created
       properties:
         username:
           type: string
           minLength: 1
           description: Username (not the UUID) of the user. Matched exactly, and case-insensitively because
-            Keycloak stores usernames in lower case.
+            Keycloak stores usernames in lower case. Exactly one of username and accountId is set. For an object
+            that uses accountId, status.username is the name the account has now.
           x-kubernetes-validations:
           - rule: self == oldSelf
             message: username is immutable after create, changing it would join the new user and leave the old membership in place
@@ -77,6 +85,21 @@ components:
           x-kubernetes-validations:
           - rule: self == oldSelf
             message: expectedUserId is immutable after create
+        accountId:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            Optional, instead of username (exactly one of the two). The id of the account at the identity provider. The
+            person is found BY THIS ID, whatever the account is called, also after it is renamed; no lookup by name
+            happens. The id is escaped as one path segment in every call. An id nobody has is "user not found" (status.member
+            stays false, the reason says so without failing, and it converges when the account exists); an answer that is
+            not a clear 404, or that carries another id, is an error and never read as "absent". status.userId is the id
+            found and status.username the name the account has now. Not allowed together with expectedUserId. Immutable,
+            and it can neither be added to nor removed from an existing object.
+          x-kubernetes-validations:
+          - rule: self == oldSelf
+            message: accountId is immutable after create
 paths:
   /admin/realms/{realm}/users/{userId}/groups/{groupId}:
     put:

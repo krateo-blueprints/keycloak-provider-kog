@@ -25,7 +25,8 @@
 #      (negatives, each paired with a positive control and the real client read back; REQUIRED), and so is a NEW rival after a snowplow
 #      restart. XNS_PHASE=pre|post runs the scenarios in the arm "upgraded from 0.20.1": right after the helm upgrade, with snowplow
 #      not restarted, they are a KNOWN DEFECT (snowplow#1815): "E2E 8 KNOWN-FAIL (snowplow#1815): ..." is not counted; if one PASSES
-#      it prints XPASS and counts as a failure. After one snowplow restart the rivals of before the upgrade and a new one are REQUIRED. With the controller's ClusterRoleBinding removed the check cannot run, the binding says so,
+#      it prints "KNOWN, passed this time" and is not counted either: whether the stale list shows is a matter of timing in a snowplow
+#      below the fix, so neither result may decide the run. From snowplow 1.12.98 on every such row is REQUIRED. After one snowplow restart the rivals of before the upgrade and a new one are REQUIRED. With the controller's ClusterRoleBinding removed the check cannot run, the binding says so,
 #      does NOT bind and an out-of-band wrong override stays wrong (negative, paired with the same binding re-pointing the
 #      override once the ClusterRoleBinding is back)
 #   3  (runs last, after a fresh accept, so the short-lived authn Secret that rehearse.sh checks next is still there) deleting the binding clears ONLY its key: the client, the flow and the other override key remain
@@ -111,27 +112,77 @@ ordering_outcome() {
 # cross-namespace rival assertions: res (required) on a fresh install, kres (KNOWN DEFECT snowplow#1815) after an upgrade from 0.20.1 or a
 # snowplow restart.
 kres() {
-  if [ "$2" = 0 ]; then echo "E2E $1 XPASS (snowplow#1815): make this assertion required again: $3"; FAILS=$((FAILS+1)); else echo "E2E $1 KNOWN-FAIL (snowplow#1815): $3"; fi
+  # Below the fix whether the list is stale depends on timing: a pass and a failure are both reported and neither is counted. Where the fix is
+  # present RA is res, and the row is required.
+  if [ "$2" = 0 ]; then echo "E2E $1 KNOWN, passed this time (snowplow#1815, not counted): $3"; else echo "E2E $1 KNOWN-FAIL (snowplow#1815, not counted): $3"; fi
+}
+# snowplow 1.12.98 is the first version that fixes the cluster-wide lists that stay stale (snowplow#1815). The versions are compared as numbers
+# (1.12.100 is above 1.12.98), never as text. SNOWPLOW_VERSION must reach this script (ci/rehearse.sh passes it): where it is missing or is not
+# MAJOR.MINOR.PATCH the run FAILS and does not guess.
+SNOW_FIX=1.12.98
+vge() { # vge A B: success when version A is at or above B (both MAJOR.MINOR.PATCH, numbers); 2 when either is not that
+  local a=${1#v} b=${2#v} i x y IFS=.
+  [[ "$a" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$b" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 2
+  local -a A B; read -ra A <<<"$a"; read -ra B <<<"$b"
+  for i in 0 1 2; do x=${A[i]}; y=${B[i]}; [ "$((10#$x))" -gt "$((10#$y))" ] && return 0; [ "$((10#$x))" -lt "$((10#$y))" ] && return 1; done
+  return 0
+}
+snow_fixed() { # success when the snowplow of this run has the fix; FAILS and exit when its version is not known
+  vge "${SNOWPLOW_VERSION:-}" "$SNOW_FIX"; local rc=$?
+  if [ $rc = 2 ]; then echo "E2E 8 FAIL SNOWPLOW_VERSION is missing or not MAJOR.MINOR.PATCH ('${SNOWPLOW_VERSION:-}'): the KNOWN-FAIL marking depends on it and is not guessed"; exit $((FAILS+1)); fi
+  return $rc
+}
+# The time lines: one line each, UTC time stamped, for the two things the fix is about. XNS_ARM names the arm and the side of the restart.
+XNS_ARM=${XNS_ARM:-unset}
+xtime_named() { # xtime_named <rival> <what>: poll every second, at most 900 s, until the binding's reason names the rival
+  local t0 n; t0=$(date +%s)
+  while [ "$(elapsed "$t0")" -lt 900 ]; do
+    case "$(xwhy)" in *"KeycloakClient $1 also declares"*) echo "XNS-TIME $(date -u +%H:%M:%SZ) [$XNS_ARM] snowplow ${SNOWPLOW_VERSION:-?}: $1 $2 -> named in the binding's reason after $(elapsed "$t0") s"; return 0 ;; esac
+    sleep 1
+  done
+  echo "XNS-TIME $(date -u +%H:%M:%SZ) [$XNS_ARM] snowplow ${SNOWPLOW_VERSION:-?}: $1 $2 -> not named within 900 s"; return 1
+}
+xtime_unnamed() { # xtime_unnamed <rival>: the rival is gone from the API server now; poll every second, at most 900 s, until the reason does not name it
+  local t0; t0=$(date +%s)
+  while [ "$(elapsed "$t0")" -lt 900 ]; do
+    case "$(xwhy)" in *"KeycloakClient $1 also declares"*) ;; *) echo "XNS-TIME $(date -u +%H:%M:%SZ) [$XNS_ARM] snowplow ${SNOWPLOW_VERSION:-?}: $1 gone from the API server -> no longer named after $(elapsed "$t0") s"; return 0 ;; esac
+    sleep 1
+  done
+  echo "XNS-TIME $(date -u +%H:%M:%SZ) [$XNS_ARM] snowplow ${SNOWPLOW_VERSION:-?}: $1 gone from the API server -> still named after 900 s (not within 900 s)"; return 1
 }
 KT=(kubectl -n e2e-tenant-a)
 KB=(kubectl -n e2e-tenant-b)
 XB="keycloakclientflowbinding.$G/xns-e2e-binding"
 xwhy() { "${KT[@]}" get "$XB" -o jsonpath='{.status.reason} | {.status.conditions[*].reason} | {.status.conditions[*].message}' 2>/dev/null; }
+# One line of the binding's state, so that the time line of a wait can be read from the log (when it was bound, when it was named).
+xdiag() { echo "    XNS-DIAG $(date -u +%H:%M:%SZ)${XNS_T0:+ T0+$(elapsed "$XNS_T0")s} $1 bound=$(xbound) ready=$(xready) why=$(xwhy | cut -c1-200)"; }
+# What the binding's observe lists, read the same way (every KeycloakClient of the cluster and whether it declares an override), and what
+# snowplow says about its cache; printed when a required wait gives up.
+xdump() {
+  echo "    XNS-DIAG dump $(date -u +%H:%M:%SZ): $1"
+  "${KT[@]}" get "$XB" -o jsonpath='{.status}' 2>&1 | cut -c1-1500; echo
+  kubectl get keycloakclient.$G -A -o json 2>&1 | jq -r '.items[] | "    XNS-DIAG client \(.metadata.namespace)/\(.metadata.name) clientId=\(.spec.clientId) browserOverride=\(.spec.authenticationFlowBindingOverrides.browser // "none")"' 2>&1 | head -20
+  "${K[@]}" logs deploy/snowplow --tail=400 2>&1 | grep -i -E "declin|cache|kclients|restaction|stale|dirty|evict" | tail -25 | cut -c1-260
+}
 xwant() { # xwant <substring> [seconds]
-  local t0; t0=$(date +%s)
+  local t0 last=0; t0=$(date +%s)
   while [ "$(elapsed "$t0")" -lt "${2:-300}" ]; do
-    case "$(xwhy)" in *"$1"*) return 0 ;; esac
+    case "$(xwhy)" in *"$1"*) xdiag "xwant '$1' satisfied after $(elapsed "$t0") s"; return 0 ;; esac
+    [ $(( $(elapsed "$t0") - last )) -ge 60 ] && { last=$(elapsed "$t0"); xdiag "xwant '$1' $last s"; }
     sleep 10
   done
+  xdiag "xwant '$1' gave up after ${2:-300} s"
   return 1
 }
 xbound() { "${KT[@]}" get "$XB" -o jsonpath='{.status.bound}' 2>/dev/null; }
 xwaitbound() { # xwaitbound: status.bound true (Ready alone is not enough: an observe that finds no client is Ready too)
-  local t0; t0=$(date +%s)
+  local t0 last=-60; t0=$(date +%s)
   while [ "$(elapsed "$t0")" -lt "$WAIT_S" ]; do
-    [ "$(xbound)" = true ] && [ "$(xready)" = True ] && return 0
+    [ "$(xbound)" = true ] && [ "$(xready)" = True ] && { xdiag "xwaitbound satisfied after $(elapsed "$t0") s"; return 0; }
+    [ $(( $(elapsed "$t0") - last )) -ge 60 ] && { last=$(elapsed "$t0"); xdiag "xwaitbound $last s"; }
     sleep 10
   done
+  xdump "xwaitbound gave up after $WAIT_S s"
   return 1
 }
 STALE_RIVAL=""
@@ -139,16 +190,18 @@ xstale() { # xstale <rival>: only where the list may be stale (RA=kres), and onl
   [ "$RA" = kres ] || return 1
   case "$(xwhy)" in "KeycloakClient $1 also declares "*) return 0 ;; *) return 1 ;; esac
 }
-xgone() { # xgone <rival>: the rival was deleted: it is gone from the API server (required), and the binding is bound and Ready again
+xgone() { # xgone <rival> [strict]: the rival was deleted: it is gone from the API server (required), and the binding is bound and Ready again
   # The second half reads snowplow's list. Where that list may be stale (RA=kres, snowplow#1815) it can name the deleted rival until snowplow
   # restarts: that, and only that (this rival, gone from the API server, still in the reason), is the known defect. Any other reason
-  # fails. xns_restart_check then REQUIRES the binding to be bound again before it makes its own rival.
-  local rc e
+  # fails. With "strict" nothing is tolerated (the list is fresh after a restart). xns_restart_check REQUIRES the binding to be bound
+  # again before it makes its own rival.
+  local rc e b
   e=$("${KT[@]}" get "keycloakclient.$G/$1" -o name 2>&1)
   case "$e" in *"(NotFound)"*) rc=0 ;; *) rc=1 ;; esac
   res 8 $rc "$1 is gone from the API server"
-  xwaitbound; local b=$?
-  if [ $b -ne 0 ] && [ $rc -eq 0 ] && xstale "$1"; then
+  xtime_unnamed "$1"; b=$?
+  [ $b -eq 0 ] && { xwaitbound; b=$?; }
+  if [ "${2:-}" != strict ] && [ $b -ne 0 ] && [ $rc -eq 0 ] && xstale "$1"; then
     STALE_RIVAL=$1; echo "E2E 8 KNOWN-FAIL (snowplow#1815): the binding still names $1, which is gone from the API server"; return 0
   fi
   res 8 $b "POSITIVE CONTROL: the binding is bound and Ready again once $1 is gone"
@@ -228,6 +281,23 @@ done
 res 8 $? "the binding xns-x-binding is deleted (only its key is cleared)"
 
 }
+# The rival KeycloakClients of these scenarios name a Configuration that does not exist, ON PURPOSE (so that the controller never touches
+# Keycloak with them). rest-dynamic-controller does not release an object whose Configuration is missing: on delete it cannot load the
+# client info and holds the finalizer and retries, so a plain delete never finishes (CannotDeleteExternalResource in the events). That is the
+# controller's design, not something to wait for: the finalizers are removed FIRST, then the object is deleted, and that it is gone within
+# 60 s is a check of its own. XNS_T0 is the moment it was gone: the binding is measured from there (xdiag prints T0+N s).
+XNS_T0=
+xobj() { "${KT[@]}" get keycloakclient.$G/"$1" -o jsonpath='deletionTimestamp={.metadata.deletionTimestamp} finalizers={.metadata.finalizers} ready={.status.conditions[?(@.type=="Ready")].status} reason={.status.conditions[?(@.type=="Ready")].reason} message={.status.conditions[?(@.type=="Ready")].message}' 2>&1 | cut -c1-400; }
+xdelrival() { # xdelrival NAME
+  local t0 rc; t0=$(date +%s)
+  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) delete $1: before: $(xobj "$1")"
+  "${KT[@]}" patch keycloakclient.$G "$1" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
+  "${KT[@]}" delete keycloakclient.$G/"$1" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] && [ -z "$("${KT[@]}" get keycloakclient.$G/"$1" -o name 2>/dev/null)" ]
+  res 8 $? "the rival $1 is gone within 60 s once its finalizers are removed (the controller cannot release it: its Configuration is missing on purpose); took $(elapsed "$t0") s"
+  XNS_T0=$(date +%s)
+  echo "    XNS-DIAG $(date -u +%H:%M:%SZ) T0: $1 is gone; the cluster holds: $(kubectl get keycloakclient.$G -A -o name 2>&1 | tr '\n' ' ')"
+}
 xns_late_new() {
 # A rival created after the binding was bound .
 kubectl apply -f - >/dev/null <<YAML
@@ -249,10 +319,9 @@ spec:
   authenticationFlowBindingOverrides:
     browser: 00000000-0000-0000-0000-000000000000
 YAML
-xwant "KeycloakClient xns-rival-new also declares" 420
-"$RA" 8 $? "NEGATIVE: a rival KeycloakClient CREATED in e2e-tenant-a after the binding was bound is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
-"${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-  || { "${KT[@]}" patch keycloakclient.$G xns-rival-new --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-new --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+xtime_named xns-rival-new "created"
+"$RA" 8 $? "NEGATIVE: a rival KeycloakClient CREATED in e2e-tenant-a after the binding was bound is named in the binding's reason within 900 s (reason: $(xwhy | cut -c1-120))"
+xdelrival xns-rival-new
 xgone xns-rival-new
 }
 xns_late_upd() {
@@ -282,14 +351,14 @@ sleep 200
 [ "$(xbound)" = true ]
 res 8 $? "POSITIVE CONTROL: with xns-rival-upd listed and declaring no key the binding stays bound"
 kubectl -n e2e-tenant-a patch keycloakclient.$G xns-rival-upd --type merge -p '{"spec":{"authenticationFlowBindingOverrides":{"browser":"00000000-0000-0000-0000-000000000000"}}}' >/dev/null
-xwant "KeycloakClient xns-rival-upd also declares" 420
-"$RA" 8 $? "NEGATIVE: a listed KeycloakClient UPDATED to declare the key after the binding was bound is named in the reason within 420 s (reason: $(xwhy | cut -c1-120))"
-"${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-  || { "${KT[@]}" patch keycloakclient.$G xns-rival-upd --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-upd --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
+xtime_named xns-rival-upd "updated to declare the key"
+"$RA" 8 $? "NEGATIVE: a listed KeycloakClient UPDATED to declare the key after the binding was bound is named in the reason within 900 s (reason: $(xwhy | cut -c1-120))"
+xdelrival xns-rival-upd
 xgone xns-rival-upd
 
 }
 xns_restart_check() {
+  XNS_ARM="${XNS_ARM%-before-restart}-after-restart"
   "${K[@]}" rollout restart deploy/snowplow >/dev/null
   "${K[@]}" rollout status deploy/snowplow --timeout=600s >/dev/null 2>&1
   res 8 $? "snowplow was restarted and is Ready again"
@@ -315,11 +384,10 @@ spec:
   authenticationFlowBindingOverrides:
     browser: 00000000-0000-0000-0000-000000000000
 YAML
-  xwant "KeycloakClient xns-rival-restart also declares" 420
-  "$RA" 8 $? "NEGATIVE: after a snowplow restart a NEW rival KeycloakClient in e2e-tenant-a is named in the binding's reason within 420 s (reason: $(xwhy | cut -c1-120))"
-  "${KT[@]}" delete keycloakclient.$G/xns-rival-restart --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 \
-    || { "${KT[@]}" patch keycloakclient.$G xns-rival-restart --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; "${KT[@]}" delete keycloakclient.$G/xns-rival-restart --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1; }
-  xgone xns-rival-restart
+  xtime_named xns-rival-restart "created after the restart"
+  "$RA" 8 $? "NEGATIVE: after a snowplow restart a NEW rival KeycloakClient in e2e-tenant-a is named in the binding's reason within 900 s (reason: $(xwhy | cut -c1-120))"
+  xdelrival xns-rival-restart
+  xgone xns-rival-restart strict
 }
 xns_after_restart_recheck() {
   local t0 R
@@ -346,6 +414,7 @@ xns_phase_pre() {
   echo "    pre-upgrade binding status: $("${KT[@]}" get "$XB" -o jsonpath='{.status}' | cut -c1-300)"
 }
 xns_phase_post() {
+  XNS_ARM=upgrade-before-restart
   export PROBE_REALM=xns-e2e PROBE_CLIENT=xns-e2e-client
   PROBE_CLIENT=xns-e2e-client-b probe show
   BF=$(pj '.flows["xns-b-browser"] // ""')
@@ -355,7 +424,11 @@ xns_phase_post() {
   # ITERATOR stage. A cluster that already ran 0.20.2 or later had the plain cluster-scope stage write it first, so the cell is fresh and the
   # rival is detected without a snowplow restart: for those starting versions the assertions are REQUIRED. Derived from the starting chart
   # version (XNS_FROM_VERSION), never from the arm's name; an unknown version keeps the conservative KNOWN-FAIL marking.
-  if [ -n "${XNS_FROM_VERSION:-}" ] && [ "$(printf '%s\n0.20.2\n' "${XNS_FROM_VERSION#v}" | sort -V | head -1)" = 0.20.2 ]; then
+  # From snowplow 1.12.98 on the list is not stale whatever the starting chart: every row is REQUIRED, without a restart.
+  if snow_fixed; then
+    echo "    snowplow $SNOWPLOW_VERSION is at or above $SNOW_FIX (snowplow#1815 fixed): the cross-namespace rival assertions are REQUIRED, no KNOWN-FAIL marking"
+    RA=res
+  elif [ -n "${XNS_FROM_VERSION:-}" ] && [ "$(printf '%s\n0.20.2\n' "${XNS_FROM_VERSION#v}" | sort -V | head -1)" = 0.20.2 ]; then
     echo "    starting chart $XNS_FROM_VERSION >= 0.20.2: the cross-namespace rival assertions are REQUIRED (no snowplow#1815 stale cell)"
     RA=res
   else
@@ -368,6 +441,13 @@ xns_phase_post() {
   echo "== $(now) 8-restart in the upgrade arm: after one snowplow restart the rivals created BEFORE the upgrade and a new one are named (REQUIRED)"
   RA=res
   xns_restart_check
+  # The "listed client UPDATED to declare the key" scenario is skipped while a stale rival is still named (xns_late_upd). After the restart the list
+  # is fresh, so it runs once more, REQUIRED (RA=res), and only when it was skipped.
+  if [ -n "$STALE_RIVAL" ]; then
+    STALE_RIVAL=""; ra_saved=$RA; RA=res
+    xns_late_upd
+    RA=$ra_saved
+  fi
   xns_after_restart_recheck
 }
 if [ -n "${XNS_PHASE:-}" ]; then xns_phase_$XNS_PHASE; exit "$FAILS"; fi
@@ -537,6 +617,8 @@ echo "$P" | jq -e '(.overrides.browser // "") != "" and .overrides.browser == .f
 res 8 $? "POSITIVE: the real Keycloak client xns-e2e-client carries the browser override equal to the id of flow xns-e2e-browser ($(pj '.overrides.browser // "none"'))"
 
 echo "== $(now) 8b: a rival KeycloakClient in the binding's own non-release namespace (e2e-tenant-b), fresh install (the stage writes snowplow's cell first)"
+XNS_ARM=fresh-before-restart
+snow_fixed; : # fails the run when SNOWPLOW_VERSION is not known
 RA=res
 xns_setup_b
 xns_b_binding

@@ -271,8 +271,20 @@ components:
             offlineSessionMaxLifespanEnabled is true. Keycloak's default is 5184000 (60 days).
         internationalizationEnabled:
           type: boolean
+        supportedLocales:
+          type: array
+          # A set: Keycloak keeps it as a Java Set and returns it in its own order, like enabledEventTypes.
+          uniqueItems: true
+          description: |
+            The languages the realm's sign-in pages, account pages and mails can be shown in, as locale codes (en, it, pt-BR).
+            Used only while internationalizationEnabled is true. Keycloak does not check them against the installed themes;
+            a language no theme has texts for shows the English ones. Leave it out to keep what the realm holds;
+            an empty list removes every locale.
+          items:
+            type: string
         defaultLocale:
           type: string
+          description: The language used when the browser asks for none of the supported ones. Used only while internationalizationEnabled is true.
         otpPolicyType:
           type: string
           description: totp or hotp.

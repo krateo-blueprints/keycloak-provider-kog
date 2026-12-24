@@ -71,6 +71,13 @@ To debug one resource, annotate it with `krateo.io/connector-verbose: "true"`. T
 surface is documented in
 [docs/configuration.md](docs/configuration.md).
 
+### Sign-in languages
+
+`KeycloakRealm` takes `internationalizationEnabled`, `supportedLocales` (a set of locale codes, compared as a set) and
+`defaultLocale`. All three are optional; left out, the realm keeps what it holds. An older chart prunes `supportedLocales` at
+admission without an error, so install the chart before applying a realm that uses it. Details in
+[docs/usage.md](docs/usage.md#realm-languages-supportedlocales).
+
 ## Examples
 
 - [examples/sso-realm](examples/sso-realm/README.md) — an end-to-end SSO realm

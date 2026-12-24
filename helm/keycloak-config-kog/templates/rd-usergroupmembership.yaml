@@ -15,6 +15,8 @@ spec:
     # address both only by UUID, so all lifecycle verbs are DELEGATED to Snowplow RESTActions
     # (templates/restactions-usergroupmembership.yaml) that resolve the user by username and the group by path.
     # Same shape as KeycloakClientOptionalClientScope: no get verb.
+    # `username` stays an identifier although spec.accountId may be used instead (identifiers are immutable in oasgen-provider):
+    # the RESTActions receive the whole spec, and for an object with accountId the status carries the account's current name there.
     identifiers:
       - realm
       - username

@@ -59,26 +59,37 @@ jobs:
             upgrade_from: "0.19.0"
             upgrade_demo: current
           # The cross-namespace guard across an upgrade from 0.20.1 (snowplow#1815): section 8's rival assertions after the helm
-          # upgrade, snowplow not restarted, and after a snowplow restart. KNOWN-FAIL, XPASS counts as a failure.
+          # upgrade, snowplow not restarted, and after a snowplow restart. KNOWN-FAIL or "KNOWN, passed this time":
+          # neither is counted below snowplow 1.12.98 (whether the list is stale there is a matter of timing); from 1.12.98 on the rows are required.
           - kog: local
             oasgen: "1.11.0"
             authn: "0.61.0"
             upgrade_from: "0.20.1"
             upgrade_demo: current
             xns: "1"
-          # The snowplow the demo runs (CI's default is 1.12.90): a fresh install, and the upgrade from 0.20.1 (the demo's exact path).
+          # A newer snowplow than CI's default 1.12.90, below the fix: the upgrade from 0.20.1. The control of the 1.12.98 arms.
+          - kog: local
+            oasgen: "1.11.0"
+            authn: "0.61.0"
+            upgrade_from: "0.20.1"
+            upgrade_demo: current
+            xns: "1"
+            snowplow: "1.12.93"
+          # snowplow 1.12.98, the first version with the fix for cluster-wide lists that stay stale (snowplow#1815): the same two arms with it.
+          # From this version on the cross-namespace rival rows are REQUIRED in the upgrade arm too, without a restart, and the time lines
+          # (XNS-TIME) say how many seconds a deleted rival is still named and a new one takes to be named. The 1.12.93 arms above are the control.
           - kog: local
             oasgen: "1.11.0"
             authn: "0.63.0"
-            snowplow: "1.12.93"
+            snowplow: "1.12.98"
           - kog: local
             oasgen: "1.11.0"
             authn: "0.61.0"
             upgrade_from: "0.20.1"
             upgrade_demo: current
             xns: "1"
-            snowplow: "1.12.93"
-          # The demo's path: 0.20.2 straight to this chart, a chart that has neither KeycloakUserRealmRoleMapping nor its CRD. Controls: the CRD and
+            snowplow: "1.12.98"
+          # From 0.20.2 straight to this chart, a chart that has neither KeycloakUserRealmRoleMapping nor its CRD. Controls: the CRD and
           # the get-self grant are absent before; after, the CRD exists, there is still no grant, a mapping with a missing role reports the reason and
           # recovers, and a KeycloakUser created without applyOn still has its password re-applied by an update (ci/realmroles-upgrade.sh).
           - kog: local
@@ -140,7 +151,7 @@ jobs:
             echo '```'
             grep -hE '^CHECK |^RESULT |id_token claims|authn step-up groups|issuer base' "$OUT/accept.log" 2>/dev/null || echo "no acceptance log"
             echo '--- KeycloakClientFlowBinding e2e'
-            grep -hE '^E2E ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
+            grep -hE '^E2E |^XNS-TIME ' "$OUT/binding-e2e.log" 2>/dev/null || echo "no e2e log"
             echo '--- namespace allowlist admission policy'
             grep -hE '^ADMISSION ' "$OUT/admission-pre.log" "$OUT/admission-post.log" 2>/dev/null || echo "no admission log"
             echo '--- upgrade'

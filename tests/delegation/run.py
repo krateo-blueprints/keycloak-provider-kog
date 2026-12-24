@@ -1429,6 +1429,187 @@ check("NESTED delete (NEGATIVE control): still a member of /org-a/dev after the 
       raised(lambda: jq(DF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, verify=GF["member_of_dev_a"]))))
 check("NESTED delete: a member of the OTHER dev only is verified gone from /org-a/dev -> {}",
       jq(DF, gx(group="/org-a/dev", user=GF["user"], grp=GDA, verify=GF["member_of_dev_b"])) == {})
+# ---- spec.accountId: the membership is bound to the id of the account ----------------------------------------------------------------------
+AID = "id-1"
+
+
+def ga(account_id=AID, stale_name="a-name-from-the-status", **stages):
+    """The context of an object that uses spec.accountId. `username` at the top is what rest-dynamic-controller copies from the STATUS into the
+    extras (an identifier is read from the spec, else from the status): it is the account's name as last observed, and must never decide anything."""
+    d = {"name": "m", "namespace": "kogns", "realm": "master", "group": "/team-a",
+         "spec": {"realm": "master", "group": "/team-a", "accountId": account_id}}
+    if stale_name is not None:
+        d["username"] = stale_name
+    d.update(stages)
+    return d
+
+
+ACC = {"id": AID, "username": "member-e2e"}
+ACC_RENAMED = {"id": AID, "username": "renamed-since"}
+OTHER = {"id": "id-2", "username": "member-e2e"}
+GIDS_ID = {"realm": "master", "group": "/team-a"}
+
+# usernames with a dot, an underscore, an "@" and capitals: escaped as ONE query value, matched case-insensitively, with and without expectedUserId
+for un_, esc_ in (("il.dot", "il.dot"), ("il_under", "il_under"), ("il@example.com", "il%40example.com"), ("Il.Mixed@Example.com", "Il.Mixed%40Example.com")):
+    for nm_, GS in (("observe", GO), ("apply", GA), ("delete", GD)):
+        check(f"{nm_}: the username {un_!r} is one escaped query value",
+              jq(unwrap(GS["user"]["path"]), gx(username=un_)) == "/admin/realms/master/users?exact=true&username=" + esc_)
+    usr_ = [{"id": "u-q", "username": un_.lower()}, {"id": "u-z", "username": "other"}]
+    for exp_ in (None, "u-q"):
+        d_ = gx(username=un_, user=usr_, grp=GF["group_a"], memberof=GF["member_of_a"])
+        if exp_:
+            d_["spec"]["expectedUserId"] = exp_
+        o_ = jq(OF, d_)
+        check(f"observe: the username {un_!r} finds the account (stored in lower case), expectedUserId {exp_}",
+              o_["member"] is True and o_["userId"] == "u-q" and o_["username"] == un_ and o_["reason"] == "", o_)
+        check(f"apply/delete: the username {un_!r} acts on that account only, expectedUserId {exp_}",
+              jq(GA["join"]["dependsOn"]["iterator"], dict(d_, user=usr_)) == [{"realm": "master", "uid": "u-q", "gid": "g-a"}]
+              and jq(GD["leave"]["dependsOn"]["iterator"], dict(d_, user=usr_)) == [{"realm": "master", "uid": "u-q", "gid": "g-a"}])
+    d_ = gx(username=un_, user=usr_, grp=GF["group_a"], memberof=GF["member_of_a"])
+    d_["spec"]["expectedUserId"] = "u-other"
+    check(f"observe (NEGATIVE control): {un_!r} with another expectedUserId is a mismatch", jq(OF, d_)["reason"].startswith("user id mismatch"))
+
+print("  -- spec.accountId")
+# the request: exactly the old one without accountId, the id as ONE escaped path segment with it
+OLD_PATH = '"/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri)'
+for nm_, GS in (("observe", GO), ("apply", GA), ("delete", GD)):
+    p_ = unwrap(GS["user"]["path"])
+    for u_ in ("Member-E2E", "a b", "a/b", "ü", "x?y=1&z"):
+        check(f"{nm_}: without accountId the user request is exactly the old one ({u_!r})",
+              jq(p_, gx(username=u_)) == jq(OLD_PATH, gx(username=u_)) == "/admin/realms/master/users?exact=true&username=" + jq('.username|@uri', {"username": u_}))
+    check(f"{nm_}: with accountId the user request is GET /users/<id>, no search, no username", jq(p_, ga()) == "/admin/realms/master/users/id-1")
+    for id_, want_ in (("a b/c", "a%20b%2Fc"), ("x?y=1#f", "x%3Fy%3D1%23f"), ("../x", "..%2Fx"), ("%2F", "%252F"), ("ü", "%C3%BC")):
+        got_ = jq(p_, ga(account_id=id_))
+        check(f"{nm_}: the id {id_!r} is ONE escaped path segment", got_ == "/admin/realms/master/users/" + want_ and got_.count("/") == 5, got_)
+    check(f"{nm_}: the stale username from the status does not change the request", jq(p_, ga(stale_name=None)) == jq(p_, ga(stale_name="zzz")))
+check("the user stage keeps its failure handling: observe and delete record it (404 tolerated), apply carries none",
+      GO["user"].get("continueOnError") and GO["user"]["errorKey"] == "userError"
+      and GD["user"].get("continueOnError") and GD["user"]["errorKey"] == "userError" and not GA["user"].get("continueOnError"))
+
+# observe
+o_id = jq(OF, ga(user=ACC, grp=GF["group_a"], memberof=GF["member_of_a"]))
+check("observe by id: member true, userId the id found, username the name the account has NOW, empty reason",
+      o_id == dict(GIDS_ID, username="member-e2e", member=True, userId=AID, groupId="g-a", reason=""), o_id)
+o_ren = jq(OF, ga(user=ACC_RENAMED, grp=GF["group_a"], memberof=GF["member_of_a"], stale_name="member-e2e"))
+check("observe by id, the account was RENAMED: still found by the id, still a member, status.username follows the new name",
+      o_ren == dict(GIDS_ID, username="renamed-since", member=True, userId=AID, groupId="g-a", reason=""), o_ren)
+check("observe by id: memberof reads the groups of the id found, whatever the status says the account is called",
+      jq(GO["memberof"]["dependsOn"]["iterator"], ga(user=ACC, stale_name="somebody-else")) == [{"realm": "master", "uid": AID}])
+check("observe by id (NEGATIVE control): an account called like the status says, but with another id, is never used",
+      jq(GO["memberof"]["dependsOn"]["iterator"], ga(user=OTHER, stale_name="member-e2e")) == [])
+o_not = jq(OF, ga(user=ACC, grp=GF["group_a"], memberof=GF["member_of_b_only"]))
+check("observe by id (NEGATIVE control): an account in another group only is not a member", o_not["member"] is False and o_not["userId"] == AID, o_not)
+o_nobody = jq(OF, ga(grp=GF["group_a"], userError=[{"code": 404}]))
+check("observe by id: nobody has the id (404) -> member false, the reason says so, no failure, no username claimed",
+      o_nobody == dict(GIDS_ID, member=False, reason="user not found in realm master: account id id-1"), o_nobody)
+check("observe by id: nobody has the id and the group is missing too -> the account is named first, as with a username",
+      jq(OF, ga(userError=[{"code": 404}], grpError=[{"code": 404}]))["reason"] == "user not found in realm master: account id id-1")
+check("observe by id: the account exists, the group does not -> group not found, with the name of the account",
+      jq(OF, ga(user=ACC, grpError=[{"code": 404}])) == dict(GIDS_ID, username="member-e2e", member=False, reason="group not found in realm master: /team-a"))
+for k_ in ("userError", "grpError", "memberofError"):
+    check(f"observe by id: a non-404 {k_} raises (an unknown is never read as absent)",
+          raised(lambda: jq(OF, ga(user=ACC, grp=GF["group_a"], memberof=GF["member_of_a"], **{k_: [{"code": 500}]}))))
+check("observe by id: a 500 for the account raises even though no answer came back",
+      raised(lambda: jq(OF, ga(grp=GF["group_a"], userError=[{"code": 500}]))))
+check("observe by id: an answer about ANOTHER account raises (not read as absent, not acted on)",
+      raised(lambda: jq(OF, ga(user=OTHER, grp=GF["group_a"], memberof=GF["member_of_a"]))))
+for nm_, body_ in (("a list", [ACC]), ("an empty object", {}), ("a string", "x"), ("an object without id", {"username": "member-e2e"})):
+    check(f"observe by id: an answer that is {nm_} raises", raised(lambda: jq(OF, ga(user=body_, grp=GF["group_a"], memberof=GF["member_of_a"]))))
+check("observe by id: no answer and no recorded 404 raises (an empty answer is not a 404)", raised(lambda: jq(OF, ga(grp=GF["group_a"]))))
+check("observe by id: the path of the id is escaped as the asked id, so an id answered with other case is another id",
+      raised(lambda: jq(OF, ga(account_id="ID-1", user=ACC, grp=GF["group_a"], memberof=GF["member_of_a"]))))
+check("observe by id: an id that looks like a username of another account is not looked up by name (no list is read)",
+      raised(lambda: jq(OF, ga(account_id="member-e2e", user=GF["user"], grp=GF["group_a"], memberof=GF["member_of_a"]))))
+
+# apply
+check("apply by id: join iterates the id found and the group id",
+      jq(GA["join"]["dependsOn"]["iterator"], ga(user=ACC, grp=GF["group_a"])) == [{"realm": "master", "uid": AID, "gid": "g-a"}])
+check("apply by id, renamed: the same join", jq(GA["join"]["dependsOn"]["iterator"], ga(user=ACC_RENAMED, grp=GF["group_a"], stale_name="member-e2e")) == [{"realm": "master", "uid": AID, "gid": "g-a"}])
+check("apply by id: an answer about another account joins nobody and resolves no group",
+      jq(GA["join"]["dependsOn"]["iterator"], ga(user=OTHER, grp=GF["group_a"])) == [] and jq(GA["grp"]["dependsOn"]["iterator"], ga(user=OTHER)) == [])
+check("apply by id: the id is known, the group is missing -> no join", jq(GA["join"]["dependsOn"]["iterator"], ga(user=ACC)) == [])
+check("apply by id: the grp stage runs for an account that exists and not for one that does not",
+      jq(GA["grp"]["dependsOn"]["iterator"], ga(user=ACC)) == [{"realm": "master", "group": "/team-a"}] and jq(GA["grp"]["dependsOn"]["iterator"], ga()) == [])
+
+# delete
+check("delete by id: leave iterates the id found and the group id",
+      jq(GD["leave"]["dependsOn"]["iterator"], ga(user=ACC, grp=GF["group_a"])) == [{"realm": "master", "uid": AID, "gid": "g-a"}])
+check("delete by id: verify reads the groups of the id found", jq(GD["verify"]["dependsOn"]["iterator"], ga(user=ACC, grp=GF["group_a"])) == [{"realm": "master", "uid": AID}])
+check("delete by id, renamed: leaves by the id, and the verified result releases the finalizer",
+      jq(GD["leave"]["dependsOn"]["iterator"], ga(user=ACC_RENAMED, grp=GF["group_a"], stale_name="member-e2e")) == [{"realm": "master", "uid": AID, "gid": "g-a"}]
+      and jq(DF, ga(user=ACC_RENAMED, grp=GF["group_a"], verify=GF["member_of_b_only"])) == {})
+check("delete by id (NEGATIVE control): still a member after the leave raises", raised(lambda: jq(DF, ga(user=ACC, grp=GF["group_a"], verify=GF["member_of_a"]))))
+check("delete by id: nobody has the id (404) -> nothing to leave, released",
+      jq(GD["leave"]["dependsOn"]["iterator"], ga(grp=GF["group_a"], userError=[{"code": 404}])) == []
+      and jq(GD["verify"]["dependsOn"]["iterator"], ga(grp=GF["group_a"], userError=[{"code": 404}])) == []
+      and jq(DF, ga(grp=GF["group_a"], userError=[{"code": 404}])) == {})
+check("delete by id: a 500 for the account raises (the finalizer is held)", raised(lambda: jq(DF, ga(grp=GF["group_a"], userError=[{"code": 500}]))))
+check("delete by id: an answer about ANOTHER account leaves nobody and raises (the finalizer is held, the other account is untouched)",
+      jq(GD["leave"]["dependsOn"]["iterator"], ga(user=OTHER, grp=GF["group_a"])) == [] and jq(GD["verify"]["dependsOn"]["iterator"], ga(user=OTHER, grp=GF["group_a"])) == []
+      and raised(lambda: jq(DF, ga(user=OTHER, grp=GF["group_a"]))))
+check("delete by id: no answer and no recorded 404 raises", raised(lambda: jq(DF, ga(grp=GF["group_a"]))))
+check("delete by id: a non-404 grpError/leaveError/verifyError still raises",
+      all(raised(lambda k_=k_: jq(DF, ga(user=ACC, grp=GF["group_a"], verify=GF["member_of_b_only"], **{k_: [{"code": 500}]}))) for k_ in ("grpError", "leaveError", "verifyError")))
+check("delete by id: user and group both gone -> {}", jq(DF, ga(userError=[{"code": 404}], grpError=[{"code": 404}])) == {})
+
+# the contract of the object: the CRD
+gasset = yaml.safe_load(open(os.path.join(CHART, "assets", "usergroupmembership.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
+gprops = gasset["components"]["schemas"]["UserGroupMembershipInput"]["properties"]
+gin = gasset["components"]["schemas"]["UserGroupMembershipInput"]
+check("the identifiers and the status of the RestDefinition are unchanged (identifiers are immutable in oasgen-provider): username stays one",
+      gres["identifiers"] == ["realm", "username", "group"] and gres["observeApiRef"]["statusSchema"]["username"] == "string"
+      and gres["observeApiRef"]["statusSchema"]["userId"] == "string")
+check("accountId is a spec field of its own: not a path parameter, not excluded from the spec, not a status field",
+      "accountId" in gprops and "accountId" not in gres["excludedSpecFields"] and "accountId" not in gres["additionalStatusFields"]
+      and "accountId" not in gres["identifiers"]
+      and not {"userId", "groupId", "realm"} & {"accountId"}
+      and sorted(gres["excludedSpecFields"]) == ["groupId", "userId"])
+check("username is no longer required (group, and one of the two by CEL, are)", gin["required"] == ["group"], gin["required"])
+ap_ = gprops["accountId"]
+check("accountId: string, minLength 1, maxLength 255, immutable",
+      ap_["type"] == "string" and ap_["minLength"] == 1 and ap_["maxLength"] == 255
+      and [v_["rule"] for v_ in ap_["x-kubernetes-validations"]] == ["self == oldSelf"])
+# a model of the object rules, one lambda per rule TEXT: an unmodelled or changed rule fails here
+H = lambda o, k: k in o
+RULE_MODEL = {
+    "has(self.username) != has(self.accountId)": lambda n, o: H(n, "username") != H(n, "accountId"),
+    "!has(self.expectedUserId) || has(self.username)": lambda n, o: (not H(n, "expectedUserId")) or H(n, "username"),
+    "has(self.expectedUserId) == has(oldSelf.expectedUserId)": lambda n, o: H(n, "expectedUserId") == H(o, "expectedUserId"),
+    "has(self.username) == has(oldSelf.username)": lambda n, o: H(n, "username") == H(o, "username"),
+    "has(self.accountId) == has(oldSelf.accountId)": lambda n, o: H(n, "accountId") == H(o, "accountId"),
+}
+rules_ = gin["x-kubernetes-validations"]
+check("every object rule is modelled here (a new or changed rule must be added to the model)", [r_["rule"] for r_ in rules_] == list(RULE_MODEL), [r_["rule"] for r_ in rules_])
+check("every object rule has a message", all(len(r_.get("message", "")) > 10 for r_ in rules_))
+
+
+def admitted(new, old=None):
+    """Create (old None: the transition rules, which mention oldSelf, do not apply) or update."""
+    for r_ in rules_:
+        if old is None and "oldSelf" in r_["rule"]:
+            continue
+        if not RULE_MODEL[r_["rule"]](new, new if old is None else old):
+            return r_["message"]
+    return None
+
+
+U = {"realm": "r", "group": "/g", "username": "u"}
+A = {"realm": "r", "group": "/g", "accountId": "id-1"}
+check("CRD create: username alone is admitted", admitted(U) is None)
+check("CRD create: accountId alone is admitted", admitted(A) is None)
+check("CRD create: both fields are refused with the exactly-one message", (admitted(dict(U, accountId="x")) or "").startswith("exactly one of username and accountId"))
+check("CRD create: none of the two is refused with the exactly-one message", (admitted({"realm": "r", "group": "/g"}) or "").startswith("exactly one of username and accountId"))
+check("CRD create: username with expectedUserId is admitted", admitted(dict(U, expectedUserId="id")) is None)
+check("CRD create: accountId with expectedUserId is refused", "only together with username" in (admitted(dict(A, expectedUserId="id")) or ""))
+check("CRD update: an object made before (username only) stays valid and can be updated as before", admitted(U, U) is None and admitted(dict(U, expectedUserId="i"), dict(U, expectedUserId="i")) is None)
+check("CRD update: accountId alone stays valid", admitted(A, A) is None)
+check("CRD update: accountId cannot be added to a username object (the exactly-one rule or the transition rule says so)",
+      admitted(dict(U, accountId="x"), U) is not None and admitted(dict(A), U) is not None)
+check("CRD update: username cannot be added to an accountId object, nor accountId removed", admitted(dict(A, username="u"), A) is not None and admitted(U, A) is not None)
+check("CRD update: expectedUserId can neither be added nor removed (as before)",
+      admitted(dict(U, expectedUserId="i"), U) is not None and admitted(U, dict(U, expectedUserId="i")) is not None)
+check("CRD update: neither field can be removed and left without the other", admitted({"realm": "r", "group": "/g"}, U) is not None and admitted({"realm": "r", "group": "/g"}, A) is not None)
+
 gasset = yaml.safe_load(open(os.path.join(CHART, "assets", "usergroupmembership.yaml")).read().replace("{{ .Values.keycloak.baseUrl }}", "http://x"))
 gprops = gasset["components"]["schemas"]["UserGroupMembershipInput"]["properties"]
 check("username and group are immutable at admission (CEL self == oldSelf), like the siblings' natural keys",
