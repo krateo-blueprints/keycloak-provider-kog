@@ -138,6 +138,40 @@ subjects:
     kind: User
     name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.clientflowbinding.kind) .Values.resourceGroup }}
 {{- end }}
+{{- if and $kogRD.authenticationexecution.enabled (ne (toString $ei.enabled) "false") }}
+---
+{{- /* KeycloakAuthenticationExecution lists the OTHER KeycloakAuthenticationExecution objects to tell the steps of one provider in one
+flow apart (restactions-authenticationexecution.yaml, the `peers` stage), and objects of one flow may live in any namespace, so the
+grant is cluster-wide. Same shape as the one above and as narrow: ONLY `list`, ONE resource, ONLY this controller's authn identity. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-authenticationexecution-list-executions
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - {{ .Values.resourceGroup }}
+    resources:
+      - {{ printf "%ss" (lower $kogRD.authenticationexecution.kind) }}
+    verbs:
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-authenticationexecution-list-executions
+  labels:
+    {{- include "keycloak-config-kog.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-authenticationexecution-list-executions
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ printf "%ss-%s-v1alpha1" (lower $kogRD.authenticationexecution.kind) .Values.resourceGroup }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

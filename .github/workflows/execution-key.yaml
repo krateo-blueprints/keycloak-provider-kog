@@ -1,0 +1,82 @@
+name: execution-key
+
+# Two proofs on a throwaway kind cluster with a real Keycloak and the full delegation stack, one matrix entry each (tests/execution-key/e2e.sh):
+#   key           the key of KeycloakAuthenticationExecution (which entry of a flow an object is): two objects of one provider in one flow, a priority
+#                 moved in place, a refused priority, an upgrade from the previous release with the ids kept, a failed list that writes and deletes
+#                 nothing, and the way back
+#   config-first  a step's config is written before the step is switched on: ladders with a recording proxy in front of Keycloak, a refused config,
+#                 a config that is lost, a secret setting, a failed list, and the way back
+# No secrets: Keycloak runs in the cluster and every credential is generated inside the job.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "helm/keycloak-config-kog/**"
+      - "tests/execution-key/**"
+      - "tests/lib/**"
+      - ".github/workflows/execution-key.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prove:
+    name: ${{ matrix.rows }} / oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rows: key
+            oasgen: "1.18.0"
+            kc_chart: "0.12.0"
+          - rows: config-first
+            oasgen: "1.18.0"
+            kc_chart: "0.12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
+
+      # Installs the kind binary only; tests/execution-key/e2e.sh creates its own cluster with an explicit kubeconfig.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Install pyyaml
+        run: python3 -m pip install --quiet pyyaml
+
+      - name: Prove
+        env:
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          AUTHN_VERSION: "0.89.0"
+          SNOWPLOW_VERSION: "1.12.96"
+          KC_CHART_VERSION: ${{ matrix.kc_chart }}
+          OLD_KOG_VERSION: "0.33.0"
+          ROWS: ${{ matrix.rows }}
+          OUT: ${{ runner.temp }}/out
+        run: tests/execution-key/e2e.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.rows }} / oasgen ${{ matrix.oasgen }} / keycloak chart ${{ matrix.kc_chart }}"
+            echo '```'
+            grep -hE '^(PASS|FAIL) |^SUMMARY|^MEASURED|^TIME|^Keycloak server|^ids |^sub-flow|^previous' "$RUNNER_TEMP/prove.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: execution-key-${{ matrix.rows }}-oasgen-${{ matrix.oasgen }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn

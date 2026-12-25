@@ -11,6 +11,26 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.34.0 — KeycloakAuthenticationExecution: executions of one kind in the same flow are told apart, and a step's config is written before the step is switched on
+
+**Why.** A flow can hold several executions of one provider, for example two `conditional-user-attribute` steps in one sub-flow. Executions of one kind in the same flow are told apart.
+
+**What.** The entry an object is has one rule, written once (`executionKey`, `_helpers.tpl`) and used by the observe, create, update and delete stages: the entry whose id is in `status.id` (the oldest object is the owner when several carry one id), else an unowned entry with the object's provider and `spec.priority` (the lowest index, the other is only named), else the only unowned entry when no other object has this provider in this flow, else it is created. Another object of the same configuration that holds the provider and priority makes the object refuse, naming it. The other objects, and this one by its uid, are read through the Kubernetes API (cluster-wide `list` of the kind, granted to the controller by `delegation-identity.yaml`); if that fails the object raises and writes nothing, and a delete waits. An entry that carries another object's id is never taken, changed or deleted.
+
+**Priority in place.** Keycloak applies a changed `priority` of the entry given to `PUT .../flows/{alias}/executions` (read in the source of 25.0.0, 26.0.8 and 26.8.3, and not in 23.0.7, 24.0.0, 24.0.5). The update sends the entry once with the requirement and the priority, and the observe says in `status.reason` when the step has another priority than declared. A step is never deleted to move its priority. **Changed behaviour:** on Keycloak 24 and older a priority changed after creation is no longer applied by recreating the step: `status.reason` says "a changed priority needs Keycloak 25.0.0 or later". What changes: on older versions a changed priority is reported (and no longer reached by deleting). A Keycloak before 25.0.0 also does not report the priority of a step or honour it at create (read in the source of 24.0.5 and 25.0.0), so two steps of one provider in one flow need 25.0.0 or later.
+
+**Needs, before the upgrade.** The controller's authn user must be allowed to `list` `keycloakauthenticationexecutions` cluster-wide. The chart grants it unless `executionIdentity.enabled` is `false`; with it off, grant it yourself first, or every step object (not sub-flows) is held (raises, writes nothing, a delete waits) until the right exists.
+
+**A step's config is written before the step is switched on.** Keycloak creates a step `DISABLED`. For a step that declares `spec.config` the update writes the config first (`configcreate`, `configupdate`), reads the flow again when a config was written, and switches the requirement on only when Keycloak shows a config on the step; the PUT of the step sends the entry as it is then, so the config stays on it. A step that is still `DISABLED` also waits when writing or updating its config reported an error in that pass. A step that is already on is never switched off by this: if its config is missing only the config is put back. Until the config is on the step `status.reason` says so, the object is not Ready and it retries by itself. Without `spec.config` nothing changes: same calls, same order. Measured on Keycloak 26.8.3 and read in the source of 26.6.3 and 26.8.3: a config is accepted on a `DISABLED` step, and the PUT of a step applies only its requirement and priority.
+
+**Reasons are a status field.** The text of an error raised in a RESTAction is withheld by snowplow, so the reason an object has no step of its own (another object holds the provider and priority, no priority next to another object, a step left over) or its step is not as declared is `status.reason`, appended to the status fields (empty when there is nothing to say; every reason that applies is in it, joined by `; `), and the object is not reported absent while it holds, so the create is not called.
+
+**Upgrade.** Nothing else to do: the id of every step is in its object's `status`, so each object keeps its entry. Give every object of one provider in one flow its own `spec.priority`.
+
+**Going back.** 0.33.0 and 0.32.1 can be applied; 0.32.0 and older are refused by Helm (the status fields of a RestDefinition can only be appended, and `reason` was added in 0.32.1). With these versions keep to one step of each kind per flow: take the second one out before you go back. Flows with one step of each kind need nothing. A step made by hand that no object stands for is left alone.
+
+**Not proven.** `tests/execution-key` (offline) proves the rule and the wiring over fixtures; the CI leg that runs it against Keycloak is `tests/execution-key/e2e.sh`. That snowplow answers a cluster-wide list of this kind in time after an upgrade is the known limit described for `KeycloakClientFlowBinding`.
+
 ## 0.33.0 — TLS for internal connections as an option
 
 **Why.** A Keycloak server that is reached over https with a certificate of a private certificate authority needs that authority on each connection that calls it. These values name it.

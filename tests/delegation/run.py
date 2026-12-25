@@ -121,6 +121,8 @@ def extras(spec, include_spec):
             e[ident] = spec[ident]
     if include_spec:
         e["spec"] = spec
+    # the `peers` stage's answer: the list of KeycloakAuthenticationExecution objects, here this one only (tests/execution-key has the others)
+    e["peers"] = {"items": [{"metadata": {"name": e["name"], "namespace": e["namespace"], "creationTimestamp": "2026-01-01T00:00:00Z"}, "spec": spec}]}
     return e
 
 
@@ -141,10 +143,11 @@ def observe(spec, listing, attached=None, description=None):
     return jq(OBSERVE_FILTER, d)
 
 
-def iterate(stage, spec, listing):
+def iterate(stage, spec, listing, **more):
     """Run a mutation stage's dependsOn.iterator against the `list` snapshot."""
     d = extras(spec, include_spec=True)
     d["list"] = listing
+    d.update(more)
     return jq(stage["dependsOn"]["iterator"], d)
 
 
@@ -167,7 +170,7 @@ print("\n== observe: select level-0 entry + compose status ==")
 
 s = observe(COOKIE, LISTING)
 check("execution match composes found+id+requirement+priority",
-      s == {"found": True, "id": "exec-cookie", "requirement": "ALTERNATIVE",
+      s == {"found": True, "reason": "", "id": "exec-cookie", "requirement": "ALTERNATIVE",
             "index": 0, "level": 0, "priority": 10, "configured": False, "configValues": {}, "configNotCompared": [], **exec_ids(COOKIE)}, s)
 
 s = observe(FORMS, LISTING)
@@ -193,12 +196,12 @@ check("deeper-level row with same providerId is NOT selected (level-0 only)",
 
 # 404 / empty parent-flow listing composes {found:false} (create-gating)
 s = observe(COOKIE, [])
-check("empty listing composes {found:false} and the identifiers", s == {"found": False, **exec_ids(COOKIE)}, s)
+check("empty listing composes {found:false} and the identifiers", s == {"found": False, "reason": "", **exec_ids(COOKIE)}, s)
 
 # a provider not present composes {found:false}
 NOPE = {"realm": "mfa-demo", "flowAlias": "browser-mfa", "provider": "nope"}
 s = observe(NOPE, LISTING)
-check("absent provider composes {found:false} and the identifiers", s == {"found": False, **exec_ids(NOPE)}, s)
+check("absent provider composes {found:false} and the identifiers", s == {"found": False, "reason": "", **exec_ids(NOPE)}, s)
 
 
 # ===========================================================================
@@ -359,36 +362,21 @@ check("present subflow -> EMPTY create iterator", items == [], items)
 
 
 # ===========================================================================
-# 4. MOVE-LIST fan-out — priority-drift delete+recreate (pdel / pcreate)
+# 4. PRIORITY — one PUT in place, judged by its effect; nothing is deleted to move it
 # ===========================================================================
-print("\n== update: priority-drift move-list fan-out (pdel + pcreate) ==")
-
-# no drift: priority already matches the listing -> both stages emit nothing
-pdel = iterate(UPDATE_STAGES["pdel"], COOKIE, LISTING)
-pcreate = iterate(UPDATE_STAGES["pcreate"], COOKIE, LISTING)
-check("no priority drift -> pdel empty", pdel == [], pdel)
-check("no priority drift -> pcreate empty", pcreate == [], pcreate)
-
-# drift: spec wants priority 5, listing has 10 -> delete-by-id THEN recreate
+print("\n== update: priority drift is one PUT, read again, never a delete ==")
+check("no pdel / pcreate stage exists", "pdel" not in UPDATE_STAGES and "pcreate" not in UPDATE_STAGES)
 DRIFT = dict(COOKIE, priority=5)
-pdel = iterate(UPDATE_STAGES["pdel"], DRIFT, LISTING)
-pcreate = iterate(UPDATE_STAGES["pcreate"], DRIFT, LISTING)
-check("priority drift -> pdel deletes the current entry by id",
-      len(pdel) == 1 and pdel[0].get("id") == "exec-cookie", pdel)
-check("priority drift -> pcreate re-creates with the DESIRED priority",
-      len(pcreate) == 1 and pcreate[0].get("body") == {"provider": "auth-cookie", "priority": 5},
-      pcreate)
-if pdel:
-    dpath = jq(unwrap(UPDATE_STAGES["pdel"]["path"]), pdel[0])
-    check("pdel path = /admin/realms/mfa-demo/authentication/executions/exec-cookie",
-          dpath == "/admin/realms/mfa-demo/authentication/executions/exec-cookie", dpath)
+w = iterate(UPDATE_STAGES["write"], DRIFT, LISTING)
+check("the one PUT carries the desired priority in place", len(w) == 1 and w[0]["body"].get("priority") == 5 and w[0]["body"].get("id") == "exec-cookie", w)
+check("no check stage: the reason is the observe's, not an error of the update", "check" not in UPDATE_STAGES)
 
 # requirement PUT stage: matched entry echoed back with desired requirement
 d = extras(dict(COOKIE, requirement="REQUIRED"), include_spec=True)
 d["list"] = LISTING
-REQ_IT = UPDATE_STAGES["requirement"]["dependsOn"]["iterator"]
+REQ_IT = UPDATE_STAGES["write"]["dependsOn"]["iterator"]
 items = jq(REQ_IT, d)
-req_body = jq(unwrap(UPDATE_STAGES["requirement"]["payload"]), items[0])
+req_body = jq(unwrap(UPDATE_STAGES["write"]["payload"]), items[0])
 check("requirement stage PUTs the matched entry with spec.requirement",
       len(items) == 1 and req_body.get("id") == "exec-cookie" and req_body.get("requirement") == "REQUIRED", items)
 check("requirement stage: the matched entry is absent -> no PUT", jq(REQ_IT, dict(d, list=[])) == [])

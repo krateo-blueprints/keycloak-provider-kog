@@ -73,23 +73,28 @@ if (.spec.accountId // "") != "" then "/admin/realms/" + .realm + "/users/" + (.
 
 {{- /*
 jq of the update RESTAction of KeycloakAuthenticationExecution (spec.waitFor), one text for the write and for the message.
-`state` over the request context: e = the matched entry (null when absent); wait = true while a sub-flow that is still DISABLED
+`state` over the request context: e = the matched entry (null when absent, found by the key, see executionKey); k = the whole key; wait = true while a sub-flow that is still DISABLED
 must not be switched on; n of wn = steps and sub-flows inside it, at any depth, whose requirement is not DISABLED;
 c of wc = those with an authenticator config.
 */}}
+{{- /*
+A step that declares a config is switched on only when Keycloak shows the config on it: `cfgwait` is true for a step that is still
+DISABLED, is to be switched on, declares spec.config and whose entry (the listing read again after the config was written, when
+there is one) carries no authenticationConfig. A listing that is missing or unreadable counts as "no config". A step that is
+already on is never held back (cfgwait is false): only its config is put back. A step that is still DISABLED also waits when the
+write or the update of its config reported an error in this pass (it may carry a different config that was not replaced). `cur` is the
+entry as it is now (the second listing when there is one): the PUT sends it, so it carries the config that was just written.
+*/}}
 {{- define "keycloak-config-kog.executionGate" -}}
-def state:
+{{ include "keycloak-config-kog.executionKey" . }}
+def state0:
   (.subFlow // false) as $sub
-  | (.alias // "") as $alias
-  | (.provider // "") as $prov
+  | xkey(.list) as $k
   | ([(.list // []) | arrays | .[]]) as $l
-  | ([range(0; $l | length)
-      | select((($l[.].level // 0) == 0)
-          and (if $sub then (($l[.].authenticationFlow // false) and ($l[.].displayName == $alias))
-               else ($l[.].providerId == $prov) end))][0]) as $i
-  | (if $i == null then null else $l[$i] end) as $e
+  | ([range(0; $l | length) | select($l[.].id == ($k.e.id // null))][0]) as $i
+  | $k.e as $e
   | (.spec.waitFor // null) as $w
-  | if ($e == null) or ($sub | not) or ($w == null) then {e: $e, wait: false}
+  | if ($e == null) or ($sub | not) or ($w == null) then {e: $e, k: $k, wait: false}
     else ($l[($i + 1):]) as $rest
       | ([range(0; $rest | length) | select(($rest[.].level // 0) == 0)][0]) as $end
       | [$rest[0:($end // ($rest | length))][] | select((.requirement // "") != "DISABLED")] as $in
@@ -97,10 +102,134 @@ def state:
       | ([$in[] | select((.authenticationConfig // "") != "")] | length) as $c
       | ($w.executions // 0) as $wn
       | ($w.configured // 0) as $wc
-      | {e: $e, n: $n, c: $c, wn: $wn, wc: $wc,
+      | {e: $e, k: $k, n: $n, c: $c, wn: $wn, wc: $wc,
          wait: ((($e.requirement // "") == "DISABLED") and ((.spec.requirement // "DISABLED") != "DISABLED")
                 and (($n < $wn) or ($c < $wc)))}
     end;
+def state:
+  . as $ctx
+  | ($ctx | state0) as $s
+  | ($ctx.subFlow // false) as $sub
+  | ($s.e) as $e
+  | ((($ctx.relist // null) | if (type == "array") and (length > 0) then (if ((.[0] | type) == "array") then .[0] else . end) else null end)) as $re
+  | (if $re != null and $e != null then ([$re[] | select(.id == $e.id)][0]) else $e end) as $cur
+  | ((($ctx.configCreateError // []) | if type == "array" then . else [.] end) + (($ctx.configUpdateError // []) | if type == "array" then . else [.] end) | length > 0) as $cfgerr
+  | $s + {cur: ($cur // $e),
+          cfgwait: (($sub | not) and ($e != null) and (($s.k.unknown // false) | not)
+                    and (($ctx.spec.config // null) != null)
+                    and (($e.requirement // "") == "DISABLED")
+                    and (($ctx.spec.requirement // "DISABLED") != "DISABLED")
+                    and ((($cur.authenticationConfig // null) == null) or $cfgerr))};
+{{- end -}}
+
+{{- /*
+jq of KeycloakAuthenticationExecution, the KEY of an execution: which entry of the flow's listing this object is. Written once, spliced
+into every stage that has to find "its" entry (observe, create, update, delete), so that no stage can pick another way.
+`xkey($l)` over the request context, $l being the listing of the parent flow; the other objects come from the Kubernetes API list of
+this kind (stage `peers`, cluster-wide, filtered here by the same configurationRef, realm and flow). It returns
+  e         the entry this object is, or null when it has none yet
+  how       "id" (the entry's id is in this object's status and this object is its owner), "priority" (an unowned entry of the same
+            provider with the priority this object declares), "only" (the only unowned entry, and this is the only object of the provider
+            in the flow), "name" (a sub-flow: its display name), "none"
+  unknown   true when the other objects could not be read (the peers stage failed or was refused) or this object is not among them
+            and the request has no spec: the caller raises, never goes on as if there were none. When it is true `e` is null and `how` is "none": no entry is ever picked on a guess, by any stage.
+  why       what failed, for the message
+  conflict  "" or the reason this object must not create an entry or move its priority: another object (same configuration) declares
+            or holds the same provider and priority, or this object declares no priority while another object has the provider in the
+            flow, or the listing carries no priority (Keycloak before 25.0.0) while another object has the provider, or the provider has
+            several unowned entries and no priority to tell them apart. Whoever has no entry of its own by id and is in conflict creates nothing
+  want      this object's spec.priority (null when none, and for a sub-flow)
+  surplus   ids of unowned entries with this object's provider and priority that are not the one it is (two of them: the lower index is
+            taken and the other is only named, never deleted and never owned)
+Sub-flows are found by their display name, as before: `e` only, the rest is empty. Steps (an execution of one provider in the flow):
+  1. the entry whose id is in this object's status.id, if it is a level-0 entry of this flow with this provider and this object is
+     its OWNER (when several objects carry the same id the oldest by creationTimestamp, then namespace, then name is);
+  2. else the unowned entries (nobody's status.id names them) with this object's provider and spec.priority: the lowest index;
+  3. else the only unowned entry, when no other object of this provider exists in this flow (whatever their status);
+  4. else none: the entry is created.
+An id counts as a claim only if it is an entry of THIS flow, so a stale id or an id of another flow never owns anything. An entry
+that carries another object's id is never this object's. The objects compared are those with the same spec.configurationRef (name and
+namespace), realm and flowAlias: the same names under another configuration are another Keycloak.
+*/}}
+{{- define "keycloak-config-kog.executionKey" -}}
+def xkey($l):
+  (.subFlow // false) as $sub
+  | (.alias // "") as $alias
+  | (.provider // "") as $prov
+  | ([($l // []) | arrays | .[]]) as $ents
+  | if $sub then
+      ([range(0; $ents | length)
+        | select((($ents[.].level // 0) == 0) and ($ents[.].authenticationFlow // false) and ($ents[.].displayName == $alias))][0]) as $i
+      | {e: (if $i == null then null else $ents[$i] end), how: (if $i == null then "none" else "name" end),
+         unknown: false, why: "", conflict: "", want: null, surplus: []}
+    else
+      (.peers | if type == "array" then (.[0] // null) else . end) as $pr
+      | ((.peersError // []) | if type == "array" then . else [.] end) as $perr
+      | (if ($perr | length) > 0
+         then ($perr | map(if type == "object" then ([.code, .status, .reason, .message] | map(select(. != null and . != "") | tostring) | join(" ")) else tostring end) | join("; "))
+         elif ((($pr | type) != "object") or (($pr.items | type) != "array")) then "no list was returned"
+         else "" end) as $why
+      | (.name // "") as $me
+      | (.namespace // "") as $mens
+      | (.uid // "") as $uid
+      | .realm as $realm
+      | .flowAlias as $fa
+      | (if $why == "" then $pr.items else [] end) as $items
+      | ([$items[] | select(if $uid != "" then (.metadata.uid == $uid) else ((.metadata.name == $me) and (.metadata.namespace == $mens)) end)][0]) as $self
+      | (.spec // ($self | if . == null then null else .spec end)) as $sp
+      | ($sp.configurationRef // {}) as $cr
+      | ($sp.priority // null) as $want
+      | ([range(0; $ents | length) | select((($ents[.].level // 0) == 0) and ($ents[.].providerId == $prov))] | map($ents[.])) as $cands
+      | ($cands | map(.id)) as $cid
+      | ([$items[]
+          | select(((.spec.realm // "") == $realm) and ((.spec.flowAlias // "") == $fa)
+                   and (((.spec.subFlow // false) | not)) and ((.spec.provider // "") == $prov)
+                   and ((.spec.configurationRef.name // "") == ($cr.name // ""))
+                   and ((.spec.configurationRef.namespace // "") == ($cr.namespace // "")))
+          | {name: .metadata.name, ns: (.metadata.namespace // ""), ts: (.metadata.creationTimestamp // ""),
+             id: (.status.id // ""), prio: (.spec.priority // null),
+             self: (if $uid != "" then (.metadata.uid == $uid) else ((.metadata.name == $me) and ((.metadata.namespace // "") == $mens)) end)}]) as $objs
+      | ([$objs[] | select(.id != "" and (.id as $x | ($cid | index($x)) != null))]) as $claims
+      | (($objs | map(select(.self))[0].id) // "") as $mine
+      | (if $mine == "" then null
+         else ([$claims[] | select(.id == $mine)] | sort_by([.ts, .ns, .name]) | .[0]) end) as $own
+      | ($claims | map(.id)) as $owned
+      | ([$cands[] | select(.id as $x | ($owned | index($x)) == null)]) as $un
+      | ($objs | map(select(.self | not))) as $others
+      | (if $want == null then $others
+         else [$others[] | select(. as $o | ($o.prio == $want)
+                or (($o.id != "") and (([$cands[] | select(.id == $o.id and ((.priority // null) == $want))] | length) > 0)))] end) as $holders
+      | (([$ents[] | select((.priority // null) != null)] | length) > 0) as $reports
+      | (if $want == null then [] else [$un[] | select((.priority // null) == $want)] end) as $m2
+      | (if ($holders | length) > 0
+         then (if $want == null
+               then "KeycloakAuthenticationExecution \($holders[0].ns)/\($holders[0].name) also has provider \($prov) in flow \($fa) and this object declares no priority: set spec.priority on both so that the two steps can be told apart"
+               else "KeycloakAuthenticationExecution \($holders[0].ns)/\($holders[0].name) already holds provider \($prov) at priority \($want) in flow \($fa): give each object of one provider its own priority" end)
+         elif (($others | length) > 0) and (($ents | length) > 0) and ($reports | not)
+         then "this Keycloak does not report the priority of a step, so two steps of provider \($prov) in flow \($fa) cannot be told apart (needs Keycloak 25.0.0 or later)"
+         elif ($want == null and ($others | length) == 0 and ($un | length) > 1)
+         then "flow \($fa) holds \($un | length) steps of provider \($prov) that no object owns and spec.priority is not set: set it to the priority of the one this object stands for"
+         else "" end) as $conflict
+      | (if $why != "" then {unknown: true}
+         elif $sp == null then {unknown: true, why: "this object is not in the list"}
+         else {unknown: false} end) as $u
+      | (if ($own != null) and $own.self
+         then {e: ($cands | map(select(.id == $mine))[0]), how: "id", surplus: []}
+         elif ($conflict != "") then {e: null, how: "none", surplus: []}
+         elif ($m2 | length) > 0 then {e: $m2[0], how: "priority", surplus: ($m2[1:] | map(.id))}
+         elif (($others | length) == 0) and (($un | length) == 1) then {e: $un[0], how: "only", surplus: []}
+         else {e: null, how: "none", surplus: []} end) as $r
+      | ($r + {want: $want, surplus: (($m2 | map(.id)) - [($r.e.id // null)]), unknown: ($u.unknown), why: (if $u.unknown then ($u.why // $why) else "" end), conflict: $conflict})
+      | if .unknown then . + {e: null, how: "none", surplus: []} else . end
+    end;
+{{- end -}}
+
+{{- /*
+The Kubernetes API path of the list of KeycloakAuthenticationExecution objects the key reads (cluster-wide, see the peers stage).
+*/}}
+{{- define "keycloak-config-kog.executionPeersPath" -}}
+{{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml -}}
+{{- printf "/apis/%s/v1/%ss" .Values.resourceGroup (lower $kogRD.authenticationexecution.kind) -}}
 {{- end -}}
 
 {{- /* TLS for internal connections, as an option: the CA of the token call (auth.externalSecret.caProvider). Renders nothing; it only refuses.

@@ -5,7 +5,7 @@ Snowplow RESTActions backing the KeycloakAuthenticationExecution RestDefinition
 (observeApiRef/createApiRef/updateApiRef/deleteApiRef - see rd-authenticationexecution.yaml).
 
 Request context (extras) passed by rest-dynamic-controller on every invocation:
-  - name/namespace/uid of the CR,
+  - name/namespace/uid of the CR (the key finds this object among the others by name and namespace),
   - the declared identifiers resolved from spec: realm, flowAlias, provider, alias, subFlow,
   - PLUS the whole `spec` for create/update (the desired state); observe/delete
     only receive the identifiers.
@@ -13,7 +13,9 @@ Extras seed the jq dict, so stages reference them directly (`.realm`, `.flowAlia
 
 Matching rule (the resource's natural key among the parent flow's DIRECT children,
 i.e. level == 0 of the {flowAlias} executions listing):
-  - execution: providerId == .provider
+  - execution: providerId == .provider, AND the entry is this object's own: a flow can hold several executions of one provider, so the
+               key (executionKey in _helpers.tpl) picks by status.id, else by provider + spec.priority among the entries nobody owns, else the
+               only unowned one. It reads the other objects of this kind through the Kubernetes API (stage `peers`, cluster-wide)
   - subflow:   authenticationFlow and displayName == .alias
 
 All Keycloak calls go through the snowplow Endpoint-shaped Secret
@@ -45,20 +47,26 @@ spec:
       # the reconcile converges once it does.
       continueOnError: true
       errorKey: executionsError
+    # The OTHER objects of this kind, through the Kubernetes API (no endpointRef: snowplow calls as the controller's authn identity, which
+    # templates/delegation-identity.yaml lets `list` this one kind, cluster-wide). The key (executionKey in _helpers.tpl) tells the steps
+    # of one provider in one flow apart by it. A sub-flow does not need it (found by its display name): the iterator is empty there.
+    # A failed or refused list is NEVER read as "no other object": the stages after it are skipped and the filter raises.
+    - name: peers
+      dependsOn:
+        name: executions
+        iterator: 'if (.subFlow // false) then [] else [{kind: "steps"}] end'
+      path: {{ include "keycloak-config-kog.executionPeersPath" . | quote }}
+      continueOnError: true
+      errorKey: peersError
     # The VALUES of the authenticator config attached to this execution (GET .../authentication/config/{id}), so that the
     # drift check compares what Keycloak holds with what the CR declares (a value-only change is then an update). The
     # iterator is empty when the execution is absent or has no config: the stage does not apply.
     - name: attached
       dependsOn:
-        name: executions
+        name: peers
         iterator: >-
-          (.subFlow // false) as $sub
-          | (.alias // "") as $alias
-          | (.provider // "") as $prov
-          | ((((.executions // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
+{{ include "keycloak-config-kog.executionKey" . | indent 10 }}
+          xkey(.executions).e as $e
           | if ($e == null) or (($e.authenticationConfig // null) == null) then []
             else [{realm: .realm, configId: $e.authenticationConfig}] end
       endpointRef:
@@ -86,14 +94,26 @@ spec:
       continueOnError: true
       errorKey: descriptionError
   filter: |-
+{{ include "keycloak-config-kog.executionKey" . | indent 4 }}
+    def xwhy: "cannot tell this step from the other KeycloakAuthenticationExecutions of the flow: listing them (cluster-wide) failed: \(.why)";
     (.subFlow // false) as $sub
     | (.alias // "") as $alias
     | (.provider // "") as $prov
     | {realm: .realm, flowAlias: .flowAlias, provider: $prov, alias: $alias, subFlow: $sub} as $ids
-    | ((.executions // [])
-       | map(select(((.level // 0) == 0)
-             and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                  else (.providerId == $prov) end)))) as $m
+    # the entry this object is: by the key (executionKey), never by the provider alone. A listing that did not come (the parent flow
+    # is not there yet) is "absent"; a listing that came but cannot be read against the other objects is an error, never "absent".
+    | xkey(.executions) as $k
+    | (if ((.executions | type) == "array") and $k.unknown then error($k | xwhy) else . end)
+    | ($k.e | if . == null then [] else [.] end) as $m
+    # why this object has no step of its own, or why its step is not as declared (every reason that applies, joined by "; "): the TEXT of an error() does not reach the user (snowplow
+    # withholds it), so it is a status field. Empty when there is nothing to say; always emitted, so that an old text never stays.
+    | ([(if $k.conflict != "" then $k.conflict else empty end),
+        (if ($k.surplus | length) > 0 then "flow \(.flowAlias) also holds \($k.surplus | length) unowned step(s) of provider \($prov) at priority \($k.want) (ids \($k.surplus | join(", "))): this object stands for \($k.e.id); the others are left alone, remove them in Keycloak" else empty end),
+        (if ($sub | not) and ($k.e != null) and ($k.want != null) and (($k.e.priority // null) != $k.want)
+         then "the step has priority \($k.e.priority // "none") and this object declares \($k.want); a changed priority needs Keycloak 25.0.0 or later" else empty end),
+        (if ($sub | not) and ($k.e != null) and ((.spec.config // null) != null) and (($k.e.requirement // "") == "DISABLED")
+            and ((.spec.requirement // "DISABLED") != "DISABLED") and (($k.e.authenticationConfig // null) == null)
+         then "the config of this step is not on it yet: the step is switched on once Keycloak shows its config" else empty end)] | join("; ")) as $reason
     # the live config values, and the names of the settings that are secrets: "*" stands for "the config or its description could not be read (an
     # execution with a config id but no answer for it, or no description), so no value is reported and none is compared" (fail closed: a secret is never put in the status because a lookup failed)
     | ((.attached // null) | if type == "array" then (.[0] // null) else . end) as $att
@@ -105,7 +125,7 @@ spec:
        elif ($live | length) == 0 then []
        elif $d == null then ["*"]
        else (($d.properties // []) | map(select((.secret // false) == true or (((.type // "") | ascii_downcase) | IN("password", "secret"))) | .name)) end) as $secret
-    | if ($m | length) == 0 then {found: false}
+    | if ($m | length) == 0 then {found: false, reason: $reason}
       else {found: true,
             id: $m[0].id,
             requirement: ($m[0].requirement // ""),
@@ -114,7 +134,8 @@ spec:
             priority: ($m[0].priority // -1),
             configured: (($m[0].authenticationConfig // null) != null),
             configValues: (if ($secret | index("*")) != null then {} else ($live | with_entries(.key as $k | select(($secret | index($k)) == null))) end),
-            configNotCompared: $secret}
+            configNotCompared: $secret,
+            reason: $reason}
         # a sub-flow also reports how many steps it holds (the numbers spec.waitFor compares): the entries after it with a deeper level
         + (if $sub then
              ((.executions // []) as $l
@@ -143,8 +164,10 @@ spec:
     # This chain makes duplication impossible:
     #   1. `list` re-reads the flow WITHOUT continueOnError - a hard listing
     #      failure truncates the chain (no POST fires; retried next reconcile);
-    #   2. `create` iterates a jq gate that is EMPTY when the execution is
-    #      already present among the level-0 children.
+    #   2. `peers` reads the other objects of this kind; a failure skips the POST and the filter raises;
+    #   3. `create` iterates a jq gate that is EMPTY when this object already has its entry (the key, executionKey in _helpers.tpl:
+    #      its id, else an unowned entry of its provider and priority, else the only unowned one) and EMPTY when another object of the
+    #      same configuration holds the same provider and priority (the filter then raises and names it).
     # Execution: POST .../executions/execution {provider, priority?}.
     # Subflow:   POST .../executions/flow {alias, type, description?, priority?}.
     # `priority` is Keycloak's native ordering weight, honored at create (verified
@@ -157,18 +180,27 @@ spec:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
-    - name: create
+    # The OTHER objects of this kind, through the Kubernetes API (no endpointRef: snowplow calls as the controller's authn identity, which
+    # templates/delegation-identity.yaml lets `list` this one kind, cluster-wide). The key (executionKey in _helpers.tpl) tells the steps
+    # of one provider in one flow apart by it. A sub-flow does not need it (found by its display name): the iterator is empty there.
+    # A failed or refused list is NEVER read as "no other object": the stages after it are skipped and the filter raises.
+    - name: peers
       dependsOn:
         name: list
+        iterator: 'if (.subFlow // false) then [] else [{kind: "steps"}] end'
+      path: {{ include "keycloak-config-kog.executionPeersPath" . | quote }}
+      continueOnError: true
+      errorKey: peersError
+    - name: create
+      dependsOn:
+        name: peers
         iterator: >-
+{{ include "keycloak-config-kog.executionKey" . | indent 10 }}
           (.subFlow // false) as $sub
           | (.alias // "") as $alias
           | (.provider // "") as $prov
-          | ((((.list // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
-          | if $e != null then []
+          | xkey(.list) as $k
+          | if ($k.e != null) or $k.unknown or ($k.conflict != "") then []
             else [{realm: .realm,
                    flowAlias: .flowAlias,
                    kind: (if $sub then "flow" else "execution" end),
@@ -189,6 +221,9 @@ spec:
       payload: '${ .body }'
       continueOnError: true
       errorKey: createError
+  # Nothing is created for an object that cannot be told from the others (the list failed) or that another object holds the same provider and
+  # priority for, and this is NOT an error: a create that fails leaves the controller unable to tell whether the step exists. The observe says why in status.reason and does not report "absent" while it holds, so this is not
+  # even called then; it answers {} and posts nothing when the key says no.
   filter: '{}'
 ---
 apiVersion: templates.krateo.io/v1
@@ -206,106 +241,29 @@ spec:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
-    # Requirement: PUT the matched entry back with the desired requirement.
-    # GATE (spec.waitFor, sub-flows only): the listing holds the whole tree, so the sub-flow's own steps are the entries after it
-    # with a deeper level. While it is still DISABLED and has fewer of them switched on (or configured) than declared, nothing is
-    # written and the filter below raises, so the controller retries by itself. A sub-flow that is already on is never held back or
-    # switched off by the gate: a step removed later must not open the flow.
-    - name: requirement
+    # The OTHER objects of this kind, through the Kubernetes API (no endpointRef: snowplow calls as the controller's authn identity, which
+    # templates/delegation-identity.yaml lets `list` this one kind, cluster-wide). The key (executionKey in _helpers.tpl) tells the steps
+    # of one provider in one flow apart by it. A sub-flow does not need it (found by its display name): the iterator is empty there.
+    # A failed or refused list is NEVER read as "no other object": the stages after it are skipped and the filter raises.
+    - name: peers
       dependsOn:
         name: list
-        iterator: >-
-{{ include "keycloak-config-kog.executionGate" . | indent 10 }}
-          state as $s
-          | if ($s.e == null) or $s.wait then []
-            else [{realm: .realm, flowAlias: .flowAlias, body: ($s.e + {requirement: (.spec.requirement // "DISABLED")})}] end
-      endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
-        namespace: {{ .Release.Namespace }}
-      verb: PUT
-      headers:
-        - "Content-Type: application/json"
-      path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
-      payload: '${ .body }'
+        iterator: 'if (.subFlow // false) then [] else [{kind: "steps"}] end'
+      path: {{ include "keycloak-config-kog.executionPeersPath" . | quote }}
       continueOnError: true
-      errorKey: requirementError
-    # Ordering: Keycloak's priority weight is IMMUTABLE post-create, so priority
-    # drift is converged by DELETE + re-CREATE with the desired priority (executions
-    # are pure config - safe to recreate). Both stages iterate the SAME
-    # priority-drift condition over the one `list` snapshot: an empty iterator array
-    # is the "stage does not apply" case. The recreated execution lands DISABLED
-    # (and, for a subflow, empty - its children CRs re-create themselves on their
-    # next reconciles); the following observe reports the residual drift and the
-    # next update pass converges requirement/config. pdel runs before pcreate via
-    # dependsOn.
-    - name: pdel
-      dependsOn:
-        name: list
-        iterator: >-
-          (.spec.priority // null) as $want
-          | (.subFlow // false) as $sub
-          | (.alias // "") as $alias
-          | (.provider // "") as $prov
-          | .realm as $realm
-          | ((((.list // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
-          | if ($want == null) or ($e == null) or (($e.priority // null) == $want) then []
-            else [{realm: $realm, id: $e.id}] end
-      endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
-        namespace: {{ .Release.Namespace }}
-      verb: DELETE
-      path: '${ "/admin/realms/" + .realm + "/authentication/executions/" + .id }'
-      continueOnError: true
-      errorKey: pdelError
-    - name: pcreate
-      dependsOn:
-        name: pdel
-        iterator: >-
-          (.spec.priority // null) as $want
-          | (.subFlow // false) as $sub
-          | (.alias // "") as $alias
-          | (.provider // "") as $prov
-          | ((((.list // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
-          | if ($want == null) or ($e == null) or (($e.priority // null) == $want) then []
-            else [{realm: .realm,
-                   flowAlias: .flowAlias,
-                   kind: (if $sub then "flow" else "execution" end),
-                   body: (if $sub
-                          then ({alias: $alias, type: (.spec.providerId // "basic-flow"), priority: $want}
-                                + (if (.spec.description // "") != "" then {description: .spec.description} else {} end))
-                          else {provider: $prov, priority: $want} end)}]
-            end
-      endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
-        namespace: {{ .Release.Namespace }}
-      verb: POST
-      headers:
-        - "Content-Type: application/json"
-      path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions/" + .kind }'
-      payload: '${ .body }'
-      continueOnError: true
-      errorKey: pcreateError
-    # Authenticator config, presence-gated: POST .../executions/{id}/config when the
-    # execution has none...
+      errorKey: peersError
+    # ORDER: a step's config is written BEFORE the step is switched on. The stages are configcreate, configupdate, relist, write.
+    # Authenticator config, presence-gated: POST .../executions/{id}/config when the execution has none...
     - name: configcreate
       dependsOn:
-        name: list
+        name: peers
         iterator: >-
+{{ include "keycloak-config-kog.executionKey" . | indent 10 }}
           (.spec.config // null) as $cfg
-          | (.subFlow // false) as $sub
-          | (.alias // "") as $alias
-          | (.provider // "") as $prov
-          | ((((.list // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
-          | if ($cfg == null) or ($e == null) or (($e.authenticationConfig // null) != null) then []
+          | (.spec.priority // null) as $want
+          | xkey(.list) as $k
+          | $k.e as $e
+          | if $k.unknown or ($cfg == null) or ($e == null) or (($e.authenticationConfig // null) != null) then []
             else [{realm: .realm, id: $e.id, alias: (.spec.configAlias // .name), config: $cfg}]
             end
       endpointRef:
@@ -322,17 +280,13 @@ spec:
     # values) when one is already attached.
     - name: configupdate
       dependsOn:
-        name: list
+        name: configcreate
         iterator: >-
+{{ include "keycloak-config-kog.executionKey" . | indent 10 }}
           (.spec.config // null) as $cfg
-          | (.subFlow // false) as $sub
-          | (.alias // "") as $alias
-          | (.provider // "") as $prov
-          | ((((.list // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
-          | if ($cfg == null) or ($e == null) or (($e.authenticationConfig // null) == null) then []
+          | xkey(.list) as $k
+          | $k.e as $e
+          | if $k.unknown or ($cfg == null) or ($e == null) or (($e.authenticationConfig // null) == null) then []
             else [{realm: .realm, configId: $e.authenticationConfig, alias: (.spec.configAlias // .name), config: $cfg}]
             end
       endpointRef:
@@ -345,12 +299,65 @@ spec:
       payload: '${ {id: .configId, alias: .alias, config: .config} }'
       continueOnError: true
       errorKey: configUpdateError
+    # The listing again, only when the step declares a config that the first listing did not show (so the call count is unchanged for every
+    # other step): the requirement is switched on only when Keycloak shows the config on it, and the PUT of the step sends the entry as it is now.
+    - name: relist
+      dependsOn:
+        name: configupdate
+        iterator: >-
+{{ include "keycloak-config-kog.executionKey" . | indent 10 }}
+          xkey(.list) as $k
+          | if (.subFlow // false) or $k.unknown or ($k.e == null) or ((.spec.config // null) == null)
+               or (($k.e.authenticationConfig // null) != null) then []
+            else [{realm: .realm, flowAlias: .flowAlias}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
+      continueOnError: true
+      errorKey: relistError
+    # Nothing is written when nothing changes (the entry already has the requirement and the priority): no admin event, and no old value
+    # is put back over a change made in between.
+    # ONE write per entry: PUT the matched entry back with the desired requirement AND the desired priority (two PUTs of the same entry
+    # would each send the other's old value back). The entry is addressed by its id, never by a position.
+    # GATE (spec.waitFor, sub-flows only): the listing holds the whole tree, so the sub-flow's own steps are the entries after it
+    # with a deeper level. While it is still DISABLED and has fewer of them switched on (or configured) than declared, the requirement
+    # is NOT switched on (the entry is sent back with the requirement it has) and the filter below raises, so the controller retries
+    # by itself. A sub-flow that is already on is never held back or switched off by the gate: a step removed later must not open the flow.
+    # GATE (spec.config, steps only): a step that is still DISABLED and declares a config is NOT switched on (the entry is sent back with the
+    # requirement it has, the filter below raises and the controller retries by itself) until Keycloak shows a config on it. A step that is
+    # already on is never switched off by this: if its config is missing only the config is put back.
+    - name: write
+      dependsOn:
+        name: relist
+        iterator: >-
+{{ include "keycloak-config-kog.executionGate" . | indent 10 }}
+          state as $s
+          | (.spec.priority // null) as $want
+          | ($s.e.priority // null) as $have
+          | (($want != null) and ($have != $want) and ($s.k.conflict == "")) as $move
+          | (if ($s.wait or $s.cfgwait) then ($s.e.requirement // "DISABLED") else (.spec.requirement // "DISABLED") end) as $req
+          | if $s.k.unknown or ($s.e == null) or ((($s.e.requirement // "") == $req) and ($move | not)) then []
+            else [{realm: .realm, flowAlias: .flowAlias,
+                   body: ($s.cur + {requirement: $req} + (if $move then {priority: $want} else {} end))}] end
+      endpointRef:
+        name: {{ .Values.snowplow.endpointSecretName }}
+        namespace: {{ .Release.Namespace }}
+      verb: PUT
+      headers:
+        - "Content-Type: application/json"
+      path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
+      payload: '${ .body }'
+      continueOnError: true
+      errorKey: writeError
   # Raising keeps the CR unready with the controller's normal retry backoff. snowplow may withhold the text of the message, so the
   # progress is in the status (steps, stepsConfigured, written by the observe).
   filter: |-
 {{ include "keycloak-config-kog.executionGate" . | indent 4 }}
     state as $s
-    | if $s.wait then error("sub-flow \(.alias) stays DISABLED until its steps are complete: \($s.n) of \($s.wn) steps, \($s.c) of \($s.wc) configured") else {} end
+    | if $s.cfgwait then error("the config of this step is not on it yet: the step is switched on once Keycloak shows it")
+      elif $s.wait then error("sub-flow \(.alias) stays DISABLED until its steps are complete: \($s.n) of \($s.wn) steps, \($s.c) of \($s.wc) configured")
+      else {} end
 ---
 apiVersion: templates.krateo.io/v1
 kind: RESTAction
@@ -371,19 +378,25 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
       continueOnError: true
       errorKey: listError
-    - name: del
+    # The OTHER objects of this kind, through the Kubernetes API (no endpointRef: snowplow calls as the controller's authn identity, which
+    # templates/delegation-identity.yaml lets `list` this one kind, cluster-wide). The key (executionKey in _helpers.tpl) tells the steps
+    # of one provider in one flow apart by it. A sub-flow does not need it (found by its display name): the iterator is empty there.
+    # A failed or refused list is NEVER read as "no other object": the stages after it are skipped and the filter raises.
+    - name: peers
       dependsOn:
         name: list
+        iterator: 'if (.subFlow // false) then [] else [{kind: "steps"}] end'
+      path: {{ include "keycloak-config-kog.executionPeersPath" . | quote }}
+      continueOnError: true
+      errorKey: peersError
+    # Only the entry the key resolved is deleted, never another object's.
+    - name: del
+      dependsOn:
+        name: peers
         iterator: >-
-          (.subFlow // false) as $sub
-          | (.alias // "") as $alias
-          | (.provider // "") as $prov
-          | .realm as $realm
-          | ((((.list // [])
-               | map(select(((.level // 0) == 0)
-                     and (if $sub then ((.authenticationFlow // false) and (.displayName == $alias))
-                          else (.providerId == $prov) end))))[0]) // null) as $e
-          | if $e == null then [] else [{realm: $realm, id: $e.id}] end
+{{ include "keycloak-config-kog.executionKey" . | indent 10 }}
+          xkey(.list) as $k
+          | if $k.unknown or $k.e == null then [] else [{realm: .realm, id: $k.e.id}] end
       endpointRef:
         name: {{ .Values.snowplow.endpointSecretName }}
         namespace: {{ .Release.Namespace }}
@@ -391,5 +404,9 @@ spec:
       path: '${ "/admin/realms/" + .realm + "/authentication/executions/" + .id }'
       continueOnError: true
       errorKey: deleteError
-  filter: '{}'
+  # A list of the other objects that failed holds the finalizer: nothing is deleted on a guess.
+  filter: |-
+{{ include "keycloak-config-kog.executionKey" . | indent 4 }}
+    def xwhy: "cannot tell this step from the other KeycloakAuthenticationExecutions of the flow: listing them (cluster-wide) failed: \(.why)";
+    if ((.list | type) == "array") and (xkey(.list) | .unknown) then error(xkey(.list) | xwhy) else {} end
 {{- end }}
