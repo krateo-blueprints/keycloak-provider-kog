@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.36.0 — KeycloakClientProfiles: client-uri-fields takes every client URI field
+
+`client-uri-fields` accepts every client URI field Keycloak 26.8 knows.
+
 ## 0.35.0 — A group that was deleted in Keycloak is created again
 
 **What.** The create (`POST /groups`) has its own schema, `GroupCreateRepresentation`: the same properties as `GroupRepresentation` without `id`. Keycloak gives a new group its id, so the create body carries none. The update and the reads keep `GroupRepresentation`. `status.id` is still in the CRD and is filled with the id of the group that exists. The CRDs of every kind and the status fields of every RestDefinition are unchanged. `hack/check-group-create-body.py` (`--selftest` is its red control) keeps the two schemas in step.
