@@ -11,6 +11,16 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.35.0 — A group that was deleted in Keycloak is created again
+
+**What.** The create (`POST /groups`) has its own schema, `GroupCreateRepresentation`: the same properties as `GroupRepresentation` without `id`. Keycloak gives a new group its id, so the create body carries none. The update and the reads keep `GroupRepresentation`. `status.id` is still in the CRD and is filled with the id of the group that exists. The CRDs of every kind and the status fields of every RestDefinition are unchanged. `hack/check-group-create-body.py` (`--selftest` is its red control) keeps the two schemas in step.
+
+**A group made again is a new group.** It has a new id, and Keycloak does not give it the members of the deleted one. Memberships that a `KeycloakUserGroupMembership` declares are put back at its next pass; the others have to be added again.
+
+**Upgrade and way back.** Nothing to do: a group that exists keeps its id, in both directions (`tests/group-recreate`, also the way back to 0.34.0). Do not delete a group by hand in Keycloak while an older version runs.
+
+**Other kinds.** Their create bodies are unchanged. `tests/group-recreate` deletes an object of each of them in Keycloak and checks what comes back.
+
 ## 0.34.0 — KeycloakAuthenticationExecution: executions of one kind in the same flow are told apart, and a step's config is written before the step is switched on
 
 **Why.** A flow can hold several executions of one provider, for example two `conditional-user-attribute` steps in one sub-flow. Executions of one kind in the same flow are told apart.
