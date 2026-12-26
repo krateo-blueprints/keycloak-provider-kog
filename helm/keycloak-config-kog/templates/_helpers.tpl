@@ -241,10 +241,10 @@ One named check so that it can be changed in one place. */ -}}
 {{- fail "auth.externalSecret.caProvider needs both name and key: the name of the ConfigMap or Secret and the key that holds the CA in PEM form" -}}
 {{- end -}}
 {{- if not (hasPrefix "https://" (include "keycloak-config-kog.tokenEndpoint" .)) -}}
-{{- fail (printf "auth.externalSecret.caProvider is set but the token endpoint %q is not an https URL: a CA belongs to a connection with TLS; set keycloak.baseUrl (or auth.externalSecret.tokenEndpoint) to https, or leave caProvider empty" (include "keycloak-config-kog.tokenEndpoint" .)) -}}
+{{- fail "auth.externalSecret.caProvider is set but the token endpoint (auth.externalSecret.tokenEndpoint, or keycloak.baseUrl followed by /realms/master/protocol/openid-connect/token when that is empty) is not an https URL: a CA belongs to a connection with TLS; set keycloak.baseUrl (or auth.externalSecret.tokenEndpoint) to https, or leave caProvider empty" -}}
 {{- end -}}
 {{- if not (hasPrefix "https://" .Values.keycloak.baseUrl) -}}
-{{- fail (printf "auth.externalSecret.caProvider is set but keycloak.baseUrl %q is not an https URL: a CA belongs to a connection with TLS" .Values.keycloak.baseUrl) -}}
+{{- fail "auth.externalSecret.caProvider is set but keycloak.baseUrl is not an https URL: a CA belongs to a connection with TLS; set keycloak.baseUrl to an address that starts with https://, or leave caProvider empty" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -257,7 +257,7 @@ One named check so that it can be changed in one place. */ -}}
 {{- fail "keycloak.caSecretRef needs both name and key: the name of the Secret that holds only the public CA certificate, and the key in it" -}}
 {{- end -}}
 {{- if not (hasPrefix "https://" .ctx.Values.keycloak.baseUrl) -}}
-{{- fail (printf "keycloak.caSecretRef is set but keycloak.baseUrl %q is not an https URL: a CA belongs to a connection with TLS" .ctx.Values.keycloak.baseUrl) -}}
+{{- fail "keycloak.caSecretRef is set but keycloak.baseUrl is not an https URL: a CA belongs to a connection with TLS; set keycloak.baseUrl to an address that starts with https://, or leave caSecretRef empty" -}}
 {{- end -}}
 {{- if not .ctx.Values.auth.externalSecret.enabled -}}
 {{- fail "keycloak.caSecretRef is set but auth.externalSecret.enabled is false: the endpoint Secret that carries the CA is written by that ExternalSecret" -}}
