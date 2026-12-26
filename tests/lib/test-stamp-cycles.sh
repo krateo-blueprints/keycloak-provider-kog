@@ -19,6 +19,13 @@ printf '2026-12-14T19:01:00Z False 2026-12-14T19:00:04Z\n2026-12-14T19:01:40Z Fa
 t "boundary: ltt :34Z -> unexplained, FAIL" "$(sum)" "STAMP-CYCLES total=1 known_fail_oasgen1282=0 closed=0 unexplained=1"
 run >/dev/null; t "unexplained exits 1" "$?" 1
 t "unexplained prints all three timestamps" "$(run | grep -c 'unexplained stamp: confirm=2026-12-14T19:01:32.998Z before=2026-12-14T19:00:04Z post=2026-12-14T19:01:34Z')" 1
+# 2b) the stamp is taken a moment before the log line: across a second boundary it carries the second before
+base 2026-12-14T19:01:33.0004Z
+printf '2026-12-14T19:01:00Z False 2026-12-14T19:00:04Z\n2026-12-14T19:01:40Z False 2026-12-14T19:01:32Z\n' > "$D/s"
+t "boundary: confirm :33.0004Z, ltt :32Z -> known-fail" "$(sum)" "STAMP-CYCLES total=1 known_fail_oasgen1282=1 closed=0 unexplained=0"
+base 2026-12-14T19:01:33.4Z
+t "control: confirm :33.4Z, ltt :32Z -> unexplained" "$(sum)" "STAMP-CYCLES total=1 known_fail_oasgen1282=0 closed=0 unexplained=1"
+base 2026-12-14T19:01:32.998Z
 # 3) closed: post == before
 printf '2026-12-14T19:01:00Z False 2026-12-14T19:00:04Z\n2026-12-14T19:01:40Z False 2026-12-14T19:00:04Z\n' > "$D/s"
 t "post == before -> closed" "$(sum)" "STAMP-CYCLES total=1 known_fail_oasgen1282=0 closed=1 unexplained=0"

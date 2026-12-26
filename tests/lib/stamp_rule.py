@@ -4,7 +4,7 @@ stamp_cycles.py (per-cycle check in the e2e) and stamp_class.py (per-change chec
 A CR whose Ready must stay False keeps its Ready lastTransitionTime while Status is unchanged (condition.Upsert), so a NEW stamp means Ready was
 non-False in between. classify(before, after, confirms) -> (class, matched):
   after == before                                                       -> closed
-  floor(confirm) <= after <= floor(confirm) + 1 for a confirmation     -> known-fail-oasgen1282, matched = that confirm's event
+  floor(confirm - LEAD) <= after <= floor(confirm) + 1 for a confirmation -> known-fail-oasgen1282, matched = that confirm's event
   anything else                                                         -> unexplained
 """
 import json
@@ -13,6 +13,10 @@ from datetime import datetime, timezone
 UPDATE = "Successfully requested update of external resource"
 CREATE = "Successfully requested creation of external resource"
 CONFIRM = "Post-write confirmation"
+# The controller takes the stamp (whole seconds, truncated) in the same pass as the confirmation's log line, a moment before or after it. When
+# it is before and a second begins in between, the stamp carries the second before the line's. LEAD bounds that moment, in seconds; it is far
+# below the time between an update and its confirmation (5 s), so a stamp of the update itself never matches.
+LEAD = 0.25
 
 
 def ts(s):
@@ -54,6 +58,6 @@ def classify(before, after, confirms):
     if after == before:
         return "closed", None
     for c in confirms:
-        if int(c[0]) <= sec(after) <= int(c[0]) + 1:
+        if int(c[0] - LEAD) <= sec(after) <= int(c[0]) + 1:
             return "known-fail-oasgen1282", c
     return "unexplained", None
