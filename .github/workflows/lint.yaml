@@ -259,7 +259,7 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-user-update-schema.py
 
-      - name: Gate the KeycloakGroup create body (it carries no id: Keycloak reads an id in a top-level create as moving an existing group)
+      - name: Gate the KeycloakGroup create body (it carries no id)
         run: |
           set -euo pipefail
           python3 -m pip install --quiet pyyaml
