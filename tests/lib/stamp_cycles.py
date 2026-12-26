@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Deterministic per-cycle check for oasgen#1282, from the controller log and sampled Ready conditions.
 
-unstructured-runtime keeps a condition's lastTransitionTime only while Status is unchanged (RFC3339, whole seconds, truncated; written just
-AFTER the log line). For a CR whose upToDateExpr stays false (Ready must be False) each update cycle is: "Successfully requested update of
+unstructured-runtime keeps a condition's lastTransitionTime only while Status is unchanged (RFC3339, whole seconds, truncated; written in
+the same pass as the log line, a moment before or after it). For a CR whose upToDateExpr stays false (Ready must be False) each update cycle is: "Successfully requested update of
 external resource" (rest-dynamic-controller sets Available), then "Post-write confirmation ..." (the observe sets Ready=False again).
 
 Only cycles that went INTO the update with Ready already False are judged: the first update after the CR's creation is excluded outright,
 and every later cycle needs a Ready sample with status False taken after the previous confirmation and before this update's log line (its
 lastTransitionTime is the "before" stamp; the latest such sample is used). With the first sample taken after this cycle's confirmation
 (its stamp is the "post" stamp), at second granularity:
-  floor(confirm) <= post <= floor(confirm) + 1 s   -> known-fail-oasgen1282  (Ready left False between the update and the confirmation)
+  floor(confirm - 0.25 s) <= post <= floor(confirm) + 1 s -> known-fail-oasgen1282  (Ready left False between the update and the confirmation)
   post == before (both are condition stamps)       -> closed                  (Ready never left False: either legitimate fix)
   anything else                                    -> unexplained             (FAIL, all three timestamps printed)
 A cycle without a qualifying before-sample, a confirmation or a post sample is "unjudged" and does not count.
