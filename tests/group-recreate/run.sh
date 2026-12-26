@@ -250,6 +250,10 @@ secret() { # secret NAME VALUE: the value goes in through stdin, never an argume
 }
 # Helpers over the Keycloak admin API (read, plus the hand deletions that are the injected drift) and over the objects.
 elapsed() { echo $(( $(date +%s) - $1 )); }
+# The controller looks at an object that did not change about every 180 s, so what was deleted by hand is back after up to one such round, and
+# Ready with its new id after up to one more. ROUND2: the limit for one object. ROUND3: for an object that waits for another one first.
+ROUND2=420 ROUND3=660
+within() { [ "$(elapsed "$1")" -lt "$2" ]; } # within START SECONDS
 topid() { api GET "/groups?max=1000" | jq -r --arg n "$1" '[.[] | select(.name == $n)][0].id // empty'; }
 topcount() { api GET "/groups?max=1000" | jq --arg n "$1" '[.[] | select(.name == $n)] | length'; }
 subid() { local p; p=$(topid "$1"); [ -n "$p" ] && api GET "/groups/$p/children?max=1000" | jq -r --arg n "$2" '[.[] | select(.name == $n)][0].id // empty'; }
@@ -350,14 +354,14 @@ TWO0=$(topid gr-two)
 api DELETE "/groups/$TWO0" -o /dev/null
 [ -z "$(topid gr-two)" ] && ! in_group gr-user2 /gr-two && pass "control: /gr-two is gone and gr-user2 holds no group: $(held gr-user2)" || fail "the deletion did not take"
 T0=$(date +%s); back=no
-for _ in $(seq 1 90); do n=$(topid gr-two); [ -n "$n" ] && ready $KG gr-two && [ "$(field $KG gr-two id)" = "$n" ] && { back=yes; break; }; sleep 2; done
+while within $T0 $ROUND2; do n=$(topid gr-two); [ -n "$n" ] && ready $KG gr-two && [ "$(field $KG gr-two id)" = "$n" ] && { back=yes; break; }; sleep 2; done
 TWO1=$(topid gr-two)
 echo "MEASURE group created again: back=$back after $(elapsed $T0) s; old id $TWO0 new id $TWO1; status.id=$(field $KG gr-two id); Ready: $(cond $KG gr-two Ready)"
 [ "$back" = yes ] && [ "$TWO1" != "$TWO0" ] && [ "$(topcount gr-two)" = 1 ] && pass "created again with a NEW id, status.id equals it, Ready=True, one group of that name" || fail "gr-two after the deletion: back=$back old=$TWO0 new=$TWO1 count=$(topcount gr-two)"
 T1=$(date +%s)
 echo "MEASURE members right after the group is back: gr-user2 holds $(held gr-user2); membership gr-m2 member=$(field $KM gr-m2 member) Ready: $(cond $KM gr-m2 Ready)"
 mem=no
-for _ in $(seq 1 90); do in_group gr-user2 /gr-two && { mem=yes; break; }; sleep 2; done
+while within $T1 $ROUND2; do in_group gr-user2 /gr-two && { mem=yes; break; }; sleep 2; done
 echo "MEASURE KeycloakUserGroupMembership after the group came back: person put back in the group=$mem, $(elapsed $T1) s after the group was back; holds $(held gr-user2); status.member=$(field $KM gr-m2 member) reason=$(field $KM gr-m2 reason)"
 
 step "d. a subgroup deleted by hand; a parent deleted by hand together with its subgroup"
@@ -369,7 +373,7 @@ SUB0=$(subid gr-par gr-child)
 api DELETE "/groups/$SUB0" -o /dev/null
 [ -z "$(subid gr-par gr-child)" ] && pass "control: the subgroup is gone" || fail "the subgroup was not deleted"
 T0=$(date +%s); back=no
-for _ in $(seq 1 90); do n=$(subid gr-par gr-child); [ -n "$n" ] && ready $KS gr-sub && [ "$(field $KS gr-sub id)" = "$n" ] && { back=yes; break; }; sleep 2; done
+while within $T0 $ROUND2; do n=$(subid gr-par gr-child); [ -n "$n" ] && ready $KS gr-sub && [ "$(field $KS gr-sub id)" = "$n" ] && { back=yes; break; }; sleep 2; done
 SUB1=$(subid gr-par gr-child)
 echo "MEASURE subgroup created again: back=$back after $(elapsed $T0) s; old id $SUB0 new id $SUB1; status.id=$(field $KS gr-sub id)"
 [ "$back" = yes ] && pass "a subgroup deleted by hand is back (new id $SUB1)" || fail "the subgroup did not come back (Ready: $(cond $KS gr-sub Ready))"
@@ -377,7 +381,7 @@ PAR0=$(topid gr-par); SUB0=$(subid gr-par gr-child)
 api DELETE "/groups/$PAR0" -o /dev/null
 [ -z "$(topid gr-par)" ] && pass "control: the parent is gone (and its subgroup with it)" || fail "the parent was not deleted"
 T0=$(date +%s); pback=no; sback=no; pt=-; st=-
-for _ in $(seq 1 120); do
+while within $T0 $ROUND3; do
   n=$(topid gr-par)
   [ "$pback" = no ] && [ -n "$n" ] && ready $KG gr-par && [ "$(field $KG gr-par id)" = "$n" ] && { pback=yes; pt=$(elapsed $T0); }
   m=$(subid gr-par gr-child)
@@ -484,25 +488,24 @@ row() { # row KIND-CRD CR GETID DEL [STATUSFIELD]: delete by hand in Keycloak, t
   $del "$id0"
   [ -z "$($getid)" ] || { fail "TABLE $crd/$cr: the hand deletion did not take"; return; }
   t0=$(date +%s)
-  for _ in $(seq 1 90); do
+  while within $t0 $ROUND2; do
     id1=$($getid)
     if [ -n "$id1" ] && ready $crd $cr && [ "$(field $crd $cr $sf)" = "$id1" ]; then back=yes; sec=$(elapsed $t0); break; fi
     sleep 2
   done
   [ "$id1" = "$id0" ] && same=yes
   echo "TABLE kind=${crd%%.*} deleted_by_hand=yes back=$back same_id=$same seconds=$sec old=$id0 new=${id1:-none} status.$sf=$(field $crd $cr $sf)"
-  [ "$back" = yes ] && pass "TABLE ${crd%%.*}: back, same_id=$same, $sec s" || { echo "TABLE ${crd%%.*}: Ready: $(cond $crd $cr Ready)"; fail "TABLE ${crd%%.*}: not back within 180 s (a finding for the table, see the line above)"; }
+  [ "$back" = yes ] && pass "TABLE ${crd%%.*}: back, same_id=$same, $sec s" || { echo "TABLE ${crd%%.*}: Ready: $(cond $crd $cr Ready)"; fail "TABLE ${crd%%.*}: not back within $ROUND2 s (a finding for the table, see the line above)"; }
 }
-row $KU tb-user gid_user del_user
-row $KP tb-policy gid_policy del_policy
-row $KF tb-flow gid_flow del_flow
-row $KCSPM tb-cspm gid_cspm del_cspm
-row $KPM tb-pm gid_pm del_pm
-row $KIM tb-idpm gid_idpm del_idpm
-row $KI tb-idp gid_idp del_idp internalId
-row $KC tb-client gid_client del_client
-row $KSC tb-scope gid_scope del_scope
-row $KR tbrealm gid_realm del_realm
+rows() { # rows "ARGS OF row"...: objects that do not depend on each other, at the same time; the FAIL lines of each are counted
+  local i=0 a p=()
+  for a in "$@"; do i=$((i+1)); ( FAILS=0; row $a; exit "$FAILS" ) > "$WK/row-$i.txt" 2>&1 & p+=($!); done
+  for i in "${!p[@]}"; do wait "${p[$i]}"; FAILS=$((FAILS+$?)); cat "$WK/row-$((i+1)).txt"; done
+}
+rows "$KU tb-user gid_user del_user" "$KP tb-policy gid_policy del_policy" "$KF tb-flow gid_flow del_flow" "$KCSPM tb-cspm gid_cspm del_cspm" \
+  "$KPM tb-pm gid_pm del_pm" "$KIM tb-idpm gid_idpm del_idpm" "$KR tbrealm gid_realm del_realm"
+# their parents, after them: a parent deleted by hand takes its mappers with it
+rows "$KI tb-idp gid_idp del_idp internalId" "$KC tb-client gid_client del_client" "$KSC tb-scope gid_scope del_scope"
 
 step "f. WAY BACK to the published chart $PUBLISHED"
 kog_install upgrade ./keycloak-config-kog-$PUBLISHED.tgz > $WK/k3.log 2>&1 && pass "WAYBACK: helm upgrade back to $PUBLISHED" || { fail "WAYBACK: helm upgrade back"; tail -20 $WK/k3.log; }
