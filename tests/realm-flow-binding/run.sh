@@ -462,10 +462,13 @@ if [ -z "${ONLY_L:-}" ]; then
 step "K. a flow that is bound only when it is COMPLETE: the flow bound against the number of steps it has, sampled while flow, steps and binding are applied at once"
 GR=rfbgate
 R POST "" "" -d "{\"realm\":\"$GR\",\"enabled\":true}" -o /dev/null
-sampler() { # sampler ALIAS: "time boundFlow nonDisabledSteps"
+sampler() { # sampler ALIAS: "time boundFlow nonDisabledSteps". The bound flow is read BEFORE the steps: steps are only added here, so fewer
+  # than wanted after the flow was seen bound means that it was bound too early. A read that fails is ERR, never a number of steps.
+  local b n
   while :; do
-    n=$(R GET $GR "/authentication/flows/$1/executions" | jq -r 'if type=="array" then [.[]|select(.requirement!="DISABLED")]|length else 0 end')
-    echo "$(date +%s.%N) $(field $GR directGrantFlow) ${n:-0}"; sleep 0.3
+    b=$(rget $GR | jq -er '.directGrantFlow' 2>/dev/null | tr ' ' '_') || b=ERR
+    n=$(R GET $GR "/authentication/flows/$1/executions" | jq -r 'if type=="array" then [.[]|select(.requirement!="DISABLED")]|length else "ERR" end' 2>/dev/null) || n=ERR
+    echo "$(date +%s.%N) ${b:-ERR} ${n:-ERR}"; sleep 0.3
   done
 }
 gcr() { # gcr SUFFIX ALIAS EXECUTIONS-or-empty: flow, two steps and the binding, all in one apply
@@ -538,7 +541,11 @@ run_phase() { # run_phase NAME SUFFIX ALIAS EXECUTIONS-or-empty
   gcr "$2" "$3" "$4" | kc apply -f - >/dev/null
   until_cmd 120 5 ready $KD gate-bind$2 && echo "$1: binding Ready" || echo "$1: binding NOT Ready: $(reason gate-bind$2)"
   sleep 3; kill $SP 2>/dev/null; wait $SP 2>/dev/null
-  PH_VIOL=$(awk -v a="$3" '$2==a && $3 < 2' $SAMF | wc -l)
+  PH_VIOL=$(awk -v a="$3" '$2==a && $3!="ERR" && $3+0 < 2' $SAMF | wc -l)
+  PH_SEEN=$(awk -v a="$3" '$2==a && $3!="ERR"' $SAMF | wc -l)
+  echo "$1: samples with the flow bound: $PH_SEEN; reads that failed: $(awk '$2=="ERR" || $3=="ERR"' $SAMF | wc -l)"
+  awk -v a="$3" '$2==a && $3!="ERR" && $3+0 < 2' $SAMF | head -5 | sed "s/^/  $1: early: /"
+  cp $SAMF "$OUT/samples$2.txt" 2>/dev/null || true
   echo "$1: samples of the flow bound while it had fewer than 2 steps: $PH_VIOL of $(wc -l < $SAMF); directGrantFlow=$(field $GR directGrantFlow)"
   kc -n $NS delete $KD gate-bind$2 --timeout=300s >/dev/null
   [ "$(field $GR directGrantFlow)" = "direct grant" ] && echo "$1: the built-in flow is back after the binding was deleted"
@@ -547,10 +554,11 @@ run_phase() { # run_phase NAME SUFFIX ALIAS EXECUTIONS-or-empty
 }
 SAMF=$WK/samples.txt
 run_phase "with waitFor" "" gate-dg 2
-[ "$PH_VIOL" = 0 ] && pass "waitFor: the flow was never bound while incomplete" || fail "waitFor: bound while incomplete in $PH_VIOL samples"
+{ [ "$PH_VIOL" = 0 ] && [ "$PH_SEEN" -gt 0 ]; } && pass "waitFor: the flow was never bound while incomplete" || fail "waitFor: bound while incomplete in $PH_VIOL samples, seen bound in $PH_SEEN"
 [ "$(field $GR directGrantFlow)" = "direct grant" ] && pass "waitFor: the built-in flow is back after the delete, and the flow and its steps could then be deleted" || fail "waitFor: directGrantFlow is $(field $GR directGrantFlow)"
 run_phase "without waitFor (counter-proof)" "-nw" gate-dg2 ""
 echo "MEASURED without waitFor: samples bound while incomplete: $PH_VIOL"
+[ "$PH_VIOL" -gt 0 ] && pass "counter-proof: without waitFor the sampler sees the flow bound while incomplete" || fail "counter-proof: the sampler saw nothing without waitFor, so its zero with waitFor proves nothing"
 fi
 
 if [ -z "${ONLY_K:-}${SKIP_L:-}" ]; then
