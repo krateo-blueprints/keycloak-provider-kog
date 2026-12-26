@@ -259,6 +259,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-user-update-schema.py
 
+      - name: Gate the KeycloakGroup create body (it carries no id)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-group-create-body.py
+          python3 hack/check-group-create-body.py --selftest
+
       - name: Gate the bundled OAS assets against Keycloak's own OpenAPI (type shape per property)
         run: |
           set -euo pipefail

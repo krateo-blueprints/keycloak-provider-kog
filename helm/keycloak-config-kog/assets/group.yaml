@@ -17,6 +17,40 @@ components:
       scheme: bearer
       description: Keycloak admin access token (OAuth2 Bearer).
   schemas:
+    # The body of POST /groups: the same as GroupRepresentation without `id`. The create body carries no `id`: Keycloak
+    # reads an id in a top-level create as moving an existing group. rest-dynamic-controller fills a create body from the
+    # spec and from the status for every field the create schema has, so a schema with `id` would send status.id.
+    # hack/check-group-create-body.py keeps the two in step.
+    GroupCreateRepresentation:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          description: Group name. Natural key (findby).
+        path:
+          type: string
+        # Keycloak's GroupRepresentation.attributes is Map<String, List<String>> (upstream OpenAPI and the
+        # Admin API). It was typed as a map of strings, so the generated KeycloakGroup CRD rejected every
+        # group attribute (measured 2026-11-16: "spec.attributes.pf in body must be of type string").
+        attributes:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        realmRoles:
+          type: array
+          items:
+            type: string
+        clientRoles:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: clientId -> [role] used for project/role mapping.
     GroupRepresentation:
       type: object
       required:
@@ -69,7 +103,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GroupRepresentation'
+              $ref: '#/components/schemas/GroupCreateRepresentation'
       responses:
         '201':
           description: Created. Identifier returned via Location header.

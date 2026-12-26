@@ -122,6 +122,7 @@ analyse cf-refused-after '^cfb$' 1 0
 dump cf-refused
 
 step "cf-wrongcfg. a DISABLED step with another config, the PUT of the config answers 500 (the proxy refuses only PUT .../authentication/config/{id})"
+cond() { kc -n $NS get $KD "$1" -o jsonpath="{.status.conditions[?(@.type==\"$2\")].status}" 2>/dev/null; } # cond NAME TYPE: the status of a condition
 wc_cr() { # wc_cr REQUIREMENT VALUE
   obj cfw-a cfw 10 "$2" | sed "s/requirement: REQUIRED/requirement: $1/"
 }
@@ -131,16 +132,24 @@ cfw_cfg() { [ "$(attr_of cfw 10)" = old ]; }
 poll 60 cfw_cfg && pass "cf-wrongcfg: the step is DISABLED and holds the config 'old'" || fail "cf-wrongcfg: the step has no config 'old' ($(attr_of cfw 10))"
 poll 60 all_ready cfw-a || fail "cf-wrongcfg: cfw-a not Ready first"
 PX __fail/put >/dev/null
+T_PUT=$(date +%s)
 wc_cr REQUIRED new | apply
 ONCE=no; for i in $(seq 1 15); do sleep 10; [ "$(listing cfw | jq -r '[.[] | select(.providerId == "conditional-user-attribute")][0].requirement')" = REQUIRED ] && ONCE=yes; done
 echo "MEASURED cf-wrongcfg: refused PUTs of the config seen by the proxy: $(proxy_log | grep -c '"inj": true')"
 [ $ONCE = no ] && pass "cf-wrongcfg: the step was never switched on while the config could not be replaced (the error key is readable in the later stage)" || fail "cf-wrongcfg: the step was switched on with the old config"
 [ "$(attr_of cfw 10)" = old ] && pass "cf-wrongcfg: the step still holds the old config" || fail "cf-wrongcfg: attribute $(attr_of cfw 10)"
-rdy cfw-a && fail "cf-wrongcfg: Ready with the old config" || pass "cf-wrongcfg: not Ready"
+# An update that is refused shows in Synced at once; Ready follows with the controller's next round (about 180 s).
+echo "MEASURED cf-wrongcfg: $(( $(date +%s) - T_PUT )) s after the change: Ready=$(cond cfw-a Ready) Synced=$(cond cfw-a Synced)"
+wc_unsynced() { [ "$(cond cfw-a Synced)" = False ]; }
+wc_notready() { [ "$(cond cfw-a Ready)" = False ]; }
+poll 12 wc_unsynced && pass "cf-wrongcfg: Synced is False while the update is refused" || fail "cf-wrongcfg: Synced=$(cond cfw-a Synced) while the update is refused"
+poll 40 wc_notready && { echo "MEASURED cf-wrongcfg: not Ready $(( $(date +%s) - T_PUT )) s after the change"; pass "cf-wrongcfg: not Ready within a round of the controller"; } || fail "cf-wrongcfg: Ready with the old config for longer than a round"
 PX __fail/off >/dev/null; T1=$(date +%s)
 cfw_new() { [ "$(listing cfw | jq -r '[.[] | select(.providerId == "conditional-user-attribute")][0].requirement')" = REQUIRED ] && [ "$(api GET "/authentication/config/$(listing cfw | jq -r '[.[] | select(.providerId == "conditional-user-attribute")][0].authenticationConfig')" | jq -r '.config.attribute_name')" = new ]; }
 for _ in $(seq 1 120); do cfw_new && break; sleep 5; done
 cfw_new && { echo "MEASURED cf-wrongcfg: healed $(( $(date +%s) - T1 )) s after the answers were 200 again"; pass "cf-wrongcfg: healed by itself (on, with the new config)"; } || fail "cf-wrongcfg: not healed in 10 minutes"
+wc_synced() { [ "$(cond cfw-a Synced)" = True ] && rdy cfw-a; }
+poll 48 wc_synced && pass "cf-wrongcfg: Ready and Synced after healing" || fail "cf-wrongcfg: Ready=$(cond cfw-a Ready) Synced=$(cond cfw-a Synced) after healing"
 dump cf-wrongcfg
 
 step "cf-lost. the config of a step that is on, deleted by hand"
