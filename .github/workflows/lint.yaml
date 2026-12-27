@@ -266,6 +266,12 @@ jobs:
           python3 hack/check-group-create-body.py
           python3 hack/check-group-create-body.py --selftest
 
+      - name: Gate the client-uri-fields enum (every field Keycloak knows, and no other)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-client-uri-fields.py
+
       - name: Gate the bundled OAS assets against Keycloak's own OpenAPI (type shape per property)
         run: |
           set -euo pipefail

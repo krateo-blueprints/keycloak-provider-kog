@@ -81,12 +81,22 @@ components:
             - jwksUri
             - requestUris
             - backchannelLogoutUrl
+            - frontChannelLogoutUrl
             - postLogoutRedirectUris
             - cibaClientNotificationEndpoint
             - logoUri
             - policyUri
             - tosUri
             - sectorIdentifierUri
+            - saml_assertion_consumer_url_post
+            - saml_assertion_consumer_url_redirect
+            - saml_artifact_binding_url
+            - saml_single_logout_service_url_post
+            - saml_single_logout_service_url_artifact
+            - saml_single_logout_service_url_redirect
+            - saml_single_logout_service_url_soap
+            - saml_artifact_resolution_service_url
+            - saml.metadataDescriptorUrl
     Executor:
       type: object
       required:
