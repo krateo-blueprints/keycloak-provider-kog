@@ -12,7 +12,7 @@
         "baseUrl": {
           "type": "string",
           "maxLength": 2048,
-          "pattern": "^[^\\s'\"\\\\{}]*$",
+          "pattern": "^[^\\x00-\\x20\\x7f-\\x9f\u2028\u2029'\"\\\\{}]*$",
           "title": "Keycloak base URL",
           "description": "Base URL of the Keycloak server the generated controllers call (no trailing slash). Injected into every OAS asset's servers[0].url via Helm tpl. The in-cluster default points at the Service created by the operator blueprint.",
           "default": "http://keycloak-service.keycloak-system.svc.cluster.local:8080"

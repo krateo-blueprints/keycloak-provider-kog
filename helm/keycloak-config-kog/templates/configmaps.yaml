@@ -1,3 +1,4 @@
+{{- include "keycloak-config-kog.checkBaseUrl" . }}
 {{- $kogRD := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
 {{- /*
 One ConfigMap per enabled resource, each embedding its hand-curated OAS subset

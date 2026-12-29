@@ -10,6 +10,14 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- . | replace "\\" "\\\\" | replace "'" "\\'" | replace "\n" "\\n" | replace "\r" "\\r" -}}
 {{- end -}}
 
+{{- /* keycloak.baseUrl is written as it is into the OAS texts, so it must stay on one line: no space, no control character, and none of the
+line ends of YAML (U+0085, U+2028, U+2029). Renders nothing; it only refuses. */ -}}
+{{- define "keycloak-config-kog.checkBaseUrl" -}}
+{{- if regexMatch "[\\x00-\\x20\\x7f-\\x9f\\x{2028}\\x{2029}]" (toString .Values.keycloak.baseUrl) -}}
+{{- fail "keycloak.baseUrl must be an address on one line, without spaces or control characters: check its text" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* configmap name holding the OAS for a given resource key */}}
 {{- define "keycloak-config-kog.cmName" -}}
 {{- printf "%s-%s" .root.Release.Name .key -}}
