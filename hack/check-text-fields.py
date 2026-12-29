@@ -22,7 +22,10 @@ FULL = {
     "keycloak": {"baseUrl": "https://kc.example.com", "caSecretRef": {"namespace": "other", "name": "ca", "key": "ca.crt"}},
     "auth": {"externalSecret": {"caProvider": {"type": "Secret", "name": "ca", "key": "ca.crt"}}},
     "admission": {"allowedNamespaces": ["one"], "namespaceSelector": {
-        "matchLabels": {"a": "b"}, "matchExpressions": [{"key": "c", "operator": "In", "values": ["d"]}]}},
+        "matchLabels": {"a": "b"}, "matchExpressions": [{"key": "c", "operator": "In", "values": ["d"]}]},
+                  "membershipWriters": {"mode": "refuse", "protected": ["/one"], "allowed": [
+                      {"name": "w", "users": ["u"], "userPrefixes": ["system:serviceaccount:a:b"], "userGroups": ["g"],
+                       "memberships": ["/one"], "membershipPrefixes": ["/two/"]}]}},
 }
 BOOTSTRAP = {**FULL, "auth": {**FULL["auth"], "bootstrap": {"enabled": True, "namespace": "source"}}}
 errors = []
@@ -47,6 +50,15 @@ def put(values, path, text):
         at = at[k] if isinstance(k, int) else at.setdefault("a" if k == "*" else k, {})
     at["a" if path[-1] == "*" else path[-1]] = text
     return values
+
+
+def written(path, text):
+    """The text as its field carries it: form-encoded in the token request, as a JSON string inside a CEL expression, else as it is."""
+    if path[-1] == "clientId":
+        return quote_plus(text)
+    if "membershipWriters" in path:
+        return json.dumps(text, ensure_ascii=False)[1:-1].replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return text
 
 
 def swap(node, old, new):
@@ -88,7 +100,7 @@ with tempfile.TemporaryDirectory() as work:
                         found.append(f"{name} with {c!r}: neither refused nor written: {got.strip()[:200]}")
                     continue
                 ordinary = ordinary or render(put(values, path, plain))
-                if isinstance(ordinary, str) or got != swap(ordinary, plain, quote_plus(text) if path[-1] == "clientId" else text):
+                if isinstance(ordinary, str) or got != swap(ordinary, plain, written(path, text)):
                     found.append(f"{name} with {c!r}: the objects differ from those of an ordinary text by more than the text")
                 reached |= plain in json.dumps(ordinary)
         return name, found, reached
@@ -97,7 +109,7 @@ with tempfile.TemporaryDirectory() as work:
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(field, paths))
     errors += [e for _, found, _ in results for e in found]
-    written = [name for name, _, reached in results if reached]
+    accepted = [name for name, _, reached in results if reached]
     for c in BREAKS:
         got = render(put(FULL, ("keycloak", "baseUrl"), f"https://ordinary-text{c}---{c}z:"), "--skip-schema-validation")
         if not isinstance(got, str) or "keycloak.baseUrl must be" not in got:
@@ -133,4 +145,4 @@ for e in errors:
     print(f"::error::{e}")
 if errors:
     sys.exit(1)
-print(f"text fields: every label key stays inside the refusal's text; {len(paths)} fields refuse a text of several lines or keep it ({len(written)}: {', '.join(written)})")
+print(f"text fields: every label key stays inside the refusal's text; {len(paths)} fields refuse a text of several lines or keep it ({len(accepted)}: {', '.join(accepted)})")

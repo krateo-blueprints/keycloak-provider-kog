@@ -1,0 +1,106 @@
+{{- /*
+Who may put a person into which group (admission.membershipWriters): a ValidatingAdmissionPolicy for the two generated kinds that do so,
+the membership kind (spec.group) and the user kind (spec.groups, which Keycloak applies when it creates the user). RBAC and the namespace
+allowlist say who may create a KOG resource and where; they cannot say for which group.
+
+The membership kind is matched at CREATE only: its user, group and realm are immutable, so an object that exists stays valid, can be labelled and
+deleted. The user kind is matched at UPDATE too: the groups that are new in the list, and the whole list when the username, the realm
+or the configuration changes; they take effect when a user has to be created.
+A create with metadata.generateName is matched like any other: nothing here looks at the object's name. Every value that reaches an
+expression is limited by the schema and quoted with toJson. Kubernetes >= 1.30, as the namespace allowlist.
+*/ -}}
+{{- $mw := (.Values.admission | default dict).membershipWriters | default dict }}
+{{- $mode := $mw.mode | default "off" }}
+{{- if ne $mode "off" }}
+{{- $rules := list }}
+{{- range $w := $mw.allowed }}
+{{- if not (or $w.users $w.userPrefixes $w.userGroups) }}
+{{- fail (printf "admission.membershipWriters.allowed, writer %q: name who it is, with users, userPrefixes or userGroups" $w.name) }}
+{{- end }}
+{{- if not (or $w.memberships $w.membershipPrefixes) }}
+{{- fail (printf "admission.membershipWriters.allowed, writer %q: name the groups it may write, with memberships or membershipPrefixes" $w.name) }}
+{{- end }}
+{{- $rules = append $rules (dict "users" ($w.users | default list) "userPrefixes" ($w.userPrefixes | default list) "userGroups" ($w.userGroups | default list) "memberships" ($w.memberships | default list) "membershipPrefixes" ($w.membershipPrefixes | default list)) }}
+{{- end }}
+{{- $protected := list }}
+{{- range $mw.protected }}{{- $protected = append $protected . }}{{- end }}
+{{- $kinds := include "keycloak-config-kog.restDefinitions" . | fromYaml }}
+{{- range $key := list "usergroupmembership" "user" }}
+{{- $rd := index $kinds $key }}
+{{- if $rd.enabled }}
+{{- $name := printf "%s-%s-membership-writers-%s" $.Release.Namespace $.Release.Name $key }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - {{ $.Values.resourceGroup | quote }}
+        apiVersions:
+          - "*"
+        operations: {{ ternary (list "CREATE") (list "CREATE" "UPDATE") (eq $key "usergroupmembership") | toJson }}
+        resources:
+          - {{ printf "%ss" (lower $rd.kind) | quote }}
+  variables:
+    - name: writers
+      expression: {{ $rules | toJson | quote }}
+    - name: protected
+      expression: {{ printf "%s.map(p, p.lowerAscii())" ($protected | uniq | toJson) | quote }}
+    {{- if eq $key "usergroupmembership" }}
+    - name: groups
+      expression: "[object.spec.group]"
+    {{- else }}
+    - name: sameUser
+      expression: >-
+        oldObject != null && object.spec.?username == oldObject.spec.?username && object.spec.?realm == oldObject.spec.?realm &&
+        object.spec.?configurationRef == oldObject.spec.?configurationRef
+    - name: oldGroups
+      expression: "variables.sameUser && has(oldObject.spec.groups) ? oldObject.spec.groups : []"
+    - name: groups
+      expression: "has(object.spec.groups) ? object.spec.groups.filter(g, !(g in variables.oldGroups)) : []"
+    {{- end }}
+    - name: mine
+      expression: >-
+        variables.writers.filter(w, request.userInfo.username in w.users ||
+          w.userPrefixes.exists(p, request.userInfo.username.startsWith(p)) ||
+          (has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in w.userGroups)))
+    # The groups this writer may not name. A prefix never covers a protected group or one below it, however the path begins or is cased.
+    - name: refused
+      expression: >-
+        variables.groups.filter(g, !variables.mine.exists(w, g in w.memberships ||
+          (!variables.protected.exists(p, ((g.startsWith('/') ? g : '/' + g).lowerAscii() + '/').startsWith(p + '/')) &&
+           w.membershipPrefixes.exists(p, g.startsWith(p)))))
+    # Not a plain path: an empty, "." or ".." part, or a percent-encoded dot or slash. No writer may use one.
+    - name: notPlain
+      expression: >-
+        variables.groups.filter(g, g.contains('//') || g.endsWith('/') || g.matches('(^|/)[.]{1,2}(/|$)|%2[eEfF]'))
+  validations:
+    - expression: "size(variables.notPlain) == 0"
+      reason: Forbidden
+      messageExpression: >-
+        'MembershipGroupNotPlain: "' + variables.notPlain[0] + '" is not a plain group path: write it without empty, "." and ".." parts, without a "/" at the end and without %2e or %2f'
+    - expression: "size(variables.refused) == 0"
+      reason: Forbidden
+      messageExpression: >-
+        'MembershipWriterNotAllowed: "' + request.userInfo.username + '" may not put a person into the group "' + variables.refused[0] +
+        '"; to allow it, add the group to a writer in admission.membershipWriters.allowed of the keycloak-config-kog release {{ $.Release.Name }} (namespace {{ $.Release.Namespace }}); a group listed in protected, or below one, must be named exactly in memberships'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  # report: the writer gets a warning, the API server's audit log an entry, and the request goes through.
+  validationActions: {{ ternary (list "Deny") (list "Warn" "Audit") (eq $mode "refuse") | toJson }}
+{{- end }}
+{{- end }}
+{{- end }}

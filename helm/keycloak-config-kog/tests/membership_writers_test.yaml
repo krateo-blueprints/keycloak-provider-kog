@@ -1,0 +1,55 @@
+suite: membership writers admission policies
+templates:
+  - templates/membership-writers.yaml
+release:
+  name: kog
+  namespace: krateo-system
+capabilities:
+  majorVersion: 1
+  minorVersion: 36
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: report warns and records for both kinds, and refuses nothing
+    set:
+      admission.membershipWriters.mode: report
+    asserts:
+      - hasDocuments: {count: 4}
+      - equal: {path: spec.validationActions, value: [Warn, Audit]}
+        documentIndex: 1
+      - equal: {path: spec.validationActions, value: [Warn, Audit]}
+        documentIndex: 3
+  - it: refuse denies, the membership kind at create, the user kind at update too
+    set:
+      admission.membershipWriters.mode: refuse
+      admission.membershipWriters.protected: [/Admins]
+      admission.membershipWriters.allowed:
+        - {name: il, users: ["system:serviceaccount:a:il"], membershipPrefixes: ["/"]}
+    asserts:
+      - equal: {path: "spec.matchConstraints.resourceRules[0].resources", value: [keycloakusergroupmemberships]}
+        documentIndex: 0
+      - equal: {path: "spec.matchConstraints.resourceRules[0].operations", value: [CREATE]}
+        documentIndex: 0
+      - equal: {path: "spec.variables[1].expression", value: '["/Admins"].map(p, p.lowerAscii())'}
+        documentIndex: 0
+      - equal: {path: spec.validationActions, value: [Deny]}
+        documentIndex: 1
+      - equal: {path: "spec.matchConstraints.resourceRules[0].resources", value: [keycloakusers]}
+        documentIndex: 2
+      - equal: {path: "spec.matchConstraints.resourceRules[0].operations", value: [CREATE, UPDATE]}
+        documentIndex: 2
+      - equal: {path: spec.validationActions, value: [Deny]}
+        documentIndex: 3
+  - it: a kind that is not served has no policy
+    set:
+      admission.membershipWriters.mode: refuse
+      restDefinitions.user.enabled: false
+    asserts:
+      - hasDocuments: {count: 2}
+  - it: a writer without a who is refused
+    set:
+      admission.membershipWriters.mode: refuse
+      admission.membershipWriters.allowed: [{name: x, memberships: [/a]}]
+    asserts:
+      - failedTemplate: {errorPattern: 'writer "x": name who it is'}

@@ -243,6 +243,25 @@ admission:
       krateo.io/tenant: "true"
 ```
 
+### Who may put a person into which group (`admission.membershipWriters`)
+
+Installations can limit who may add people to chosen groups. Off by default. With `mode: report` or `mode: refuse` two more
+ValidatingAdmissionPolicies (Kubernetes >= 1.30) check the membership kind (`spec.group`) and the user kind (`spec.groups`):
+
+| key | default | effect |
+|---|---|---|
+| `admission.membershipWriters.mode` | `off` | `off`, `report` (the request goes through, with a warning to the writer and an entry in the API server's audit log) or `refuse` |
+| `admission.membershipWriters.protected` | `[]` | full group paths, each with everything below it, that no prefix ever covers |
+| `admission.membershipWriters.allowed` | `[]` | the writers: `name`; who (`users`, `userPrefixes` of a ServiceAccount's username, `userGroups`); which groups (`memberships`, exactly as written, and `membershipPrefixes`) |
+
+- Nobody but a listed writer may put a person into a group, and a writer only into its groups. A protected group has to be in `memberships` itself.
+- identity-lifecycle's controller writes one membership object per `GroupMembership` and needs an entry: `membershipPrefixes: ["/"]`, and in
+  `memberships` the protected groups that a writer may name in its own setting (`groupMemberships.writers`).
+- Memberships are checked at the create (their user, group and realm are immutable). Users are checked at an update too: the groups that are
+  new in the list, and all of them when the username, the realm or the configuration changes. Objects that exist stay valid.
+- A path with an empty, `.` or `..` part, a `/` at the end, `%2e` or `%2f` is refused for every writer.
+- The setting covers these two kinds.
+
 ## Password policy and brute-force protection (`KeycloakRealm` spec)
 
 `KeycloakRealm` declares a realm's password policy and brute-force detection with the Keycloak 26 `RealmRepresentation` names and types:
