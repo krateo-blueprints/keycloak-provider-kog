@@ -74,6 +74,13 @@ it is ON by default there too.
 {{- fail "admission.namespaceSelector selects nothing as written, and an empty LabelSelector would match EVERY namespace: give matchLabels or matchExpressions, or leave it out" }}
 {{- end }}
 {{- end }}
+{{- /* The refusal's text, one CEL expression, quoted as a whole below. */ -}}
+{{- $text := printf "%s resources are accepted only in namespaces [" .Values.resourceGroup }}
+{{- $message := printf "'%s' + variables.allowed.join(', ') + ']" (include "keycloak-config-kog.celText" $text) }}
+{{- if $terms }}
+{{- $message = printf "%s or in a namespace whose labels match %s" $message (include "keycloak-config-kog.celText" (toJson $sel)) }}
+{{- end }}
+{{- $message = printf "%s, not in \"' + request.namespace + '\"; add \"' + request.namespace + '\" to admission.allowedNamespaces of the keycloak-config-kog release %s (namespace %s)'" $message .Release.Name .Release.Namespace }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -104,10 +111,7 @@ spec:
   validations:
     - expression: {{ ternary "request.namespace in variables.allowed || variables.selected" "request.namespace in variables.allowed" (not (empty $terms)) | quote }}
       reason: Forbidden
-      messageExpression: >-
-        '{{ include "keycloak-config-kog.celText" .Values.resourceGroup }} resources are accepted only in namespaces [' + variables.allowed.join(', ') +
-        ']{{ if $terms }} or in a namespace whose labels match {{ include "keycloak-config-kog.celText" (toJson $sel) }}{{ end }}, not in "' + request.namespace + '"; add "' + request.namespace +
-        '" to admission.allowedNamespaces of the keycloak-config-kog release {{ .Release.Name }} (namespace {{ .Release.Namespace }})'
+      messageExpression: {{ $message | quote }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
