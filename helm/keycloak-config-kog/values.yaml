@@ -255,6 +255,22 @@ admission:
   # Empty = the release namespace only. Each entry is a DNS-1123 label. List here every namespace a composition,
   # a tenant or a script creates KOG resources in, BEFORE installing or upgrading: a create elsewhere is refused.
   allowedNamespaces: []
+  # Who may put a person into which group, through the membership kind or a new user's spec.groups. Objects that exist stay valid.
+  membershipWriters:
+    # off: no limit. report: what would be refused goes through, with a warning to the writer and an entry in the API server's audit
+    # log. refuse: it is refused, and the refusal names this setting. Use report first.
+    mode: "off"
+    # Groups (full paths, each with everything below it) that no prefix ever covers: a writer needs the group itself in memberships.
+    protected: []
+    # Everybody who puts people into groups, and the groups each may name; nobody else may. identity-lifecycle's controller writes one
+    # membership object for each of its GroupMemberships, so it needs an entry; what it may name is limited there (groupMemberships.writers).
+    allowed: []
+    # - name: identity-lifecycle
+    #   users: ["system:serviceaccount:krateo-system:identity-lifecycle-controller"]
+    #   userPrefixes: []   # beginnings of a ServiceAccount's username, for one whose name carries a version
+    #   userGroups: []     # groups of the platform
+    #   memberships: []            # groups exactly as written; a protected one only if a writer there may name it too
+    #   membershipPrefixes: ["/"]  # beginnings of a group; never a protected one
   # Namespaces matching this Kubernetes LabelSelector are accepted too, for namespaces created dynamically (one per tenant, say)
   # that cannot be listed. Left out on purpose: an EMPTY selector matches EVERY namespace in Kubernetes, so {} is refused by the
   # schema and absent/null means no selector. Give at least one label or expression, e.g.

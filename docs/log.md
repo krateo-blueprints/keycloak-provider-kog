@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.37.0 — Installations can limit who may add people to chosen groups
+
+`admission.membershipWriters` (new, off by default): each writer has a list of the groups it may put people into, through the membership kind or a new user's `spec.groups`. `mode: report` warns and records, `mode: refuse` refuses. Objects that exist stay valid. See `configuration.md`.
+
 ## 0.36.1 — Text fields are checked and quoted
 
 Text fields are checked and quoted: names, namespaces, kinds, Secret keys and the API group have a pattern and a maximum length in `values.schema.json`, and the templates quote them; `keycloak.baseUrl` must be an address on one line. The rendered objects are unchanged. `auth.externalSecret.clientId` is form-encoded in the token request: write the client id as it is in Keycloak, not already encoded.
