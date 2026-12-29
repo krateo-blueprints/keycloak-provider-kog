@@ -39,7 +39,7 @@ spec:
   api:
     - name: executions
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
       # A 404 here (parent flow not created yet) must compose {found:false},
@@ -70,7 +70,7 @@ spec:
           | if ($e == null) or (($e.authenticationConfig // null) == null) then []
             else [{realm: .realm, configId: $e.authenticationConfig}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/config/" + .configId }'
       continueOnError: true
@@ -88,7 +88,7 @@ spec:
             then []
             else [{realm: .realm, providerId: $prov}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/config-description/" + (.providerId|@uri) }'
       continueOnError: true
@@ -177,7 +177,7 @@ spec:
     # immediately after a successful create).
     - name: list
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
     # The OTHER objects of this kind, through the Kubernetes API (no endpointRef: snowplow calls as the controller's authn identity, which
@@ -212,7 +212,7 @@ spec:
                             else ({provider: $prov} + $prio) end)}]
             end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: POST
       headers:
@@ -238,7 +238,7 @@ spec:
     # Fresh listing: ids/indexes may have changed since the observe.
     - name: list
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
     # The OTHER objects of this kind, through the Kubernetes API (no endpointRef: snowplow calls as the controller's authn identity, which
@@ -267,7 +267,7 @@ spec:
             else [{realm: .realm, id: $e.id, alias: (.spec.configAlias // .name), config: $cfg}]
             end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: POST
       headers:
@@ -290,7 +290,7 @@ spec:
             else [{realm: .realm, configId: $e.authenticationConfig, alias: (.spec.configAlias // .name), config: $cfg}]
             end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -311,7 +311,7 @@ spec:
                or (($k.e.authenticationConfig // null) != null) then []
             else [{realm: .realm, flowAlias: .flowAlias}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
       continueOnError: true
@@ -341,7 +341,7 @@ spec:
             else [{realm: .realm, flowAlias: .flowAlias,
                    body: ($s.cur + {requirement: $req} + (if $move then {priority: $want} else {} end))}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -373,7 +373,7 @@ spec:
     # succeeds as a no-op and the finalizer is released.
     - name: list
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.flowAlias|@uri) + "/executions" }'
       continueOnError: true
@@ -398,7 +398,7 @@ spec:
           xkey(.list) as $k
           | if $k.unknown or $k.e == null then [] else [{realm: .realm, id: $k.e.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: DELETE
       path: '${ "/admin/realms/" + .realm + "/authentication/executions/" + .id }'

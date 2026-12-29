@@ -5,6 +5,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end -}}
 
+{{- /* A text inside a single-quoted CEL string literal: backslash, quote and line breaks are written as CEL escapes. */ -}}
+{{- define "keycloak-config-kog.celText" -}}
+{{- . | replace "\\" "\\\\" | replace "'" "\\'" | replace "\n" "\\n" | replace "\r" "\\r" -}}
+{{- end -}}
+
 {{/* configmap name holding the OAS for a given resource key */}}
 {{- define "keycloak-config-kog.cmName" -}}
 {{- printf "%s-%s" .root.Release.Name .key -}}

@@ -105,8 +105,8 @@ spec:
     - expression: {{ ternary "request.namespace in variables.allowed || variables.selected" "request.namespace in variables.allowed" (not (empty $terms)) | quote }}
       reason: Forbidden
       messageExpression: >-
-        '{{ .Values.resourceGroup }} resources are accepted only in namespaces [' + variables.allowed.join(', ') +
-        ']{{ if $terms }} or in a namespace whose labels match {{ toJson $sel }}{{ end }}, not in "' + request.namespace + '"; add "' + request.namespace +
+        '{{ include "keycloak-config-kog.celText" .Values.resourceGroup }} resources are accepted only in namespaces [' + variables.allowed.join(', ') +
+        ']{{ if $terms }} or in a namespace whose labels match {{ include "keycloak-config-kog.celText" (toJson $sel) }}{{ end }}, not in "' + request.namespace + '"; add "' + request.namespace +
         '" to admission.allowedNamespaces of the keycloak-config-kog release {{ .Release.Name }} (namespace {{ .Release.Namespace }})'
 ---
 apiVersion: admissionregistration.k8s.io/v1

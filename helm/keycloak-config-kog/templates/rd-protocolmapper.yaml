@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-protocolmapper/protocolmapper.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.protocolmapper.kind }}
+    kind: {{ $kogRD.protocolmapper.kind | quote }}
     # Client-scoped protocol mapper. `name` is the natural key; the UUID {id} is
     # resolved via findby. Two parent scopes: {realm} and the owning client UUID.
     # `name` natural key; UUID {id} resolved via findby + excluded from spec.

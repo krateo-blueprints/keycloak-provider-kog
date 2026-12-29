@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-defaultclientregistrationpolicy/defaultclientregistrationpolicy.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.defaultclientregistrationpolicy.kind }}
+    kind: {{ $kogRD.defaultclientregistrationpolicy.kind | quote }}
     # One of the realm's DEFAULT client-registration policies, ADOPTED and updated, never created and never deleted.
     # Keycloak creates its defaults together with the realm, so creating one is never right: on a fresh install a create
     # refused while the realm did not exist yet was retried a second later without looking again, and made a second

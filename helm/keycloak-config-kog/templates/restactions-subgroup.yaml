@@ -44,7 +44,7 @@ spec:
     # Every observe stage tolerates failure: a parent or child that does not exist yet must compose {found:false}, not fail the observe.
     - name: parentg
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.parent | ltrimstr("/")) }'
       continueOnError: true
@@ -54,7 +54,7 @@ spec:
         name: parentg
         iterator: '[{realm: .realm, parent: .parent, name: .name}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
       continueOnError: true
@@ -94,7 +94,7 @@ spec:
     # is exactly the case that must reach the create. The search is by name, so it does not depend on how many siblings there are.
     - name: parentg
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.parent | ltrimstr("/")) }'
     - name: siblings
@@ -104,7 +104,7 @@ spec:
           if (.parentg | type) == "object" and ((.parentg.id // "") != "")
           then [{realm: .realm, pid: .parentg.id, name: .name}] else [] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/groups/" + .pid + "/children?exact=true&max=100&search=" + (.name|@uri) }'
     # The full representation of the existing child (the children listing may be brief), for the attribute merge.
@@ -116,7 +116,7 @@ spec:
           | ((([.siblings // [] | arrays | .[] | select(.name == $n)])[0]) // null) as $g
           | if $g == null then [] else [{realm: .realm, id: $g.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/groups/" + .id }'
     - name: create
@@ -133,7 +133,7 @@ spec:
                           + (if ((.spec.attributes // {}) | length) > 0 then {attributes: .spec.attributes} else {} end))}]
             end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: POST
       headers:
@@ -154,7 +154,7 @@ spec:
                    body: {name: $g.name, attributes: (($g.attributes // {}) + (.spec.attributes // {}))}}]
             end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -176,7 +176,7 @@ spec:
     # to nothing and the delete is a no-op. The RE-READ below is the verification the finalizer waits for.
     - name: child
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
       continueOnError: true
@@ -188,7 +188,7 @@ spec:
           (if (.child | type) == "object" and ((.child.id // "") != "") then .child else null end) as $g
           | if $g == null then [] else [{realm: .realm, id: $g.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: DELETE
       path: '${ "/admin/realms/" + .realm + "/groups/" + .id }'
@@ -199,7 +199,7 @@ spec:
         name: remove
         iterator: '[{realm: .realm, parent: .parent, name: .name}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments((.parent + "/" + .name) | ltrimstr("/")) }'
       continueOnError: true

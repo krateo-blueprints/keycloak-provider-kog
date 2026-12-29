@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-realm/realm.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.realm.kind }}
+    kind: {{ $kogRD.realm.kind | quote }}
     # The realm name is a user-supplied natural key (NOT server-generated),
     # so the resource is addressable directly by {realm}; `id` is read-only.
     identifiers:

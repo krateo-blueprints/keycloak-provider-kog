@@ -10,11 +10,11 @@ in servers[0].url is resolved at install time.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $.Release.Name }}-{{ $key }}
+  name: {{ printf "%s-%s" $.Release.Name $key | quote }}
   labels:
     {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
 data:
-  {{ $key }}.yaml: |
+  {{ printf "%s.yaml" $key | quote }}: |
 {{ tpl ($.Files.Get (printf "assets/%s.yaml" $key)) $ | indent 4 }}
 {{- end }}
 {{- end }}

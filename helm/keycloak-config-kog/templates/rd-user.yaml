@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-user/user.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.user.kind }}
+    kind: {{ $kogRD.user.kind | quote }}
     # `username` is the user-supplied natural key; Keycloak addresses the user by a
     # server-generated UUID. `findby` lists the collection and matches username to
     # resolve {id} (written to status) for get/update/delete. Same pattern as client.

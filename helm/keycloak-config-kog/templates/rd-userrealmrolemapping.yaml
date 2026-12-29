@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-userrealmrolemapping/userrealmrolemapping.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.userrealmrolemapping.kind }}
+    kind: {{ $kogRD.userrealmrolemapping.kind | quote }}
     # The set of REALM roles one user holds as direct mappings. Keycloak addresses the user only by its UUID and has no
     # set-replace call (POST adds, DELETE removes the roles in its body), so all lifecycle verbs are DELEGATED to
     # Snowplow RESTActions (templates/restactions-userrealmrolemapping.yaml) that resolve the user by username and add

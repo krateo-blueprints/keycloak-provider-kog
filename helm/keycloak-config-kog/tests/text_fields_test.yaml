@@ -1,0 +1,232 @@
+suite: text fields are checked and quoted
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: the schema checks names, namespaces, kinds, keys and the API group
+    template: templates/externalsecret.yaml
+    set:
+      keycloak.baseUrl: &text "x\"\n---\ny: 'z'"
+      auth.secretName: *text
+      auth.secretKey: *text
+      auth.externalSecret.generatorRef.apiVersion: *text
+      auth.externalSecret.generatorRef.kind: *text
+      auth.externalSecret.generatorRef.name: *text
+      auth.externalSecret.clientSecretRef.name: *text
+      auth.externalSecret.clientSecretRef.key: *text
+      auth.bootstrap.namespace: *text
+      auth.bootstrap.secretName: *text
+      snowplow.endpointSecretName: *text
+      executionIdentity.snowplowServiceAccount.name: *text
+      executionIdentity.snowplowServiceAccount.namespace: *text
+      resourceGroup: *text
+      restDefinitions.realm.kind: *text
+      restDefinitions.client.kind: *text
+      restDefinitions.protocolmapper.kind: *text
+      restDefinitions.clientscope.kind: *text
+      restDefinitions.group.kind: *text
+      restDefinitions.user.kind: *text
+      restDefinitions.identityprovider.kind: *text
+      restDefinitions.idpmapper.kind: *text
+      restDefinitions.authenticationflow.kind: *text
+      restDefinitions.requiredaction.kind: *text
+      restDefinitions.userprofile.kind: *text
+      restDefinitions.clientscopeprotocolmapper.kind: *text
+      restDefinitions.clientregistrationpolicy.kind: *text
+      restDefinitions.defaultclientregistrationpolicy.kind: *text
+      restDefinitions.clientprofiles.kind: *text
+      restDefinitions.clientpolicies.kind: *text
+      restDefinitions.authenticationexecution.kind: *text
+      restDefinitions.serviceaccountrolemapping.kind: *text
+      restDefinitions.clientoptionalclientscope.kind: *text
+      restDefinitions.clientdefaultclientscope.kind: *text
+      restDefinitions.clientenablement.kind: *text
+      restDefinitions.clientflowbinding.kind: *text
+      restDefinitions.realmflowbinding.kind: *text
+      restDefinitions.userrealmrolemapping.kind: *text
+      restDefinitions.usergroupmembership.kind: *text
+      restDefinitions.subgroup.kind: *text
+    asserts:
+      - failedTemplate:
+          errorPattern: "/keycloak/baseUrl'"
+      - failedTemplate:
+          errorPattern: "/auth/secretName'"
+      - failedTemplate:
+          errorPattern: "/auth/secretKey'"
+      - failedTemplate:
+          errorPattern: "/auth/externalSecret/generatorRef/apiVersion'"
+      - failedTemplate:
+          errorPattern: "/auth/externalSecret/generatorRef/kind'"
+      - failedTemplate:
+          errorPattern: "/auth/externalSecret/generatorRef/name'"
+      - failedTemplate:
+          errorPattern: "/auth/externalSecret/clientSecretRef/name'"
+      - failedTemplate:
+          errorPattern: "/auth/externalSecret/clientSecretRef/key'"
+      - failedTemplate:
+          errorPattern: "/auth/bootstrap/namespace'"
+      - failedTemplate:
+          errorPattern: "/auth/bootstrap/secretName'"
+      - failedTemplate:
+          errorPattern: "/snowplow/endpointSecretName'"
+      - failedTemplate:
+          errorPattern: "/executionIdentity/snowplowServiceAccount/name'"
+      - failedTemplate:
+          errorPattern: "/executionIdentity/snowplowServiceAccount/namespace'"
+      - failedTemplate:
+          errorPattern: "/resourceGroup'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/realm/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/client/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/protocolmapper/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientscope/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/group/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/user/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/identityprovider/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/idpmapper/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/authenticationflow/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/requiredaction/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/userprofile/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientscopeprotocolmapper/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientregistrationpolicy/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/defaultclientregistrationpolicy/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientprofiles/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientpolicies/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/authenticationexecution/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/serviceaccountrolemapping/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientoptionalclientscope/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientdefaultclientscope/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientenablement/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/clientflowbinding/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/realmflowbinding/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/userrealmrolemapping/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/usergroupmembership/kind'"
+      - failedTemplate:
+          errorPattern: "/restDefinitions/subgroup/kind'"
+
+  - it: a name with dots is accepted
+    template: templates/restactions-subgroup.yaml
+    documentIndex: 0
+    set:
+      auth.externalSecret.generatorRef.name: token.webhook
+      snowplow.endpointSecretName: admin.endpoint
+    asserts:
+      - equal:
+          path: spec.api[0].endpointRef.name
+          value: admin.endpoint
+
+  - it: an empty optional name still means the default
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: subjects[0].kind
+      value: ServiceAccount
+    set:
+      executionIdentity.group: ""
+      executionIdentity.snowplowServiceAccount.name: ""
+      executionIdentity.snowplowServiceAccount.namespace: snowplow-system
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: snowplow
+              namespace: snowplow-system
+
+  - it: a name of digits stays text
+    template: templates/externalsecret.yaml
+    documentIndex: 1
+    set:
+      auth.secretName: "123"
+      auth.secretKey: "1"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: "123"
+      - equal:
+          path: spec.target.template.data
+          value:
+            "1": "{{ .access_token }}"
+
+  - it: the default client id is sent as it is
+    template: templates/externalsecret.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.body
+          value: grant_type=client_credentials&client_id=krateo-kog&client_secret={{ .kog.clientSecret }}
+
+  - it: the client id stays one form field
+    template: templates/externalsecret.yaml
+    set:
+      auth.externalSecret.clientId: "x\"\n---\ny: 'z' & a=b"
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: spec.body
+          value: grant_type=client_credentials&client_id=x%22%0A---%0Ay%3A+%27z%27+%26+a%3Db&client_secret={{ .kog.clientSecret }}
+        documentIndex: 0
+
+  - it: the group stays text
+    template: templates/delegation-identity.yaml
+    documentSelector:
+      path: metadata.name
+      value: keycloakauthenticationexecutions-keycloak.ogen.krateo.io-v1alpha1
+    set:
+      executionIdentity.group: "x\"\n---\ny: 'z'"
+    asserts:
+      - equal:
+          path: spec.groups
+          value:
+            - "x\"\n---\ny: 'z'"
+
+  - it: a label of the namespace selector stays inside the message
+    template: templates/admission-policy.yaml
+    documentIndex: 0
+    set:
+      admission:
+        namespaceSelector:
+          matchLabels:
+            "a'b": c
+    asserts:
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: 'whose labels match \{"matchLabels":\{"a\\''b":"c"\}\}, not in'
+
+  - it: the key of an additional resource stays text
+    template: templates/configmaps.yaml
+    set:
+      restDefinitions:
+        "x\"\n---\ny: 'z'":
+          enabled: true
+    asserts:
+      - hasDocuments:
+          count: 27
+      - equal:
+          path: metadata.name
+          value: "kog-x\"\n---\ny: 'z'"
+        documentIndex: 26

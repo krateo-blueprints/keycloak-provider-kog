@@ -46,7 +46,7 @@ spec:
   api:
     - name: user
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
       continueOnError: true
@@ -56,7 +56,7 @@ spec:
         name: user
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true
@@ -69,7 +69,7 @@ spec:
           | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
       continueOnError: true
@@ -82,7 +82,7 @@ spec:
           .realm as $realm
           | [((.spec.roles // []) | if type == "array" then unique else [] end)[] | {realm: $realm, n: .}]
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/roles/" + (.n|@uri) }'
       continueOnError: true
@@ -129,7 +129,7 @@ spec:
     # reconcile). A user that does not exist yet resolves to an empty iterator and the invocation is a no-op.
     - name: user
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
     - name: dr
@@ -137,7 +137,7 @@ spec:
         name: user
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
     # One GET per DECLARED role (id and existence): a role that exists answers 200 with its representation, a missing one 404, which is
@@ -149,7 +149,7 @@ spec:
           .realm as $realm
           | [((.spec.roles // []) | unique)[] | {realm: $realm, n: .}]
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/roles/" + (.n|@uri) }'
       continueOnError: true
@@ -162,7 +162,7 @@ spec:
           | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
     # THE WRITES CARRY NO continueOnError, on purpose: with it snowplow records a write's own failure (a 403 or 500 on the POST or DELETE)
@@ -187,7 +187,7 @@ spec:
           | if ($usr == null) or ($missing | length) == 0 then []
             else [{realm: .realm, uid: $usr.id, roles: $missing}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: POST
       headers:
@@ -209,7 +209,7 @@ spec:
           | if ($usr == null) or ($extra | length) == 0 then []
             else [{realm: .realm, uid: $usr.id, roles: $extra}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: DELETE
       headers:
@@ -231,7 +231,7 @@ spec:
     # the delete is a no-op. The RE-READ below is the verification the finalizer waits for.
     - name: user
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users?exact=true&username=" + (.username|@uri) }'
       continueOnError: true
@@ -241,7 +241,7 @@ spec:
         name: user
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true
@@ -254,7 +254,7 @@ spec:
           | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
       continueOnError: true
@@ -270,7 +270,7 @@ spec:
           | if ($usr == null) or ($held | length) == 0 then []
             else [{realm: .realm, uid: $usr.id, roles: $held}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: DELETE
       headers:
@@ -287,7 +287,7 @@ spec:
           | ((([.user // [] | arrays | .[] | select(((.username // "") | ascii_downcase) == ($u | ascii_downcase))])[0]) // null) as $usr
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/role-mappings/realm" }'
       continueOnError: true
