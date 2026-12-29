@@ -39,7 +39,7 @@ spec:
     # {found:false}, not fail the observe.
     - name: client
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
       continueOnError: true
@@ -49,7 +49,7 @@ spec:
         name: client
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/client-scopes" }'
       continueOnError: true
@@ -62,7 +62,7 @@ spec:
           | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
           | if $c == null then [] else [{realm: .realm, id: $c.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients/" + .id + "/default-client-scopes" }'
       continueOnError: true
@@ -98,7 +98,7 @@ spec:
     # empty iterator and the invocation is a no-op; the observe keeps reporting not-found.
     - name: client
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
     - name: scope
@@ -106,7 +106,7 @@ spec:
         name: client
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/client-scopes" }'
     - name: assign
@@ -119,7 +119,7 @@ spec:
           | ((([.scope // [] | arrays | .[] | select(.name == $sn)])[0]) // null) as $s
           | if ($c == null) or ($s == null) then [] else [{realm: .realm, cu: $c.id, sid: $s.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       path: '${ "/admin/realms/" + .realm + "/clients/" + .cu + "/default-client-scopes/" + .sid }'
@@ -138,7 +138,7 @@ spec:
     # assignment cannot outlive either).
     - name: client
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
       continueOnError: true
@@ -148,7 +148,7 @@ spec:
         name: client
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/client-scopes" }'
       continueOnError: true
@@ -163,7 +163,7 @@ spec:
           | ((([.scope // [] | arrays | .[] | select(.name == $sn)])[0]) // null) as $s
           | if ($c == null) or ($s == null) then [] else [{realm: .realm, cu: $c.id, sid: $s.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: DELETE
       path: '${ "/admin/realms/" + .realm + "/clients/" + .cu + "/default-client-scopes/" + .sid }'
@@ -177,7 +177,7 @@ spec:
           | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
           | if $c == null then [] else [{realm: .realm, id: $c.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients/" + .id + "/default-client-scopes" }'
       continueOnError: true

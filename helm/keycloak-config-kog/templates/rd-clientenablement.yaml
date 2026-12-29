@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientenablement/clientenablement.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.clientenablement.kind }}
+    kind: {{ $kogRD.clientenablement.kind | quote }}
     # Whether ONE EXISTING client is enabled, adopted by `clientId` and updated, never created and never deleted. The
     # lifecycle of the client is somebody else's (a self-registered MCP client, a KeycloakClient CR, a person); this
     # kind only flips `enabled`, so a caller that may do that (identity-lifecycle approving a client that registered

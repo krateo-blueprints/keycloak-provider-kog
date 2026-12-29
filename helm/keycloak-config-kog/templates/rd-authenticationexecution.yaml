@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-authenticationexecution/authenticationexecution.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.authenticationexecution.kind }}
+    kind: {{ $kogRD.authenticationexecution.kind | quote }}
     # One execution (or subflow) that is a DIRECT child of the flow addressed by
     # `flowAlias` (top-level flow alias or subflow alias - aliases are realm-unique).
     # Keycloak's executions API is create-then-mutate: create at .../executions/execution

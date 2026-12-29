@@ -61,7 +61,7 @@ spec:
   api:
     - name: client
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
       continueOnError: true
@@ -71,7 +71,7 @@ spec:
         name: client
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
@@ -136,7 +136,7 @@ spec:
     # not-found), whose error is simply retried.
     - name: client
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
       continueOnError: true
@@ -146,7 +146,7 @@ spec:
         name: client
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
@@ -159,7 +159,7 @@ spec:
           | if (.spec.waitFor // null) == null then []
             else [{realm: .realm, alias: $fa}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.alias|@uri) + "/executions" }'
       continueOnError: true
@@ -198,7 +198,7 @@ spec:
             else [{realm: .realm, cu: $c.id,
                    body: {clientId: $cid, authenticationFlowBindingOverrides: {($t): $f.id}}}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -257,7 +257,7 @@ spec:
     # delete is a no-op (the override cannot outlive the client); a key that is not set is not written.
     - name: client
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients?clientId=" + (.clientId|@uri) }'
       continueOnError: true
@@ -273,7 +273,7 @@ spec:
             else [{realm: .realm, cu: $c.id,
                    body: {clientId: $cid, authenticationFlowBindingOverrides: {($t): ""}}}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -290,7 +290,7 @@ spec:
           | ((([.client // [] | arrays | .[] | select(.clientId == $cid)])[0]) // null) as $c
           | if $c == null then [] else [{realm: .realm, id: $c.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/clients/" + .id }'
       continueOnError: true

@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientflowbinding/clientflowbinding.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.clientflowbinding.kind }}
+    kind: {{ $kogRD.clientflowbinding.kind | quote }}
     # One authentication flow, named by ALIAS, bound to one client (by clientId) as its `browser` or `direct_grant`
     # override. The lifecycle is DELEGATED to RESTActions (templates/restactions-clientflowbinding.yaml) that resolve
     # the flow alias and the clientId to their server UUIDs at reconcile time, so a chart can declare the binding in

@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-realmflowbinding/realmflowbinding.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.realmflowbinding.kind }}
+    kind: {{ $kogRD.realmflowbinding.kind | quote }}
     # One authentication flow, named by ALIAS, bound to one realm as its browser, direct-grant or reset-credentials
     # flow. A realm cannot name a custom flow when it is created (the flow lives in the realm), and a realm flow can
     # only be rebound, never unbound, so the binding is a resource of its own. The lifecycle is DELEGATED to RESTActions

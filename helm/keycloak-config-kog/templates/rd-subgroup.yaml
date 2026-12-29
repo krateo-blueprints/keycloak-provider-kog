@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-subgroup/subgroup.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.subgroup.kind }}
+    kind: {{ $kogRD.subgroup.kind | quote }}
     # ONE subgroup of a realm group, at any depth. KeycloakGroup only creates top-level groups (POST /groups); a child is
     # created under its parent by UUID (POST /groups/{parentId}/children), so all lifecycle verbs are DELEGATED to Snowplow
     # RESTActions (templates/restactions-subgroup.yaml) that resolve the parent and the child by PATH (GET /group-by-path).

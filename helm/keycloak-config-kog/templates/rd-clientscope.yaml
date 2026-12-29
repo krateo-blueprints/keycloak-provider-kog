@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientscope/clientscope.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.clientscope.kind }}
+    kind: {{ $kogRD.clientscope.kind | quote }}
     # `name` natural key; server-generated UUID {id} resolved via findby and
     # excluded from spec. {realm} parent path param auto-surfaces as a spec field.
     identifiers:

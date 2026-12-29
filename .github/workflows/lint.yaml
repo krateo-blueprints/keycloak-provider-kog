@@ -63,6 +63,11 @@ jobs:
       - name: Chart unit tests (helm unittest)
         run: helm unittest helm/keycloak-config-kog
 
+      - name: Text fields stay inside their fields (hack/check-text-fields.py)
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-text-fields.py
+
       - name: Delegation wiring tests (tests/delegation)
         run: |
           set -euo pipefail

@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientregistrationpolicy/clientregistrationpolicy.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.clientregistrationpolicy.kind }}
+    kind: {{ $kogRD.clientregistrationpolicy.kind | quote }}
     # Natural key: `name` + `subType`. The realm's DEFAULT policies share names across the anonymous and
     # authenticated subTypes and Keycloak ignores a subType query parameter (measured on 26.6.3), so matching on name
     # alone would find two. Naming a default adopts it; a new name creates one. The server-generated UUID {id} is

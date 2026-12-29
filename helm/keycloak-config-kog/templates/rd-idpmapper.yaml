@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-idpmapper/idpmapper.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.idpmapper.kind }}
+    kind: {{ $kogRD.idpmapper.kind | quote }}
     # Mapper on an identity-provider instance (e.g. GitHub team/hardcoded-group
     # → Keycloak group). `name` natural key; UUID {id} resolved via findby +
     # excluded from spec. Parent path params {realm} and {alias} (the IdP alias)

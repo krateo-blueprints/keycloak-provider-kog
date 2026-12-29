@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-usergroupmembership/usergroupmembership.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.usergroupmembership.kind }}
+    kind: {{ $kogRD.usergroupmembership.kind | quote }}
     # The membership of ONE user in ONE group. Keycloak ignores `groups` on a user update, and the membership calls
     # address both only by UUID, so all lifecycle verbs are DELEGATED to Snowplow RESTActions
     # (templates/restactions-usergroupmembership.yaml) that resolve the user by username and the group by path.

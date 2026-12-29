@@ -57,7 +57,7 @@ spec:
     # Every observe stage tolerates failure: a user or group that does not exist yet must compose {member:false}, not fail the observe.
     - name: user
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ {{ include "keycloak-config-kog.membershipUserPath" . }} }'
       continueOnError: true
@@ -67,7 +67,7 @@ spec:
         name: user
         iterator: '[{realm: .realm, group: .group}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }'
       continueOnError: true
@@ -80,7 +80,7 @@ spec:
           | {{ include "keycloak-config-kog.membershipUser" . }}
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/groups" }'
       continueOnError: true
@@ -124,7 +124,7 @@ spec:
     # the observe keeps reporting member false, with the reason.
     - name: user
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ {{ include "keycloak-config-kog.membershipUserPath" . }} }'
     - name: grp
@@ -135,7 +135,7 @@ spec:
           | {{ include "keycloak-config-kog.membershipUser" . }}
           | if $usr == null then [] else [{realm: .realm, group: .group}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }'
     - name: join
@@ -147,7 +147,7 @@ spec:
           | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
           | if ($usr == null) or ($g == null) then [] else [{realm: .realm, uid: $usr.id, gid: $g.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/groups/" + .gid }'
@@ -166,7 +166,7 @@ spec:
     # The RE-READ below is the verification the finalizer waits for.
     - name: user
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ {{ include "keycloak-config-kog.membershipUserPath" . }} }'
       continueOnError: true
@@ -176,7 +176,7 @@ spec:
         name: user
         iterator: '[{realm: .realm, group: .group}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/group-by-path/" + segments(.group | ltrimstr("/")) }'
       continueOnError: true
@@ -190,7 +190,7 @@ spec:
           | (if (.grp | type) == "object" and ((.grp.id // "") != "") then .grp else null end) as $g
           | if ($usr == null) or ($g == null) then [] else [{realm: .realm, uid: $usr.id, gid: $g.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: DELETE
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/groups/" + .gid }'
@@ -204,7 +204,7 @@ spec:
           | {{ include "keycloak-config-kog.membershipUser" . }}
           | if $usr == null then [] else [{realm: .realm, uid: $usr.id}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/users/" + .uid + "/groups" }'
       continueOnError: true

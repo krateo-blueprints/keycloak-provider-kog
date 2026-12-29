@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-clientoptionalclientscope/clientoptionalclientscope.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.clientoptionalclientscope.kind }}
+    kind: {{ $kogRD.clientoptionalclientscope.kind | quote }}
     identifiers:
       - realm
       - clientId

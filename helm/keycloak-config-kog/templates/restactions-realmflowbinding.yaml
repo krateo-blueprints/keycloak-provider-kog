@@ -33,7 +33,7 @@ spec:
   api:
     - name: rlm
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true
@@ -43,7 +43,7 @@ spec:
         name: rlm
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
@@ -86,7 +86,7 @@ spec:
     # always an UPDATE (the observe never reports not-found), whose error is simply retried.
     - name: rlm
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true
@@ -96,7 +96,7 @@ spec:
         name: rlm
         iterator: '[{realm: .realm}]'
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows" }'
       continueOnError: true
@@ -109,7 +109,7 @@ spec:
           | if (.spec.waitFor // null) == null then []
             else [{realm: .realm, alias: $fa}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm + "/authentication/flows/" + (.alias|@uri) + "/executions" }'
       continueOnError: true
@@ -133,7 +133,7 @@ spec:
           | if ($r == null) or ($f == null) or (gate.ok | not) then []
             else [{realm: .realm, body: {($field): $fa}}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -180,7 +180,7 @@ spec:
     # delete is a no-op.
     - name: rlm
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true
@@ -196,7 +196,7 @@ spec:
           | if ($r == null) or (($r[$field] // "") != $fa) then []
             else [{realm: .realm, body: {($field): $builtin}}] end
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       verb: PUT
       headers:
@@ -211,7 +211,7 @@ spec:
         iterator: >-
           .realm as $realm | [{realm: $realm}]
       endpointRef:
-        name: {{ .Values.snowplow.endpointSecretName }}
+        name: {{ .Values.snowplow.endpointSecretName | quote }}
         namespace: {{ .Release.Namespace }}
       path: '${ "/admin/realms/" + .realm }'
       continueOnError: true

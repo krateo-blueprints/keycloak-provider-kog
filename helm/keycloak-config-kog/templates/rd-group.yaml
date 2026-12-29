@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-group/group.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.group.kind }}
+    kind: {{ $kogRD.group.kind | quote }}
     # Top-level realm group. `name` natural key; UUID {id} resolved via findby.
     # `realmRoles`/`clientRoles` carry the role assignments that the Keystone
     # mapping later turns into OpenStack project/role grants.

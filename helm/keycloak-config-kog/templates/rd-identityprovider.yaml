@@ -8,9 +8,9 @@ metadata:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
   oasPath: configmap://{{ .Release.Namespace }}/{{ .Release.Name }}-identityprovider/identityprovider.yaml
-  resourceGroup: {{ .Values.resourceGroup }}
+  resourceGroup: {{ .Values.resourceGroup | quote }}
   resource:
-    kind: {{ $kogRD.identityprovider.kind }}
+    kind: {{ $kogRD.identityprovider.kind | quote }}
     # `alias` is a user-supplied immutable natural key addressable directly
     # (no server-generated UUID in the path); `internalId` is read-only.
     # Parent scope: {realm}.
