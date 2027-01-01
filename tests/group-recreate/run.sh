@@ -7,8 +7,10 @@
 #
 # Every credential is generated inside this script and never printed. Sections (PASS/FAIL lines; TABLE and MEASURE lines are measurements):
 #   a. create     on the PUBLISHED chart: a group, a user and a membership are created
-#   b. upgrade    helm upgrade to this checkout, without --reuse-values: the CRD of KeycloakGroup (spec and status schema) and the
-#                 RestDefinition's additionalStatusFields are identical before and after; an existing group keeps its id and nothing is created twice
+#   b. upgrade    helm upgrade to this checkout, without --reuse-values: every CRD (spec and status schema) is identical before and after
+#                 except the differences named in crd-differences.json, each of which must appear (drop an entry once the published chart
+#                 has it); additionalStatusFields and excludedSpecFields of every RestDefinition are identical; an existing group keeps its
+#                 id and nothing is created twice
 #   c. recreate   a group deleted by hand is back with a new id, status.id = the new id, Ready=True (seconds printed); its members are not back by
 #                 themselves (printed) and what a KeycloakUserGroupMembership does then (printed, with the seconds)
 #   d. subgroup   a subgroup deleted by hand; a parent deleted by hand together with its subgroup: both come back (seconds printed)
@@ -314,6 +316,29 @@ sub_cr() { fx KeycloakSubGroup "$1" "  parent: \"$2\"
 member_cr() { fx KeycloakUserGroupMembership "$1" "  username: $2
   group: \"$3\""; }
 crd_all() { kc get crd -o json | jq -S '[.items[] | select(.spec.group == "keycloak.ogen.krateo.io") | {n: .metadata.name, v: [.spec.versions[] | {name, served, storage, schema}]}] | sort_by(.n)'; }
+# crd_diff BEFORE AFTER NAMED: one line for every difference between two crd_all files that NAMED (crd-differences.json) does not name,
+# and for every named difference that is not there exactly as named. No line: nothing unexpected and nothing missing.
+crd_diff() {
+  jq -rn --slurpfile b "$1" --slurpfile a "$2" --slurpfile named "$3" '
+    def byname: map({key: .n, value: (.v | map({key: .name, value: del(.name)}) | from_entries)}) | from_entries;
+    def differs($x; $y; $p):
+      if $x == $y then empty
+      elif ($x | type) == "object" and ($y | type) == "object" then
+        ($x + $y | keys[]) as $k
+        | if ($x | has($k)) and ($y | has($k)) then differs($x[$k]; $y[$k]; $p + [$k]) else $p + [$k] end
+      elif ($x | type) == "array" and ($y | type) == "array" and ($x | length) == ($y | length) then
+        range($x | length) as $i | differs($x[$i]; $y[$i]; $p + [$i])
+      else $p end;
+    def show: map(tostring) | join(".");
+    ($b[0] | byname) as $B | ($a[0] | byname) as $A
+    | [$named[0][] | . + {full: ([.crd, .version] + .path)}] as $N
+    | ($N[] | . as $d | ($B | getpath($d.full)) as $was | ($A | getpath($d.full)) as $is
+        | select($was != $d.before or $is != $d.after)
+        | "named difference missing or not as named: \($d.crd) \($d.version) \($d.path | show)"
+          + (if $was == $is then " (the same before and after)" else "" end)),
+      (differs($B | delpaths([$N[].full]); $A | delpaths([$N[].full]); [])
+        | "unexpected difference: \(.[0]) \(if length == 1 then "(the whole CRD is on one side only)" else .[1:] | show end)")'
+}
 rd_status_fields() { kc -n $NS get restdefinition -o json | jq -S '[.items[] | {n: .metadata.name, f: .spec.resource.additionalStatusFields, x: .spec.resource.excludedSpecFields}] | sort_by(.n)'; }
 
 step "a. the groups, the user and the membership, made on the published chart $PUBLISHED"
@@ -335,8 +360,9 @@ waitfor 120 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=
 echo "waiting 4 minutes for oasgen-provider's poll of the OpenAPI ConfigMaps (a change only in a ConfigMap is seen at its next poll)"
 sleep 240
 crd_all > $OUT/crd-after.json; rd_status_fields > $OUT/rd-after.json
-if cmp -s $OUT/crd-before.json $OUT/crd-after.json; then pass "(1) every keycloak.ogen.krateo.io CRD (spec and status schema, $(jq length $OUT/crd-after.json) of them) is identical before and after"
-else fail "(1) a CRD differs before and after:"; diff $OUT/crd-before.json $OUT/crd-after.json | head -60; fi
+if CRDDIFF=$(crd_diff $OUT/crd-before.json $OUT/crd-after.json "$HERE/crd-differences.json") && [ -z "$CRDDIFF" ]; then
+  pass "(1) the keycloak.ogen.krateo.io CRDs (spec and status schema, $(jq length $OUT/crd-after.json) of them) differ before and after only as named in crd-differences.json ($(jq length "$HERE/crd-differences.json") differences, all there)"
+else fail "(1) the CRDs before and after are not as crd-differences.json says:"; echo "$CRDDIFF"; diff $OUT/crd-before.json $OUT/crd-after.json | head -60; fi
 if cmp -s $OUT/rd-before.json $OUT/rd-after.json; then pass "(2) additionalStatusFields and excludedSpecFields of every RestDefinition are unchanged"
 else fail "(2) status or excluded fields differ:"; diff $OUT/rd-before.json $OUT/rd-after.json | head -40; fi
 jq -e '.[] | select(.n == "keycloakgroups.keycloak.ogen.krateo.io") | .v[] | select(.served) | .schema.openAPIV3Schema.properties.status.properties.id.type == "string"' $OUT/crd-after.json >/dev/null \

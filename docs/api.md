@@ -72,7 +72,7 @@ Each resource CR references its Configuration via `spec.configurationRef`.
 | `KeycloakProtocolMapper` | findby + CRUD on `…/client-scopes` or client mappers | `name` → UUID via findby; parent `clientUuid` |
 | `KeycloakClientScope` | findby + CRUD on `…/client-scopes/{id}` | `name` → UUID via findby |
 | `KeycloakGroup` | findby + CRUD on `…/groups/{id}` | `name` → UUID via findby |
-| `KeycloakUser` | findby + CRUD on `…/users/{id}`; credentials from a Secret | `username` → UUID via findby |
+| `KeycloakUser` | findby + CRUD on `…/users/{id}`; credentials from a Secret, a password as a plain value or a [ready-made hash](#keycloakuser-password-as-a-ready-made-hash) | `username` → UUID via findby |
 | `KeycloakIdentityProvider` | CRUD on `…/identity-provider/instances/{alias}`; client secret from a Secret (`clientSecretRef`) | natural key `alias` |
 | `KeycloakIdentityProviderMapper` | findby + CRUD on IdP mappers | `name` → UUID via findby; needs both `alias` (path) **and** `identityProviderAlias` (body) |
 | `KeycloakAuthenticationFlow` | findby + CRUD on `…/authentication/flows` | `alias` → UUID via findby |
@@ -420,7 +420,7 @@ as before. A new initial password for a user that already exists is a deliberate
 Several `KeycloakUser` objects can take their password from keys of one Secret (`credentials[].valueSecretRef`, one key each).
 Measured on Keycloak 26.8.3 with KOG 0.32.0 and 0.28.0 (0.28.0 twice: moved from 0.32.0 in place, and installed fresh; two users of a realm, one Secret with a key each, a person's own password set in Keycloak, then the Secret written):
 
-- **Any write to the Secret counts for every user that reads it**, also a write that touches only another key, or only a label: the Secret's `resourceVersion`
+- **Any write to the Secret counts for every user that reads it** (oasgen-provider up to 1.21; from 1.22.0 on only a changed value does), also a write that touches only another key, or only a label: the Secret's `resourceVersion`
   changes and, with `applyOn: always` (also what an absent field means), the controller sends the password of each of those users again. Writing nothing sends nothing
   (5 minutes without a write: no request to Keycloak; measured on 0.32.0).
 - **Without a password history** the password in the Secret is accepted again and **overwrites the one the person set**. The person's own password stopped working
@@ -464,6 +464,103 @@ spec:
         name: initial-passwords   # a Secret in the namespace of the KeycloakUser
         key: alice
 ```
+
+## `KeycloakUser` password as a ready-made hash
+
+A password can be set as a ready-made hash from a Secret. A `type: password` credential takes **exactly one** of
+
+- `valueSecretRef`: the Secret key holds the plain password (unchanged), or
+- `secretDataSecretRef` with `credentialData`: the Secret key holds the hash and its salt, `credentialData` says how it was made.
+
+`applyOn` and `temporary` mean the same for both. The object carries only the reference and the public parameters.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: alice-password-hash
+stringData:
+  password: '{"value":"<the hash, Base64 with padding>","salt":"<the salt, Base64>"}'
+---
+apiVersion: keycloak.ogen.krateo.io/v1
+kind: KeycloakUser
+metadata:
+  name: alice
+spec:
+  configurationRef:
+    name: keycloak-admin
+    namespace: krateo-system
+  realm: demo
+  username: alice
+  enabled: true
+  credentials:
+    - type: password
+      secretDataSecretRef:
+        name: alice-password-hash   # a Secret in the namespace of the KeycloakUser
+        key: password
+      credentialData: '{"hashIterations":5,"algorithm":"argon2","algorithmData":{"type":["id"],"version":["1.3"],"hashLength":["32"],"memory":["7168"],"parallelism":["1"]}}'
+```
+
+The two texts, in Keycloak's own form:
+
+| Algorithm | Secret key (`secretData`) | `credentialData` |
+|---|---|---|
+| argon2id | `{"value":"<32 bytes in Base64>","salt":"<16 bytes in Base64>"}` | `{"hashIterations":5,"algorithm":"argon2","algorithmData":{"type":["id"],"version":["1.3"],"hashLength":["32"],"memory":["7168"],"parallelism":["1"]}}` |
+| PBKDF2 with SHA-512 | `{"value":"<64 bytes in Base64>","salt":"<16 bytes in Base64>"}` | `{"hashIterations":210000,"algorithm":"pbkdf2-sha512","algorithmData":{}}` |
+
+`memory` is in KiB, `hashIterations` is argon2's time cost, and every entry of `algorithmData` is a list with one **text**. `pbkdf2-sha256` and `pbkdf2` are
+accepted as well. This is not the `$argon2id$v=19$…` form that many tools print: take the salt and the hash out of it and add the missing `=` at the end.
+An example that is no real password (the word `example`, salt `0123456789abcdef`, PBKDF2 with SHA-512):
+
+```bash
+python3 -c 'import base64, hashlib; print(base64.b64encode(hashlib.pbkdf2_hmac("sha512", b"example", b"0123456789abcdef", 210000, 64)).decode())'
+```
+
+`hack/make-password-hash.py` makes both texts for a password it asks for.
+
+**What is refused.** Keycloak stores a hash as it is given and answers 204 even when nobody can sign in with it, so the chart checks it first:
+
+- both references or neither, a hash without `credentialData`, or a hash next to an inline `value`: the API server refuses the object;
+- a Secret key that holds no JSON object, no usable `value` or `salt`, an algorithm Keycloak does not have, `hashIterations` that is no whole number, or
+  an argon2 parameter that is missing: the object is `Synced=False` with a message that names the field and never quotes it, nothing is sent, and the password
+  the person has stays as it is. Look at `Synced`: `Ready` can stay `True` from before. A new object is `Ready=False` and nobody is created;
+- a Secret or a key that does not exist: the same, and the message names it;
+- an empty Secret key, also for a plain value in `valueSecretRef`: the same. Keycloak would take it for a credential without a hash.
+
+A hash that is well-formed but belongs to another password, or was made with other parameters than `credentialData` says, can't be recognised: sign in once to check.
+
+**What to know** (measured on Keycloak 26.8.3 with oasgen-provider 1.18.0 and 1.26.0):
+
+- Keycloak cannot check a hash against the realm's password policy: with `length(60)` the hash of a shorter password was accepted and signed in, where the plain
+  value was refused. That is up to whoever makes the hash.
+- With `applyOn: always` every update of the object sends the hash again, as it does a plain value. Nothing is sent while neither the object nor the Secret changes. Keycloak
+  accepts the same hash each time, also with a password history of 3 (the plain value is refused there with HTTP 400), and the password's date changes each time.
+  If the person has chosen another password since, an update replaces it. With `applyOn: create` four updates and a changed Secret left the password alone.
+- Keycloak can make the hash again at the first sign-in, when it was made with another algorithm than the realm's: a `pbkdf2-sha512` hash became an `argon2` one. The password stays
+  the same and nothing is sent because of it.
+- From a plain value to a hash, to another hash and back, each under a new Secret name: the new password signed in after 5 to 6 seconds and the old one no longer did.
+
+**When a changed Secret reaches Keycloak** (a plain value and a hash alike, `applyOn: always`). The controller notes in the object's `status` which Secrets it
+sent last, and looks at each poll:
+
+- the object has that note: a changed Secret is noticed and sent at the next poll, by default within 3 minutes (measured: 41 and 61 seconds). With oasgen-provider up to 1.21
+  every write to the Secret counts, also one of only a label (measured on 1.18.0: sent once more); from 1.22.0 on only a changed value does (measured on 1.26.0: nothing sent);
+- the object has no note yet: it was just made for a person who exists in Keycloak already, or was deleted with `krateo.io/deletion-policy: orphan` and made
+  again. The controller then takes the Secret as it is **now** for known and sends nothing, so the person keeps the
+  password Keycloak holds, even if the Secret changed in between. The next change of the object or of the Secret sends it. Moving oasgen-provider from below 1.22.0 to 1.22.0
+  or later renews the note in the same way once.
+
+To be sure that a password is sent, change the object, for example by naming a new Secret.
+
+**Going back to 0.37.0** (measured with both versions of oasgen-provider). Nobody's password changes, and everybody can still sign in. Objects with a plain value work as
+before. Objects with a hash need a look:
+
+- left alone, they stay Ready;
+- changed, they are `Synced=False` (`…valueSecretRef.name" not found on the custom resource`) and nothing of the change is sent. This goes for `applyOn: create` too;
+- a new object with a hash creates nobody;
+- deleting works, and with a plain value (`valueSecretRef`) the object works again. With `applyOn: create` that leaves the password alone.
+
+Coming forward again, the waiting changes and new people are sent without further steps.
 
 ## `KeycloakRealm.emailTheme`
 

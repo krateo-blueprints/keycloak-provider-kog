@@ -11,6 +11,14 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.38.0 — KeycloakUser: a password can be set as a ready-made hash from a Secret
+
+**What.** A `type: password` credential takes either `valueSecretRef` (the plain value, unchanged) or `secretDataSecretRef` with `credentialData` (a hash made elsewhere, in Keycloak's form). Each mapping runs only when its own reference is there; both or neither is refused by the API server, and a hash that cannot work is refused before anything is sent, because Keycloak stores it unchecked. An empty Secret key is refused as well, also for a plain value. `hack/make-password-hash.py` makes the two texts. See `api.md`.
+
+**Objects that exist.** Nothing to do, unless a password Secret is empty: that is refused now. With a plain value the create and update requests are the same (`hack/check-password-hash.py`; live: `tests/password-hash`). `inBody` and `inCustomResource` of the plain value's mapping must stay as they are: they are part of the recorded digest of each user's Secrets. An object with an inline `value` and no reference, which always failed, is sent now: remove the `value` and name a Secret.
+
+**Way back.** To 0.37.0 without steps for plain values. An object with a hash keeps its person and password there, but a change of it is not sent until the chart is forward again or the object names a plain value. See `api.md`.
+
 ## 0.37.0 — Installations can limit who may add people to chosen groups
 
 `admission.membershipWriters` (new, off by default): each writer has a list of the groups it may put people into, through the membership kind or a new user's `spec.groups`. `mode: report` warns and records, `mode: refuse` refuses. Objects that exist stay valid. See `configuration.md`.

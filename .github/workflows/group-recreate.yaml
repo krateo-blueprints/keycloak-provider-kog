@@ -1,7 +1,7 @@
 name: group-recreate
 
 # Proves that a KeycloakGroup that was deleted in Keycloak is created again (the create body carries no id), on a throwaway kind cluster
-# with a real Keycloak and the full delegation stack: a start from the published chart, the upgrade (CRDs and status fields identical,
+# with a real Keycloak and the full delegation stack: a start from the published chart, the upgrade (CRDs as named in crd-differences.json, status fields identical,
 # an existing group keeps its id), a group, a subgroup and a parent with its subgroup deleted by hand, the memberships, a table of the other
 # kinds deleted by hand, and the way back. See tests/group-recreate/run.sh. No secrets: every credential is generated inside the job.
 on:

@@ -1,0 +1,49 @@
+[
+  {
+    "crd": "keycloakusers.keycloak.ogen.krateo.io",
+    "version": "v1",
+    "path": [
+      "schema",
+      "openAPIV3Schema",
+      "properties",
+      "spec",
+      "properties",
+      "credentials",
+      "items",
+      "properties",
+      "credentialData",
+      "description"
+    ],
+    "before": "JSON-encoded NON-secret credential metadata (e.g. {\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\"}). Set inline.",
+    "after": "JSON-encoded NON-secret credential metadata, set inline. OTP: {\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\"}. Password given as a hash (secretDataSecretRef): {\"hashIterations\":210000,\"algorithm\":\"pbkdf2-sha512\",\"algorithmData\":{}}; the algorithm is argon2, pbkdf2-sha512, pbkdf2-sha256 or pbkdf2. Not used for a password given as a plain value."
+  },
+  {
+    "crd": "keycloakusers.keycloak.ogen.krateo.io",
+    "version": "v1",
+    "path": [
+      "schema",
+      "openAPIV3Schema",
+      "properties",
+      "spec",
+      "properties",
+      "credentials",
+      "items",
+      "x-kubernetes-validations"
+    ],
+    "before": null,
+    "after": [
+      {
+        "message": "a password credential needs exactly one of valueSecretRef (the plain value) and secretDataSecretRef (a ready-made hash)",
+        "rule": "!has(self.type) || self.type != 'password' || has(self.valueSecretRef) != has(self.secretDataSecretRef)"
+      },
+      {
+        "message": "a password credential with secretDataSecretRef needs credentialData",
+        "rule": "!has(self.type) || self.type != 'password' || !has(self.secretDataSecretRef) || has(self.credentialData)"
+      },
+      {
+        "message": "a password credential with secretDataSecretRef takes no value",
+        "rule": "!has(self.type) || self.type != 'password' || !has(self.secretDataSecretRef) || !has(self.value)"
+      }
+    ]
+  }
+]

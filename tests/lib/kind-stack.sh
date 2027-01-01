@@ -6,7 +6,9 @@
 #
 # Inputs   NAME (kind cluster name), OASGEN_VERSION, KOG_KINDS (the restDefinitions keys to enable; every other one is switched
 #          off from the keys of the chart being installed), optional KC_CHART_VERSION, KC_LOG_LEVEL, OUT, ROOT, NS, CLEANUP_HOOK (a function
-#          called by the exit trap before the cluster is deleted, to collect extra logs).
+#          called by the exit trap before the cluster is deleted, to collect extra logs), KOG_PUBLISHED (start with this
+#          published chart version; move to the checkout with kog_install upgrade "$KOG_CHECKOUT"), BEFORE_KOG_HOOK (a function called just
+#          before the chart is installed, for example to start something KC_URL points to).
 # Provides kc, hm, now, step, pass, fail, FAILS, waitfor, until_cmd, ready, gen, secret, api_admin, admin_token, LOCAL, KC_URL,
 #          KC_PUBLIC_URL and the port-forward to Keycloak. Stock oasgen-provider: no snowplow or authn, so only the kinds that are
 #          plain OAS verbs (no apiRef delegation) can be enabled through KOG_KINDS.
@@ -67,6 +69,19 @@ admin_token() {
 api_admin() { # api_admin METHOD PATH-UNDER-/admin/realms [curl args]
   local m=$1 p=$2; shift 2
   curl -sS -X "$m" -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' "$LOCAL/admin/realms$p" "$@"
+}
+
+kog_install() { # kog_install install|upgrade TGZ: the chart with only KOG_KINDS switched on
+  local off
+  off=$(hm show values "$2" | KINDS="$KOG_KINDS" python3 -c "
+import os, sys, yaml
+v = yaml.safe_load(sys.stdin)
+want = os.environ['KINDS'].split()
+bad = [k for k in want if k not in v['restDefinitions']]
+assert not bad, 'unknown restDefinitions keys: %s' % bad
+print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k not in want))")
+  hm "$1" keycloak-config-kog "$2" -n $NS $off \
+    --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system
 }
 
 stack_up() {
@@ -165,18 +180,12 @@ YAML
   hm install oasgen-provider-crds ./oasgen-provider-crds-$OASGENV.tgz -n $NS --wait > $WK/o1.log 2>&1 && pass "oasgen-provider-crds" || { fail "oasgen crds"; tail $WK/o1.log; exit 1; }
   hm install oasgen-provider ./oasgen-provider-$OASGENV.tgz -n $NS --wait --timeout 10m > $WK/o2.log 2>&1 && pass "oasgen-provider" || { fail "oasgen"; tail $WK/o2.log; exit 1; }
 
-  step "keycloak-config-kog 0.0.0-ci (kinds: $KOG_KINDS)"
-  local off
-  off=$(hm show values $WK/pull/keycloak-config-kog-0.0.0-ci.tgz | KINDS="$KOG_KINDS" python3 -c "
-import os, sys, yaml
-v = yaml.safe_load(sys.stdin)
-want = os.environ['KINDS'].split()
-bad = [k for k in want if k not in v['restDefinitions']]
-assert not bad, 'unknown restDefinitions keys: %s' % bad
-print(' '.join('--set restDefinitions.%s.enabled=false' % k for k in v['restDefinitions'] if k not in want))")
-  hm install keycloak-config-kog $WK/pull/keycloak-config-kog-0.0.0-ci.tgz -n $NS $off \
-    --set keycloak.baseUrl=$KC_URL --set auth.bootstrap.enabled=true --set auth.bootstrap.namespace=keycloak-system > $WK/k1.log 2>&1 \
-    && pass "keycloak-config-kog 0.0.0-ci" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
+  KOG_CHECKOUT=$WK/pull/keycloak-config-kog-0.0.0-ci.tgz; KOG_START=$KOG_CHECKOUT
+  if [ -n "${KOG_PUBLISHED:-}" ]; then pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $KOG_PUBLISHED; KOG_START=$WK/pull/keycloak-config-kog-$KOG_PUBLISHED.tgz; fi
+  [ -n "${BEFORE_KOG_HOOK:-}" ] && "$BEFORE_KOG_HOOK"
+  step "keycloak-config-kog ${KOG_PUBLISHED:-0.0.0-ci} (kinds: $KOG_KINDS)"
+  kog_install install "$KOG_START" > $WK/k1.log 2>&1 \
+    && pass "keycloak-config-kog ${KOG_PUBLISHED:-0.0.0-ci}" || { fail "KOG chart"; tail -20 $WK/k1.log; exit 1; }
   waitfor 120 kc -n $NS get secret keycloak-admin-token && pass "admin token Secret exists (ESO)" || { fail "ESO did not mint keycloak-admin-token"; kc -n $NS get externalsecret,secretstore; exit 1; }
   waitfor 180 kc -n $NS wait --for=condition=Ready restdefinition --all --timeout=5s && pass "every RestDefinition Ready" || { fail "RDs not Ready"; kc -n $NS get restdefinitions; exit 1; }
   kc -n $NS get restdefinitions -o json | jq -e '[.items[] | (.status.conditions // [])[] | select(.type == "StatusFieldsResolved" and .status != "True")] | length == 0' >/dev/null \
