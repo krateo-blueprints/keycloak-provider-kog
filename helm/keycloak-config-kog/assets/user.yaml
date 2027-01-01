@@ -154,6 +154,16 @@ components:
           pattern: '^[-._a-zA-Z0-9]+$'
     CredentialRepresentation:
       type: object
+      # One condition per rule: the list has no maxItems, so the API server multiplies the cost of a rule by about a million entries, and
+      # one more `has()` in any of these is over its budget. oasgen-provider then leaves the rule out and only warns (CELRuleDropped;
+      # hack/check-status-fields-resolved.py fails on it).
+      x-kubernetes-validations:
+      - rule: "!has(self.type) || self.type != 'password' || has(self.valueSecretRef) != has(self.secretDataSecretRef)"
+        message: a password credential needs exactly one of valueSecretRef (the plain value) and secretDataSecretRef (a ready-made hash)
+      - rule: "!has(self.type) || self.type != 'password' || !has(self.secretDataSecretRef) || has(self.credentialData)"
+        message: a password credential with secretDataSecretRef needs credentialData
+      - rule: "!has(self.type) || self.type != 'password' || !has(self.secretDataSecretRef) || !has(self.value)"
+        message: a password credential with secretDataSecretRef takes no value
       properties:
         type:
           type: string
@@ -180,13 +190,21 @@ components:
             applyOn on an existing user changes nothing in Keycloak by itself.
         credentialData:
           type: string
-          description: JSON-encoded NON-secret credential metadata (e.g. {"subType":"totp","digits":6,"period":30,"algorithm":"HmacSHA1"}). Set inline.
+          description: >-
+            JSON-encoded NON-secret credential metadata, set inline. OTP: {"subType":"totp","digits":6,"period":30,"algorithm":"HmacSHA1"}.
+            Password given as a hash (secretDataSecretRef): {"hashIterations":210000,"algorithm":"pbkdf2-sha512","algorithmData":{}}; the algorithm
+            is argon2, pbkdf2-sha512, pbkdf2-sha256 or pbkdf2. Not used for a password given as a plain value.
         valueSecretRef:
           $ref: '#/components/schemas/SecretKeySelector'
-          description: Source for `value` (e.g. a password). The RDC secretRef resolver reads this Secret key and fills `value`; never set `value` directly.
+          description: Source for `value` (the plain password). A password takes either this or secretDataSecretRef. The RDC secretRef resolver reads this Secret key and fills `value`; never set `value` directly.
         secretDataSecretRef:
           $ref: '#/components/schemas/SecretKeySelector'
-          description: 'Source for `secretData`. For an OTP credential the Secret key must hold Keycloak''s JSON form, {"value":"<shared secret>"}, NOT a bare seed (a bare seed is rejected with HTTP 500). The value string itself is the TOTP key; authenticator apps receive its Base32 encoding. The RDC secretRef resolver reads this Secret key and fills `secretData`.'
+          description: >-
+            Source for `secretData`. The RDC secretRef resolver reads this Secret key and fills `secretData`.
+            OTP: the Secret key must hold Keycloak's JSON form, {"value":"<shared secret>"}, NOT a bare seed (a bare seed is rejected with
+            HTTP 500). The value string itself is the TOTP key; authenticator apps receive its Base32 encoding.
+            Password: a ready-made hash instead of valueSecretRef, {"value":"<hash in Base64>","salt":"<salt in Base64>"}, together with
+            credentialData. Keycloak does not check it against the realm's password policy.
         value:
           type: string
           description: Resolved from valueSecretRef by the controller — do NOT set directly.

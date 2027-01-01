@@ -97,23 +97,42 @@ spec:
         #   - entry present       -> the ref is REQUIRED as before; an entry with no usable ref fails the
         #                            request loudly, so a user who declared an OTP credential is never
         #                            created password-only.
+        #   - a password entry    -> has two mappings, each guarded on its OWN ref: valueSecretRef (the plain value) or
+        #                            secretDataSecretRef (a ready-made hash). Exactly one is allowed: the CRD refuses both or
+        #                            neither (x-kubernetes-validations in assets/user.yaml), and the request transform refuses
+        #                            an entry with neither once more, because the API server does not check a rule again on an
+        #                            unchanged field of an object that exists. The transform also refuses a hash that cannot
+        #                            work (`keycloak-config-kog.checkPasswordHash`): Keycloak stores it unchecked.
+        #                            `inBody` and `inCustomResource` of the valueSecretRef mapping are part of the recorded
+        #                            digest of each user's Secrets: changing them would send every password again.
         #   - two entries of one type -> the selector matches twice and the request fails (no guess).
         # Needs the oasgen-provider release carrying both #510 and #524; older controllers reject or ignore
         # `when` and fail exactly as #20 describes.
         # `applyOn` is a field of this resource, not of Keycloak: Keycloak rejects a credential carrying it (HTTP 400,
         # "Unrecognized field applyOn"), so it is removed from what is sent. The credential itself is sent on create whatever applyOn says.
         requestTransform:
-          inline: 'if has("credentials") then .credentials |= map(del(.applyOn)) else . end'
+          inline: |-
+            {{- include "keycloak-config-kog.checkPasswordHash" . | nindent 12 }}
+            if has("credentials") then .credentials |= map(del(.applyOn) | check_password_hash) else . end
         fieldMapping:
           - inBody: credentials[?type=password].value
             inCustomResource: spec.credentials[?type=password].valueSecretRef
             resolver:
               type: secretRef
               when:
-                customResourceFieldPresent: spec.credentials[?type=password]
+                customResourceFieldPresent: spec.credentials[?type=password].valueSecretRef
               secretRef:
                 nameFromCustomResource: spec.credentials[?type=password].valueSecretRef.name
                 keyFromCustomResource: spec.credentials[?type=password].valueSecretRef.key
+          - inBody: credentials[?type=password].secretData
+            inCustomResource: spec.credentials[?type=password].secretDataSecretRef
+            resolver:
+              type: secretRef
+              when:
+                customResourceFieldPresent: spec.credentials[?type=password].secretDataSecretRef
+              secretRef:
+                nameFromCustomResource: spec.credentials[?type=password].secretDataSecretRef.name
+                keyFromCustomResource: spec.credentials[?type=password].secretDataSecretRef.key
           - inBody: credentials[?type=otp].secretData
             inCustomResource: spec.credentials[?type=otp].secretDataSecretRef
             resolver:
@@ -142,7 +161,9 @@ spec:
         # A credential with applyOn: create is dropped here too, so it is sent ONLY on create (a password the user changed
         # since stays theirs); `applyOn` is a field of this resource, not of Keycloak, and is removed from what is sent.
         requestTransform:
-          inline: 'if has("credentials") then (.credentials |= map(select(.type != "otp" and ((.applyOn // "always") != "create")) | del(.applyOn))) | (if (.credentials | length) == 0 then del(.credentials) else . end) else . end'
+          inline: |-
+            {{- include "keycloak-config-kog.checkPasswordHash" . | nindent 12 }}
+            if has("credentials") then (.credentials |= map(select(.type != "otp" and ((.applyOn // "always") != "create")) | del(.applyOn) | check_password_hash)) | (if (.credentials | length) == 0 then del(.credentials) else . end) else . end
         fieldMapping:
           - inPath: id
             inCustomResource: status.id
@@ -151,10 +172,19 @@ spec:
             resolver:
               type: secretRef
               when:
-                customResourceFieldPresent: spec.credentials[?type=password]
+                customResourceFieldPresent: spec.credentials[?type=password].valueSecretRef
               secretRef:
                 nameFromCustomResource: spec.credentials[?type=password].valueSecretRef.name
                 keyFromCustomResource: spec.credentials[?type=password].valueSecretRef.key
+          - inBody: credentials[?type=password].secretData
+            inCustomResource: spec.credentials[?type=password].secretDataSecretRef
+            resolver:
+              type: secretRef
+              when:
+                customResourceFieldPresent: spec.credentials[?type=password].secretDataSecretRef
+              secretRef:
+                nameFromCustomResource: spec.credentials[?type=password].secretDataSecretRef.name
+                keyFromCustomResource: spec.credentials[?type=password].secretDataSecretRef.key
           - inBody: credentials[?type=otp].secretData
             inCustomResource: spec.credentials[?type=otp].secretDataSecretRef
             resolver:

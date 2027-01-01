@@ -292,3 +292,42 @@ At most 56 characters (the suffix -reader keeps it within 63): longer names are 
 {{- $n -}}
 {{- end -}}
 
+{{/*
+jq definition for the KeycloakUser request transforms: what a password credential without a plain value must carry before it is sent.
+Keycloak stores a ready-made hash as it is given and does not check it: an algorithm it does not know, or a field it cannot use, replaces
+a working password with one nobody can sign in with. So a hash that cannot work is refused here and nothing is sent. A credential with a
+`value` (valueSecretRef) passes unchanged, except an empty one: Keycloak takes that for a ready-made credential without a hash. No message carries anything of the Secret's content: a failed `fromjson` is caught because its own message quotes the input.
+*/}}
+{{- define "keycloak-config-kog.checkPasswordHash" -}}
+def b64: type == "string" and test("^[A-Za-z0-9+/]+={0,2}$");
+def check_password_hash:
+  if .type != "password" then .
+  elif .value == "" then error("credentials[type=password]: the Secret key in valueSecretRef is empty")
+  elif .value != null then .
+  elif .secretData == null then
+    error("credentials[type=password] has neither valueSecretRef nor secretDataSecretRef: exactly one of them is needed")
+  else
+    (.secretData | (try fromjson catch null)) as $s
+    | (.credentialData | (try fromjson catch null)) as $c
+    | if ($s | type) != "object" then
+        error("credentials[type=password]: the Secret key in secretDataSecretRef does not hold a JSON object")
+      elif ($s.value | b64 and (length % 4) == 0 | not) then
+        error("credentials[type=password]: the Secret key in secretDataSecretRef has no usable \"value\": it must be the hash in Base64 with padding")
+      elif ($s.salt | b64 | not) then
+        error("credentials[type=password]: the Secret key in secretDataSecretRef has no usable \"salt\": it must be the salt in Base64")
+      elif ($c | type) != "object" then
+        error("credentials[type=password]: credentialData is not a JSON object")
+      elif ($c.algorithm | IN("argon2", "pbkdf2-sha512", "pbkdf2-sha256", "pbkdf2") | not) then
+        error("credentials[type=password]: credentialData.algorithm must be argon2, pbkdf2-sha512, pbkdf2-sha256 or pbkdf2")
+      elif ($c.hashIterations | type == "number" and . >= 1 and . == floor | not) then
+        error("credentials[type=password]: credentialData.hashIterations must be a whole number of at least 1")
+      elif $c.algorithm == "argon2" and ($c.algorithmData | (try (
+          (.type[0] | IN("id", "i", "d"))
+          and (.version[0] | IN("1.3", "1.0"))
+          and all(.hashLength[0], .memory[0], .parallelism[0]; tostring | test("^[1-9][0-9]*$"))
+        ) catch false) | not) then
+        error("credentials[type=password]: credentialData.algorithmData of argon2 needs type, version, hashLength, memory and parallelism, each a list with one text")
+      else .
+      end
+  end;
+{{- end }}

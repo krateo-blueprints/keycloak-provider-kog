@@ -263,6 +263,7 @@ jobs:
           set -euo pipefail
           python3 -m pip install --quiet pyyaml
           python3 hack/check-user-update-schema.py
+          python3 hack/check-password-hash.py --selftest
 
       - name: Gate the KeycloakGroup create body (it carries no id)
         run: |

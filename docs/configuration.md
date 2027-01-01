@@ -138,7 +138,7 @@ An empty result means the controller is too old for this chart.
 
 **`KeycloakUser` Secret format** (measured against Keycloak 26.4):
 
-- the password key holds the plain password;
+- the password key holds the plain password, or, for a password given as a hash, Keycloak's JSON form of it (see [api.md](api.md#keycloakuser-password-as-a-ready-made-hash));
 - the OTP key holds Keycloak's JSON form `{"value":"<shared secret>"}`, not a bare seed
   (a bare seed fails the create with HTTP 500, `JsonParseException`). The `value` string is
   itself the TOTP key; an authenticator app needs its Base32 encoding;
@@ -148,8 +148,8 @@ An empty result means the controller is too old for this chart.
   never the OTP credential: Keycloak refuses to recreate an existing OTP (HTTP 409, reported as
   "User exists with same username or email"), which used to make every spec update of an OTP
   user fail. To change an OTP seed, recreate the `KeycloakUser`.
-- **Rotating a password:** update the Secret, then change the `KeycloakUser` spec (any field).
-  A Secret change alone doesn't trigger a reconcile.
+- **Rotating a password:** update the Secret. The controller notices it at its next poll; see [api.md](api.md#passwords-taken-from-one-secret) for what a write to
+  a Secret that several users share does.
 
 Disable any
 resource you do not need by setting `restDefinitions.<key>.enabled: false`.
