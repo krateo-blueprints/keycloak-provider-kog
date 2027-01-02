@@ -331,3 +331,44 @@ def check_password_hash:
       end
   end;
 {{- end }}
+
+{{/*
+auth.externalSecret.controllerServiceAccount: External Secrets' controller may create a token for ONE service account of this release, the
+one a SecretStore of this chart signs in with. Nothing when no name is given. Call with (dict "ctx" . "account" NAME).
+*/}}
+{{- define "keycloak-config-kog.tokenOfStoreAccount" -}}
+{{- $c := (.ctx.Values.auth.externalSecret).controllerServiceAccount | default dict }}
+{{- if $c.name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .account }}-token
+  labels:
+    {{- include "keycloak-config-kog.labels" .ctx | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts/token
+    resourceNames:
+      - {{ .account }}
+    verbs:
+      - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .account }}-token
+  labels:
+    {{- include "keycloak-config-kog.labels" .ctx | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .account }}-token
+subjects:
+  - kind: ServiceAccount
+    name: {{ $c.name | quote }}
+    namespace: {{ $c.namespace | default .ctx.Release.Namespace | quote }}
+{{- end }}
+{{- end }}

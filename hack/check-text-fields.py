@@ -20,7 +20,8 @@ BREAKS = ("\x85", "\u2028", "\u2029", "\x7f", "\n")
 # Every option on, so that every field is written. The bootstrap mode replaces the client id and its Secret: a second set.
 FULL = {
     "keycloak": {"baseUrl": "https://kc.example.com", "caSecretRef": {"namespace": "other", "name": "ca", "key": "ca.crt"}},
-    "auth": {"externalSecret": {"caProvider": {"type": "Secret", "name": "ca", "key": "ca.crt"}}},
+    "auth": {"externalSecret": {"caProvider": {"type": "Secret", "name": "ca", "key": "ca.crt"},
+                                "controllerServiceAccount": {"name": "eso", "namespace": "other"}}},
     "admission": {"allowedNamespaces": ["one"], "namespaceSelector": {
         "matchLabels": {"a": "b"}, "matchExpressions": [{"key": "c", "operator": "In", "values": ["d"]}]},
                   "membershipWriters": {"mode": "refuse", "protected": ["/one"], "allowed": [

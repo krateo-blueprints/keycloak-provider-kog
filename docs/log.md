@@ -11,6 +11,12 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.39.0 — External Secrets gets access to just the accounts the chart uses
+
+The chart can give External Secrets access to just the one account it uses: `auth.externalSecret.controllerServiceAccount` (new, off by default) names the controller's service account, which may then create a token for the account of each SecretStore this chart makes, by name, and for no other. For an External Secrets installed with `rbac.serviceAccountTokenCreate: false`; set it before that is switched off. Without a name the rendered objects are those of 0.38.0.
+
+**Way back.** To 0.38.0 in one step where External Secrets may create tokens for every account; otherwise switch that on again first.
+
 ## 0.38.0 — KeycloakUser: a password can be set as a ready-made hash from a Secret
 
 **What.** A `type: password` credential takes either `valueSecretRef` (the plain value, unchanged) or `secretDataSecretRef` with `credentialData` (a hash made elsewhere, in Keycloak's form). Each mapping runs only when its own reference is there; both or neither is refused by the API server, and a hash that cannot work is refused before anything is sent, because Keycloak stores it unchecked. An empty Secret key is refused as well, also for a plain value. `hack/make-password-hash.py` makes the two texts. See `api.md`.

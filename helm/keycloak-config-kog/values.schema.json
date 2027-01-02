@@ -156,6 +156,30 @@
                 }
               }
             },
+            "controllerServiceAccount": {
+              "type": "object",
+              "title": "Account of External Secrets' controller",
+              "description": "The service account of External Secrets' own controller. With a name, it may create a token for just the accounts of this chart's SecretStores, by name. Needed where that controller may not create tokens for every service account. Empty name (the default) renders nothing.",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+                  "title": "Name",
+                  "description": "Name of the service account. Empty = nothing is rendered.",
+                  "default": ""
+                },
+                "namespace": {
+                  "type": "string",
+                  "maxLength": 63,
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                  "title": "Namespace",
+                  "description": "Where External Secrets runs. Empty = this release's namespace.",
+                  "default": ""
+                }
+              }
+            },
             "clientId": {
               "type": "string",
               "maxLength": 255,
