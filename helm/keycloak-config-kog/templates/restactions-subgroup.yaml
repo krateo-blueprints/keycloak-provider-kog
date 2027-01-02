@@ -17,7 +17,8 @@ Resolution chain (linear, each stage dependsOn the previous one):
   child   GET /group-by-path/<parent>/<name>     -> the subgroup (404 when it does not exist). The paths are spliced with
                                                     segments(...), snowplow's declared multi-segment value (>= 1.12.66): each
                                                     "/"-separated piece is one escaped segment, "." / ".." / empty pieces are refused.
-                                                    spec.parent and spec.name are admission-validated (CRD pattern), trusted input.
+                                                    The path comes from the call (the kind's controller sends the object's spec.parent
+                                                    and spec.name); segments() splits and escapes it.
 ADOPT. An existing subgroup at that path (created by hand) is the one the CR manages: the apply POSTs only when the parent's children list
 holds no group of that exact name, and Keycloak answers 409 to a duplicate sibling name anyway. Nothing is written to an adopted group unless
 spec.attributes declares a key that differs, and then ONLY the declared keys change (the update merges them into the attributes the
@@ -36,7 +37,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-subgroup-observe
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -81,7 +82,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-subgroup-apply
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -167,7 +168,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-subgroup-delete
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:

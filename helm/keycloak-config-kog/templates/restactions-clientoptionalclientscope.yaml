@@ -30,7 +30,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-clientoptionalclientscope-observe
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -88,7 +88,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-clientoptionalclientscope-apply
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -129,7 +129,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-clientoptionalclientscope-delete
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:

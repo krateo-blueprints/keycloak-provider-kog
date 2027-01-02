@@ -67,7 +67,7 @@ spec:
     # describes as secret (GET .../authentication/config-description/{providerId}); configNotCompared: the names of those settings).
     observeApiRef:
       name: {{ .Release.Name }}-authenticationexecution-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       # Absent => create (composes with createApiRef; the non-idempotent POST is
       # gated by this observe, so it only fires while the execution is missing).
       notFoundExpr:
@@ -89,11 +89,11 @@ spec:
                 | all(.key as $k | (.value // "") == ($live[$k] // "") or ($skip | index("*")) != null or ($skip | index($k)) != null)))
     createApiRef:
       name: {{ .Release.Name }}-authenticationexecution-create
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-authenticationexecution-update
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-authenticationexecution-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}

@@ -19,8 +19,8 @@ Resolution chain (linear, each stage dependsOn the previous one):
                                                               escaped segment, and "." / ".." / empty pieces are refused. A plain value that holds a
                                                               slash (literal or %2F) is refused as InvalidPath, which failed every nested path.
                                                               segments() is used ONLY on this GET; the PUT and DELETE below use the resolved UUIDs.
-                                                              spec.group is trusted input: written by an RBAC-authorized party in a namespace the
-                                                              KOG's admission policy allowlists, never a /call extra (docs/log.md).
+                                                              The path comes from the call (the kind's controller sends the object's
+                                                              spec.group); segments() splits and escapes it.
   memberof GET /users/<user.id>/groups                     -> every group of the user ([{id, name, path}])
 FAILURE RULE. snowplow answers 200 even when a stage failed, and rest-dynamic-controller only WARNS about failed stages, so a stage
 failure alone never fails an observe or a delete. A FILTER that raises does: the controller then reports the observe as failed (never as
@@ -49,7 +49,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-usergroupmembership-observe
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -113,7 +113,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-usergroupmembership-apply
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -157,7 +157,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-usergroupmembership-delete
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:

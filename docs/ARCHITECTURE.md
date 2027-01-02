@@ -135,7 +135,7 @@ rdc templates do not wire them**: the cluster's `rdc-deployment` /
 authn-audience ServiceAccount token (default path
 `/var/run/secrets/krateo.io/serviceaccount/token`), and the controller identity
 needs a `<identity>-clientconfig` Secret in the authn namespace plus RBAC `get`
-on `restactions.templates.krateo.io` in this chart's namespace. With
+on `restactions.templates.krateo.io` in this chart's namespace (or in `snowplow.restActionsNamespace`, when that is set). With
 `URL_SNOWPLOW` unset, every reconcile of this resource hard-errors (no OAS
 fallback). The RESTActions reach Keycloak through a snowplow `Endpoint`-shaped
 Secret (`server-url` + the same ESO-rotated admin bearer — a second projection

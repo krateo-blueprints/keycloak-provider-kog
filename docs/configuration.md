@@ -165,6 +165,44 @@ Snowplow `RESTAction`s.
 | key | default | effect |
 |---|---|---|
 | `snowplow.endpointSecretName` | `keycloak-admin-endpoint` | the Snowplow Endpoint-shaped Secret (keys: `server-url`, `token`) the `KeycloakAuthenticationExecution` and `KeycloakServiceAccountRoleMapping` RESTActions call Keycloak through. Rendered in the release namespace by `templates/externalsecret.yaml` (same rotated admin token as `auth.secretName`). If `auth.externalSecret.enabled` is `false`, supply this Secret yourself. |
+| `snowplow.restActionsNamespace` | `""` | the namespace the chart's RESTActions live in; empty = the release namespace. See below. |
+
+### A namespace of their own for the RESTActions
+
+The chart's RESTActions can live in a namespace of their own: set `snowplow.restActionsNamespace` to its name.
+
+- **What moves:** the RESTActions of every delegated kind, every `observeApiRef`, `createApiRef`, `updateApiRef` and `deleteApiRef` that names
+  one, and the Role and RoleBinding for `get` on them. Each Role is then bound to the identity of its own kind's controller only (a `User` named
+  like the controller's ServiceAccount, see [Execution identity](#execution-identity-executionidentity)), not to `executionIdentity.group`.
+- **What stays in the release namespace:** everything else, also the endpoint Secret, its ExternalSecret and the admin token; each
+  `endpointRef` names the Secret there.
+- **The namespace must exist before the value is set.** The chart neither creates nor deletes it. While it is missing, `helm upgrade` stops with
+  `namespaces "<name>" not found` before it changes a RestDefinition, so the kinds go on with the RESTActions they have; create the namespace and
+  upgrade again. With Helm, an upgrade that stopped for this reason and was taken back leaves the newer version label on the controllers' authn
+  entries; the next successful upgrade corrects it. A composition stops in the same way until the namespace is there.
+- **One release per namespace:** Helm refuses a second release of the same name there.
+- **Do not delete the namespace while the release uses it.** Without its RESTActions a delegated kind is neither changed nor deleted in Keycloak;
+  create the namespace again and run `helm upgrade`. An authentication step or a client scope assignment that was created in the meantime can go on
+  waiting after that; its condition then names the annotation `krateo.io/external-create-pending`. Check in Keycloak that it is not there, then
+  remove the annotation from the object, and it is created.
+- **With `executionIdentity.enabled: false`** give each controller's identity `get` on its RESTActions in that namespace yourself, before the
+  value is set.
+- **The order of the move:** the RESTActions and Roles in the new namespace are made first, then the references change, then the old ones are
+  removed. No controller has to be stopped or restarted.
+- **Done when the counts are right**, which `Ready` alone does not say. With every delegated kind enabled:
+
+  ```bash
+  kubectl get restactions.templates.krateo.io -n <namespace> --no-headers | grep -c '^<release>-'          # 28 in the new namespace, 0 in the release namespace
+  kubectl get roles,rolebindings -n <namespace> -o name | grep -c '/<release>-.*-restactions$'             # 18 (9 and 9) in the new namespace, 0 in the release namespace
+  kubectl get restdefinitions.ogen.krateo.io -n <release namespace> -o json | jq -r '.items[].spec.resource
+    | (.observeApiRef, .createApiRef, .updateApiRef, .deleteApiRef) | select(.) | .namespace' | sort | uniq -c   # 36, all with the new namespace
+  ```
+
+- **Back:** set the value to `""`. The RESTActions are made in the release namespace again and removed from the other one; the same counts hold
+  the other way round.
+- **Back to a chart before 0.40.0:** take the value out first, and check that it is out (`helm get values <release>`, or the composition's
+  `spec.snowplow`). An older chart ignores `snowplow.restActionsNamespace` without refusing it: its RESTActions are in the release namespace
+  whatever the value says, and a later update to 0.40.0 would move them again.
 
 This surface additionally requires Snowplow + authn wired into the rdc deployment
 (`URL_SNOWPLOW`/`URL_AUTHN` + a projected authn token) — the stock oasgen rdc
@@ -185,7 +223,8 @@ two that is enabled, the chart renders what that needs, so nothing is applied by
 - an authn `ServiceAccount` allowlist CR for the kind's controller, named the way oasgen names its
   ServiceAccount (`<lowercase kind>s-<resourceGroup>-v1alpha1`);
 - a Role granting `get` on **only** this chart's RESTActions of that kind (four for executions, three
-  for service-account role mappings), bound to that group;
+  for service-account role mappings), bound to that group, or, with `snowplow.restActionsNamespace` set, in that namespace and bound to that
+  controller's identity only;
 - for `KeycloakClientFlowBinding` only: a ClusterRole allowing **only** `list` on `keycloakclients`, bound by a
   ClusterRoleBinding to **only** that controller's authn identity (a `User` named like the ServiceAccount above, not
   the shared group). The binding lists the KeycloakClients of the whole cluster to find a second writer of the same

@@ -36,7 +36,7 @@ spec:
       # the observe's lookup below, and the delete RESTAction verifies its own outcome.
     observeApiRef:
       name: {{ .Release.Name }}-userrealmrolemapping-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       # Absent => create: the user is not resolvable yet. The create RESTAction is then a no-op and is re-invoked each
       # reconcile until the user exists, after which the drift path takes over.
       notFoundExpr:
@@ -65,11 +65,11 @@ spec:
     # Create and update are the same idempotent convergence: add missing, remove extra.
     createApiRef:
       name: {{ .Release.Name }}-userrealmrolemapping-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-userrealmrolemapping-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-userrealmrolemapping-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}

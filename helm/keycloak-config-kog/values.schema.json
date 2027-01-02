@@ -807,6 +807,14 @@
           "title": "Endpoint Secret name",
           "description": "Name of the snowplow Endpoint-shaped Secret (keys: server-url, token) the authentication-execution RESTActions call Keycloak through. Rendered in the release namespace from the same rotated admin token when auth.externalSecret.enabled is true; otherwise supply it yourself.",
           "default": "keycloak-admin-endpoint"
+        },
+        "restActionsNamespace": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "title": "Namespace of the RESTActions",
+          "description": "Namespace the chart's RESTActions live in, with the Roles for get on them; empty means the release namespace. It must exist before the value is set and belongs to one release. Each Role is then bound to its own controller's identity only. The endpoint Secret stays in the release namespace.",
+          "default": ""
         }
       }
     },

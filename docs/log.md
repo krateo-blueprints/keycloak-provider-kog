@@ -11,6 +11,12 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 0.40.0 — The chart's queries can be placed in a namespace of their own
+
+The chart's queries can be placed in a namespace of their own. `snowplow.restActionsNamespace` (new, empty by default = the release namespace) names it. The RESTActions of every delegated kind, the references to them and the Roles for `get` on them go there together, each Role bound to its own controller's identity; the endpoint Secret stays in the release namespace. The namespace must exist before the value is set. Empty, the rendered objects are those of 0.39.0. `hack/check-restactions-namespace.py` finds a RESTAction or a reference that is left behind. See `configuration.md`.
+
+**Way back.** Take the value out first and check that it is out, then go back to 0.39.0: the RESTActions are made in the release namespace again. A chart before 0.40.0 ignores the value without refusing it. How to see that a move is done, there and back: count the RESTActions in both namespaces (`configuration.md`).
+
 ## 0.39.0 — External Secrets gets access to just the accounts the chart uses
 
 The chart can give External Secrets access to just the one account it uses: `auth.externalSecret.controllerServiceAccount` (new, off by default) names the controller's service account, which may then create a token for the account of each SecretStore this chart makes, by name, and for no other. For an External Secrets installed with `rbac.serviceAccountTokenCreate: false`; set it before that is switched off. Without a name the rendered objects are those of 0.38.0.

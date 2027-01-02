@@ -36,7 +36,7 @@ spec:
       # delete RESTAction verifies its own outcome (the finalizer waits for it).
     observeApiRef:
       name: {{ .Release.Name }}-subgroup-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       # NEVER "absent": rest-dynamic-controller writes the status only for a resource it finds, and a subgroup whose
       # parent does not exist yet must still say so (status.reason). A missing subgroup is drift instead: upToDateExpr below.
       notFoundExpr:
@@ -57,11 +57,11 @@ spec:
         inline: '(.status.found // false) and (.status.attributesInSync // false)'
     createApiRef:
       name: {{ .Release.Name }}-subgroup-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-subgroup-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-subgroup-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}
