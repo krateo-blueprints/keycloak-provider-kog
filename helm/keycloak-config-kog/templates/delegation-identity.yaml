@@ -11,7 +11,9 @@ For every enabled one:
 
   1. an authn ServiceAccount allowlist CR: the kind's controller may exchange its projected
      (audience authn) token for an authn identity in group krateo:rdc;
-  2. that group may `get` ONLY the RESTActions this chart ships for the kind;
+  2. that group may `get` ONLY the RESTActions this chart ships for the kind. With snowplow.restActionsNamespace set, the Role and
+     RoleBinding are in that namespace, next to the RESTActions, and the subject is not the group but ONLY the identity of the
+     kind's own controller (the `User` named after the CR in 1);
 and once for all of them:
   3. snowplow, which resolves those RESTActions' endpointRef, may `get` ONLY the Endpoint Secret.
 
@@ -51,6 +53,7 @@ keeps them.
 {{- end }}
 {{- if and $delegated (ne (toString $ei.enabled) "false") }}
 {{- $group := $ei.group | default "krateo:rdc" }}
+{{- $ownNamespace := ne (include "keycloak-config-kog.restActionsNamespace" .) .Release.Namespace }}
 {{- range $d := $delegated }}
 {{- $sa := printf "%ss-%s-v1alpha1" (lower $d.kind) $.Values.resourceGroup }}
 ---
@@ -73,6 +76,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $.Release.Name }}-{{ $d.key }}-restactions
+  {{- if $ownNamespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" $ }}
+  {{- end }}
   labels:
     {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
 rules:
@@ -91,6 +97,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ $.Release.Name }}-{{ $d.key }}-restactions
+  {{- if $ownNamespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" $ }}
+  {{- end }}
   labels:
     {{- include "keycloak-config-kog.labels" $ | nindent 4 }}
 roleRef:
@@ -99,8 +108,13 @@ roleRef:
   name: {{ $.Release.Name }}-{{ $d.key }}-restactions
 subjects:
   - apiGroup: rbac.authorization.k8s.io
+    {{- if $ownNamespace }}
+    kind: User
+    name: {{ $sa | quote }}
+    {{- else }}
     kind: Group
     name: {{ $group | quote }}
+    {{- end }}
 {{- end }}
 {{- if and $kogRD.clientflowbinding.enabled (ne (toString $ei.enabled) "false") }}
 ---

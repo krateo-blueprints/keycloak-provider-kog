@@ -39,7 +39,7 @@ spec:
       # the observe's membership test below, and the delete RESTAction verifies its own outcome.
     observeApiRef:
       name: {{ .Release.Name }}-usergroupmembership-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       # NEVER "absent": rest-dynamic-controller writes the status only for a resource it finds, and a membership whose
       # user or group does not exist yet must still say which (status.reason), as KeycloakClientFlowBinding does. Not being a
       # member (never joined, removed by hand, the user or the group not there yet) is drift instead: upToDateExpr below.
@@ -60,11 +60,11 @@ spec:
         inline: '.status.member // false'
     createApiRef:
       name: {{ .Release.Name }}-usergroupmembership-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-usergroupmembership-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-usergroupmembership-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}

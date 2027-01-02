@@ -227,6 +227,11 @@ snowplow:
   # admin token as auth.secretName). If auth.externalSecret.enabled is false,
   # supply this Secret yourself.
   endpointSecretName: keycloak-admin-endpoint
+  # The chart's RESTActions can live in a namespace of their own: its name, empty = the release namespace. It must EXIST before the value
+  # is set (the chart does not create it, and the upgrade stops before it changes a RestDefinition while it is missing) and belongs to one
+  # release. The RESTActions of every delegated kind, the references to them and the Roles for `get` on them move there together; each Role is
+  # then bound to its own controller's identity only, not to executionIdentity.group. The endpoint Secret stays in the release namespace.
+  restActionsNamespace: ""
 
 # ---------------------------------------------------------------------------
 # Identity + RBAC for the RESTAction-delegated kinds (KeycloakAuthenticationExecution and

@@ -33,7 +33,7 @@ spec:
       # and the delete RESTAction verifies its own outcome (see restactions-clientdefaultclientscope.yaml).
     observeApiRef:
       name: {{ .Release.Name }}-clientdefaultclientscope-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       notFoundExpr:
         inline: '(.status.found // false) | not'
       # Without a get/findby the generator types every additionalStatusFields entry as string and the status
@@ -52,11 +52,11 @@ spec:
         inline: 'true'
     createApiRef:
       name: {{ .Release.Name }}-clientdefaultclientscope-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-clientdefaultclientscope-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-clientdefaultclientscope-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}

@@ -1,0 +1,88 @@
+suite: the namespace of the RESTActions (snowplow.restActionsNamespace; every kind at once is hack/check-restactions-namespace.py's)
+templates:
+  - templates/delegation-identity.yaml
+  - templates/restactions-subgroup.yaml
+  - templates/rd-subgroup.yaml
+  - templates/NOTES.txt
+release:
+  name: kog
+  namespace: krateo-system
+tests:
+  - it: is the release namespace by default, with the Role bound to the group and no namespace written on it
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        template: templates/restactions-subgroup.yaml
+      - equal:
+          path: spec.resource.observeApiRef.namespace
+          value: krateo-system
+        template: templates/rd-subgroup.yaml
+      - notExists:
+          path: metadata.namespace
+        template: templates/delegation-identity.yaml
+        documentSelector:
+          path: $[?(@.kind == "Role")].metadata.name
+          value: kog-subgroup-restactions
+      - equal:
+          path: subjects[0]
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Group
+            name: krateo:rdc
+        template: templates/delegation-identity.yaml
+        documentSelector:
+          path: $[?(@.kind == "RoleBinding")].metadata.name
+          value: kog-subgroup-restactions
+  - it: moves the RESTActions, the references and the Role, and binds the Role to the kind's own controller only
+    set:
+      snowplow.restActionsNamespace: kog-queries
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: kog-queries
+        template: templates/restactions-subgroup.yaml
+      - equal:
+          path: spec.api[0].endpointRef.namespace
+          value: krateo-system
+        template: templates/restactions-subgroup.yaml
+      - equal:
+          path: spec.resource.deleteApiRef.namespace
+          value: kog-queries
+        template: templates/rd-subgroup.yaml
+      - equal:
+          path: metadata.namespace
+          value: kog-queries
+        template: templates/delegation-identity.yaml
+        documentSelector:
+          path: $[?(@.kind == "Role")].metadata.name
+          value: kog-subgroup-restactions
+      - equal:
+          path: subjects
+          value:
+            - apiGroup: rbac.authorization.k8s.io
+              kind: User
+              name: keycloaksubgroups-keycloak.ogen.krateo.io-v1alpha1
+        template: templates/delegation-identity.yaml
+        documentSelector:
+          path: $[?(@.kind == "RoleBinding")].metadata.name
+          value: kog-subgroup-restactions
+      - notExists:
+          path: metadata.namespace
+        template: templates/delegation-identity.yaml
+        documentSelector:
+          path: $[?(@.kind == "Role")].metadata.name
+          value: kog-snowplow-endpoint
+  - it: keeps a name that YAML would read as a number a text
+    set:
+      snowplow.restActionsNamespace: "123"
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: "123"
+        template: templates/restactions-subgroup.yaml
+  - it: refuses a name that cannot be a namespace
+    set:
+      snowplow.restActionsNamespace: Kog_Queries
+    asserts:
+      - failedTemplate: {}

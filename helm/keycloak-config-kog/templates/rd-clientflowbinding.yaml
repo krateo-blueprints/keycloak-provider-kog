@@ -40,7 +40,7 @@ spec:
       # comparison below, and the delete RESTAction verifies its own outcome.
     observeApiRef:
       name: {{ .Release.Name }}-clientflowbinding-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       # The binding object always EXISTS (it is a declaration, not something Keycloak holds), so the observe never
       # reports not-found and the create verb is never the path: a create whose result cannot be confirmed leaves the
       # CR in a pending-create state that also blocks its deletion, which is wrong for a binding whose client or flow is
@@ -67,11 +67,11 @@ spec:
         inline: '.status.bound // false'
     createApiRef:
       name: {{ .Release.Name }}-clientflowbinding-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-clientflowbinding-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-clientflowbinding-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}

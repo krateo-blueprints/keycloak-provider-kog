@@ -68,6 +68,9 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-text-fields.py
 
+      - name: The RESTActions' namespace (hack/check-restactions-namespace.py)
+        run: python3 hack/check-restactions-namespace.py
+
       - name: Delegation wiring tests (tests/delegation)
         run: |
           set -euo pipefail

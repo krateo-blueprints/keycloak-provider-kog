@@ -1,0 +1,5 @@
+{{- if ne (include "keycloak-config-kog.restActionsNamespace" .) .Release.Namespace -}}
+The RESTActions of this release live in namespace {{ include "keycloak-config-kog.restActionsNamespace" . }} (snowplow.restActionsNamespace).
+The chart does not create or delete that namespace. Keep it as long as the release uses it: without the RESTActions the delegated kinds
+are neither changed nor deleted in Keycloak until they are back (helm upgrade puts them back).
+{{- end }}

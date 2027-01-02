@@ -24,6 +24,16 @@ line ends of YAML (U+0085, U+2028, U+2029). Renders nothing; it only refuses. */
 {{- end -}}
 
 {{- /*
+The namespace of the RESTActions, as the YAML value of a `namespace` field: snowplow.restActionsNamespace, or the release namespace when that
+is empty, absent or the same. Every RESTAction, every *ApiRef.namespace and the Role and RoleBinding for `get` on them use it. Everything else,
+the endpoint Secret first of all, stays in the release namespace, so each endpointRef names that one.
+*/ -}}
+{{- define "keycloak-config-kog.restActionsNamespace" -}}
+{{- $ns := (.Values.snowplow).restActionsNamespace | default .Release.Namespace -}}
+{{- if eq $ns .Release.Namespace }}{{ $ns }}{{ else }}{{ $ns | quote }}{{ end -}}
+{{- end -}}
+
+{{- /*
 The effective restDefinitions: this chart's own values.yaml defaults, with the supplied values merged
 over them. `helm upgrade --reuse-values` upgrades with the PREVIOUS release's values and does not apply
 the new chart's defaults, so a key added since (e.g. userprofile in 0.7.0) would be missing and a

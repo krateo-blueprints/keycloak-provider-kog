@@ -36,7 +36,7 @@ spec:
       # comparison below, and the delete RESTAction verifies its own outcome.
     observeApiRef:
       name: {{ .Release.Name }}-realmflowbinding-observe
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
       # The binding object always EXISTS (it is a declaration, not something Keycloak holds), so the observe never
       # reports not-found and the create verb is never the path. The work is the update path. `bound` = the realm's
       # field for `type` equals flowAlias and a flow with that alias exists; an unset or different flow, and a missing
@@ -58,11 +58,11 @@ spec:
         inline: '.status.bound // false'
     createApiRef:
       name: {{ .Release.Name }}-realmflowbinding-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     updateApiRef:
       name: {{ .Release.Name }}-realmflowbinding-apply
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
     deleteApiRef:
       name: {{ .Release.Name }}-realmflowbinding-delete
-      namespace: {{ .Release.Namespace }}
+      namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
 {{- end }}

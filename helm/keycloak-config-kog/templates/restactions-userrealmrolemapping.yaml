@@ -39,7 +39,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-userrealmrolemapping-observe
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -119,7 +119,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-userrealmrolemapping-apply
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
@@ -222,7 +222,7 @@ apiVersion: templates.krateo.io/v1
 kind: RESTAction
 metadata:
   name: {{ .Release.Name }}-userrealmrolemapping-delete
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "keycloak-config-kog.restActionsNamespace" . }}
   labels:
     {{- include "keycloak-config-kog.labels" . | nindent 4 }}
 spec:
