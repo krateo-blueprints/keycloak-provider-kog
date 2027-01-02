@@ -1,0 +1,113 @@
+suite: External Secrets' controller and the accounts of this chart's stores (auth.externalSecret.controllerServiceAccount)
+templates:
+  - templates/bootstrap-credential.yaml
+  - templates/externalsecret.yaml
+release:
+  name: kog
+  namespace: krateo-system
+set:
+  auth.bootstrap.enabled: true
+  auth.bootstrap.namespace: keycloak-system
+  keycloak.baseUrl: https://keycloak.example.com
+  keycloak.caSecretRef.name: keycloak-ca
+  keycloak.caSecretRef.key: ca.crt
+tests:
+  - it: gives no right by default
+    asserts:
+      - hasDocuments:
+          count: 5
+        template: templates/bootstrap-credential.yaml
+      - hasDocuments:
+          count: 7
+        template: templates/externalsecret.yaml
+      - notMatchRegexRaw:
+          pattern: serviceaccounts/token
+  - it: gives no right when only a namespace is set
+    set:
+      auth.externalSecret.controllerServiceAccount.namespace: external-secrets
+    asserts:
+      - hasDocuments:
+          count: 5
+        template: templates/bootstrap-credential.yaml
+      - hasDocuments:
+          count: 7
+        template: templates/externalsecret.yaml
+  - it: lets the controller create a token for the account that reads the bootstrap Secret, and for no other
+    template: templates/bootstrap-credential.yaml
+    documentSelector:
+      path: $[?(@.kind == "Role")].metadata.name
+      value: kog-bootstrap-reader-token
+    set:
+      auth.externalSecret.controllerServiceAccount.name: external-secrets
+    asserts:
+      - notExists:
+          path: metadata.namespace
+      - equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - serviceaccounts/token
+              resourceNames:
+                - kog-bootstrap-reader
+              verbs:
+                - create
+  - it: binds it to the controller's account in this release's namespace
+    template: templates/bootstrap-credential.yaml
+    documentSelector:
+      path: $[?(@.kind == "RoleBinding")].metadata.name
+      value: kog-bootstrap-reader-token
+    set:
+      auth.externalSecret.controllerServiceAccount.name: external-secrets
+    asserts:
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: kog-bootstrap-reader-token
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: external-secrets
+              namespace: krateo-system
+  - it: takes another namespace for the controller, also for the store of the CA
+    template: templates/externalsecret.yaml
+    documentSelector:
+      path: $[?(@.kind == "RoleBinding")].metadata.name
+      value: kog-ca-reader-token
+    set:
+      auth.externalSecret.controllerServiceAccount.name: eso
+      auth.externalSecret.controllerServiceAccount.namespace: external-secrets
+    asserts:
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: eso
+              namespace: external-secrets
+  - it: makes two more objects for each store
+    set:
+      auth.externalSecret.controllerServiceAccount.name: external-secrets
+    asserts:
+      - hasDocuments:
+          count: 7
+        template: templates/bootstrap-credential.yaml
+      - hasDocuments:
+          count: 9
+        template: templates/externalsecret.yaml
+  - it: gives nothing where the chart makes no store
+    set:
+      auth.bootstrap.enabled: false
+      keycloak.caSecretRef.name: ""
+      keycloak.caSecretRef.key: ""
+      auth.externalSecret.controllerServiceAccount.name: external-secrets
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/bootstrap-credential.yaml
+      - hasDocuments:
+          count: 3
+        template: templates/externalsecret.yaml

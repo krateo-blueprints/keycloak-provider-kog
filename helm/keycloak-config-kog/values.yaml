@@ -56,6 +56,13 @@ auth:
       type: ConfigMap
       name: ""
       key: ""
+    # The service account of External Secrets' own controller. Needed only where that controller may not create tokens for every service
+    # account (its chart: rbac.serviceAccountTokenCreate false). With a name, the chart gives it `create` on the token of just the
+    # accounts of this chart's SecretStores (auth.bootstrap and keycloak.caSecretRef), by name. Empty (the default) renders nothing.
+    # namespace: where External Secrets runs; empty = this release's namespace.
+    controllerServiceAccount:
+      name: ""
+      namespace: ""
     clientId: "krateo-kog"
     # The client secret itself comes from a pre-existing Secret (not in values).
     # Ignored when auth.bootstrap.enabled: the client id and secret then come from the
