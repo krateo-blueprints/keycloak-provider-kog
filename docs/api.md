@@ -126,12 +126,27 @@ has a `KeycloakRealmFlowBinding` of that type, and use one binding per realm and
 
 Two objects that write the same realm at the same moment can overwrite each other in Keycloak: it writes the whole realm, so the change that is stored last can bring back the other one's old value. While the objects exist, the next poll repairs it. When deleting several bindings of a realm, delete them one after the other and check the realm's flows afterwards: after a delete nobody repairs it, because the object is gone.
 
-Known limits of the flow bindings in this version (both kinds unless said otherwise):
+**One owner per slot (both flow bindings).** The slot of a `KeycloakRealmFlowBinding` is (realm, type); the slot of a
+`KeycloakClientFlowBinding` is (realm, clientId, type). The owner of a slot is the holder of a claim: a `coordination.k8s.io` Lease in the release
+namespace. Its name is a fixed-length checksum of the slot plus a prefix of the Keycloak address, so any realm or client id works however long; the full slot is in an annotation that is compared on every read, and a claim that names another slot is reported and left alone. A binding creates the claim (a 409 means it is held; held by itself counts as success) and
+reads it back; only the holder writes. The others write nothing, are not Ready, and `status.reason` and the conditions name the holder. A claim is
+taken over only when its holder is really gone (a read of the holder by namespace and name answers 404 or another uid; "being deleted" is not gone);
+any other error writes nothing. The claim keeps `bound` (the last flow confirmed written) and `next` (the intention, written BEFORE the write to
+Keycloak). Deleting the holder rebinds when Keycloak holds `bound` or `next` (so an edit of `flowAlias` followed by a delete cannot leave the earlier
+flow bound), and never leaves the built-in flow while a successor exists: the successor with the same alias finds the field as it is, one with another
+alias gets its flow bound if that flow exists and is complete (otherwise the built-in flow is bound). The successor is confirmed first by a read of that binding by namespace and name (found, the same uid, not being deleted, the same slot); if it
+cannot be confirmed it counts as no successor, and its own next poll claims the slot. Every read of the claim, the holder, the list and the successor
+carries an `owner` query of the reading binding's uid (the holder and own reads also the claim's resourceVersion), so only runs that saw the same claim share one request. A holder that is not found counts as gone only if this binding itself can be read by name in the same answer (a 404 can also mean that the API version is not served for a moment); otherwise nothing is taken over. The claim is then handed to the successor or
+deleted (with uid and resourceVersion as preconditions). Deleting a non-holder writes nothing. If the claim cannot be read, nothing is written and a
+delete waits. A binding made before the claim existed creates it at its next reconcile. `waitFor` holds back only the FIRST binding of an alias (not
+the alias in `bound` or `next`): a flow this binding bound before is repaired whatever the flow looks like now. The controller needs get, create, update and
+delete on leases of the release namespace and get/list of its own kind (the chart creates both, bound to that controller's identity only). Whoever can write leases in the release namespace can change owners, so keep that right to the controller. A list that comes back cut (a continue token), a holder that cannot be read, or a claim without a holder name is treated as unreadable: nothing is written. A binding being deleted while its holder is being deleted too waits for the holder.
+Before upgrading from a version that had no claim, tidy up bindings that share a slot (list them with `kubectl get keycloakrealmflowbindings -A -o json | jq -r '.items | group_by([.spec.realm,.spec.type]) | .[] | select(length>1) | map(.metadata.namespace+"/"+.metadata.name) | join(" ")'`; for client bindings group by `[.spec.realm,.spec.clientId,.spec.type]` on `keycloakclientflowbindings`).
+A write under way when the controller dies is repaired by the next poll. Two clusters managing the same realm are not covered. If somebody removes the finalizer of a binding by hand while its deletion is running, the protection does not hold (the claim may then be left with a holder that is gone; the next binding of the slot takes it over).
 
-1. Do not change `flowAlias` and delete the object before the change is applied: the earlier flow then stays bound and has no owner.
-2. Use ONE `KeycloakRealmFlowBinding` per realm and type. With two, both can say Ready, and deleting one binds the built-in flow until the other one's next poll (up to 3 minutes).
-3. The progress of `waitFor` is shown in the conditions, not in `status.reason`.
-4. While `waitFor` is not met, a flow that was bound by hand is not put back either.
+Known limit: two objects of different kinds that write the same realm at the same moment (for example the bindings of two different types, or a
+binding and a `KeycloakRealm`) can still overwrite each other's field in Keycloak, issue 164. While they exist the next poll repairs it; after a delete nobody
+does. When deleting several bindings of a realm, delete them one after the other and check the realm's flows.
 
 **Status fields are what Keycloak returns.** Each kind's `additionalStatusFields` are copied from the
 observe response, and rest-dynamic-controller skips an absent field silently, so CI
